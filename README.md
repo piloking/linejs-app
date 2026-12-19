@@ -67,6 +67,7 @@ npm run build:bookmarklet   # dist-bookmarklet/linejs-app-<version>.js（単体I
 npm run build:pages         # 上記 + docs/ へPagesサイト（index/loader/bundle）出力
 npm run build:extension     # dist-extension/（manifest検証付き）
 npm run build:extensions    # extensions-dist/*.lineext.zip（同梱拡張）
+npm run build:crx           # releases/linejs-app-<version>.crx（CRX3、自前実装・依存なし）
 npm test               # 単体テスト（legy-mock無しでも通る）
 ```
 
@@ -109,6 +110,20 @@ emailログインは `mock@example.invalid` / `mock-password`。
 
 `npm run build:extension` 後、`dist-extension/` を
 chrome://extensions の「パッケージ化されていない拡張機能を読み込む」で読む。
+
+CRX形式でも配布する: `releases/linejs-app-<version>.crx`
+（GitHub Releaseのアセットにも添付）。拡張機能IDは
+`fhfgppnobeaaphipihfaaibnhhijcnpf`（署名鍵から導出。鍵は
+`~/.config/piloking/linejs-app-crx-key.pem` に0600で保管し、
+repoには入れない。今後の更新も同じ鍵を使う）。
+生成は `npm run build:crx`（`scripts/build-crx.mjs`、CRX3を
+Node標準のみで自前実装、追加依存なし）。
+
+CRXのインストール: Chromeはストア外CRXの通常インストールを
+制限しているため、`chrome://extensions` でデベロッパーモードを
+有効にしてCRXファイルをドラッグ＆ドロップする（環境によっては
+ポリシーでブロックされる。その場合は `dist-extension/` の
+パッケージ化されていない読み込みを使う）。
 
 ## 設定項目（接続設定）
 

@@ -26,7 +26,8 @@
     "test:integration": "vitest run tests/integration.test.ts",
     "typecheck": "tsc --noEmit",
     "build:pages": "npm run build:bookmarklet && node scripts/build-pages.mjs",
-    "build:extensions": "node scripts/build-extensions.mjs"
+    "build:extensions": "node scripts/build-extensions.mjs",
+    "build:crx": "npm run build:extension && node scripts/build-crx.mjs"
   },
   "type": "module",
   "version": "0.1.0"
