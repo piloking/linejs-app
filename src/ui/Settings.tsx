@@ -1,0 +1,310 @@
+import { useMemo, useState } from "preact/hooks";
+import type { ConnectionSettings, DeviceKind, LegyMode, LineBackend, LoginV3Mode, ObsMode, ProfileDto } from "../backend/types";
+import { LOCALES } from "../i18n";
+import { effectiveEndpoint, saveSettings, type UiSettings } from "../state/settings";
+import type { SettingsTab } from "./router";
+import { navigate } from "./router";
+import { Avatar } from "./components";
+import { errText, tt } from "./format";
+
+interface Props {
+  backend: LineBackend;
+  profile: ProfileDto | null;
+  tab: SettingsTab;
+  ui: UiSettings;
+  conn: ConnectionSettings;
+  onUiChange: (ui: UiSettings) => void;
+  onConnChange: (conn: ConnectionSettings) => void;
+  onLogout: () => void;
+}
+
+const NAV: { id: SettingsTab; label: () => string }[] = [
+  { id: "basic", label: () => tt("setting.maintab.basicSetting", "基本設定") },
+  { id: "chats", label: () => tt("setting.maintab.chat", "トーク") },
+  { id: "friends", label: () => tt("setting.maintab.contact", "友だち管理") },
+  { id: "notifications", label: () => tt("setting.maintab.alarm", "通知") },
+  { id: "shortcuts", label: () => tt("setting.shortcut.lable", "ショートカット") },
+  { id: "about_line", label: () => tt("menu.menubar.line.about", "LINE情報") },
+  { id: "connection", label: () => "接続設定" },
+];
+
+const DEVICES: DeviceKind[] = ["IOSIPAD", "DESKTOPWIN", "DESKTOPMAC", "ANDROIDSECONDARY"];
+
+function hostOf(value: string): string {
+  const v = value.trim();
+  if (!v) return "";
+  try { return new URL(v.includes("://") ? v : `https://${v}`).host; } catch { return v; }
+}
+
+export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnChange, onLogout }: Props) {
+  const [draft, setDraft] = useState<ConnectionSettings>(conn);
+  const [savedMsg, setSavedMsg] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const set = <K extends keyof ConnectionSettings>(key: K, value: ConnectionSettings[K]) => {
+    setDraft((d) => ({ ...d, [key]: value }));
+    setSavedMsg("");
+  };
+
+  const corsMismatch = useMemo(() => {
+    if (!draft.endpoint.trim()) return false;
+    return hostOf(draft.endpoint) !== hostOf(draft.launchHost);
+  }, [draft.endpoint, draft.launchHost]);
+
+  const kindChanged = draft.backendKind !== conn.backendKind;
+
+  const save = async () => {
+    setSaving(true);
+    setSaveError("");
+    setSavedMsg("");
+    try {
+      saveSettings(draft);
+      await backend.applySettings(draft);
+      onConnChange(draft);
+      setSavedMsg(kindChanged ? "保存しました。バックエンド種別の変更は再読み込み後に反映されます。" : "保存しました。");
+    } catch (e) {
+      setSaveError(errText(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const sendKeyField = (
+    <fieldset class="field">
+      <legend>送信キー</legend>
+      <label class="radio-row">
+        <input type="radio" name="sendKey" checked={ui.sendKey === "enter"} onChange={() => onUiChange({ ...ui, sendKey: "enter" })} />
+        Enterで送信（Shift+Enterで改行）
+      </label>
+      <label class="radio-row">
+        <input type="radio" name="sendKey" checked={ui.sendKey === "ctrl-enter"} onChange={() => onUiChange({ ...ui, sendKey: "ctrl-enter" })} />
+        Ctrl+Enterで送信（Enterで改行）
+      </label>
+    </fieldset>
+  );
+
+  return (
+    <section class="settings-page" aria-label={tt("chat.menu.settings", "設定")}>
+      <nav class="settings-nav" aria-label={tt("chat.menu.settings", "設定")}>
+        <h1>{tt("chat.menu.settings", "設定")}</h1>
+        {NAV.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            class={`${tab === item.id ? "active" : ""} ${item.id === "connection" ? "settings-nav-connection" : ""}`}
+            aria-current={tab === item.id ? "page" : undefined}
+            onClick={() => navigate(`#/settings/${item.id}`)}
+          >
+            {item.label()}
+          </button>
+        ))}
+      </nav>
+
+      <div class="settings-body">
+        {tab === "basic" && (
+          <div class="settings-pane">
+            <h2>{tt("setting.maintab.basicSetting", "基本設定")}</h2>
+            {profile && (
+              <div class="settings-profile">
+                <Avatar name={profile.displayName} pictureUrl={profile.pictureUrl} size={56} />
+                <div>
+                  <div class="settings-profile-name">{profile.displayName}</div>
+                  {profile.statusMessage && <div class="muted">{profile.statusMessage}</div>}
+                  <div class="muted mono">{profile.mid}</div>
+                </div>
+              </div>
+            )}
+            <label class="field">
+              <span>{tt("setting.basic.heading.language", "言語")}</span>
+              <select value={ui.locale} onChange={(e) => onUiChange({ ...ui, locale: (e.currentTarget as HTMLSelectElement).value })}>
+                {LOCALES.map((l) => <option key={l} value={l}>{l}</option>)}
+              </select>
+            </label>
+            <fieldset class="field">
+              <legend>{tt("setting.theme.title", "画面表示モード")}</legend>
+              <label class="radio-row">
+                <input type="radio" name="theme" checked={ui.theme === "light"} onChange={() => onUiChange({ ...ui, theme: "light" })} />
+                {tt("setting.theme.mode.light", "ライトモード")}
+              </label>
+              <label class="radio-row">
+                <input type="radio" name="theme" checked={ui.theme === "dark"} onChange={() => onUiChange({ ...ui, theme: "dark" })} />
+                {tt("setting.theme.mode.dark", "ダークモード")}
+              </label>
+            </fieldset>
+            <label class="check-row">
+              <input type="checkbox" checked={ui.notifications} onChange={(e) => onUiChange({ ...ui, notifications: (e.currentTarget as HTMLInputElement).checked })} />
+              新着メッセージ通知
+            </label>
+            {sendKeyField}
+            {profile && (
+              <button type="button" class="btn btn-danger-outline" onClick={onLogout}>{tt("talk.menu.logout", "ログアウト")}</button>
+            )}
+          </div>
+        )}
+
+        {tab === "chats" && (
+          <div class="settings-pane">
+            <h2>{tt("setting.maintab.chat", "トーク")}</h2>
+            {sendKeyField}
+            <p class="muted">トーク背景・フォルダ等の公式設定は未対応です。</p>
+          </div>
+        )}
+
+        {tab === "friends" && (
+          <div class="settings-pane">
+            <h2>{tt("setting.maintab.contact", "友だち管理")}</h2>
+            <label class="check-row">
+              <input type="checkbox" disabled />
+              {tt("settings.privacy.publicUserID", "IDによる友だち追加を許可")}
+            </label>
+            <p class="muted">{tt("settings.privacy.publicUserID.description", "他のユーザーがあなたのIDを検索して友だち追加することができます。")}（このクライアントでは変更未対応）</p>
+            <p class="muted">ブロック・非表示リストの管理は未対応です。</p>
+          </div>
+        )}
+
+        {tab === "notifications" && (
+          <div class="settings-pane">
+            <h2>{tt("setting.maintab.alarm", "通知")}</h2>
+            <label class="check-row">
+              <input type="checkbox" checked={ui.notifications} onChange={(e) => onUiChange({ ...ui, notifications: (e.currentTarget as HTMLInputElement).checked })} />
+              新着メッセージ通知
+            </label>
+            <p class="muted">未読合計はタブのタイトルとトークタブのバッジに表示されます。ブラウザ通知は、許可済みかつタブが非表示のときに表示します。</p>
+            {"Notification" in window && Notification.permission === "default" && (
+              <button type="button" class="btn btn-outline" onClick={() => { void Notification.requestPermission(); }}>
+                ブラウザ通知を許可
+              </button>
+            )}
+            {"Notification" in window && <p class="muted">ブラウザ通知の許可状態: {Notification.permission}</p>}
+          </div>
+        )}
+
+        {tab === "shortcuts" && (
+          <div class="settings-pane">
+            <h2>{tt("setting.shortcut.lable", "ショートカット")}</h2>
+            {sendKeyField}
+            <table class="shortcut-table">
+              <tbody>
+                <tr><td>{ui.sendKey === "enter" ? "Enter" : "Ctrl+Enter"}</td><td>メッセージ送信</td></tr>
+                <tr><td>{ui.sendKey === "enter" ? "Shift+Enter" : "Enter"}</td><td>{tt("setting.shortcut.chat.newline", "メッセージの改行")}</td></tr>
+                <tr><td>Esc</td><td>ピッカー／メニューを閉じる（ブラウザ依存）</td></tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tab === "about_line" && (
+          <div class="settings-pane">
+            <h2>{tt("menu.menubar.line.about", "LINE情報")}</h2>
+            <dl class="about-list">
+              <dt>クライアント</dt><dd>linejs-app（Preact再実装、非公式）</dd>
+              <dt>バックエンド</dt><dd>{backend.kind}</dd>
+              <dt>バージョン</dt><dd>0.1.0</dd>
+              {profile && (<><dt>ログイン中</dt><dd>{profile.displayName}（<span class="mono">{profile.mid}</span>）</dd></>)}
+            </dl>
+            <p class="muted">E2EE（Letter Sealing）の復号はlinejsバックエンドが担当し、UIは復号済みDTOのみを受け取ります。</p>
+          </div>
+        )}
+
+        {tab === "connection" && (
+          <div class="settings-pane">
+            <h2>接続設定</h2>
+            <p class="muted">現在の有効エンドポイント: <span class="mono">{effectiveEndpoint(draft)}</span></p>
+
+            <label class="field">
+              <span>launchHost（ブックマークレット起動ホスト）</span>
+              <input value={draft.launchHost} autoComplete="off" onInput={(e) => set("launchHost", (e.currentTarget as HTMLInputElement).value)} />
+            </label>
+            <label class="field">
+              <span>endpoint（RPCエンドポイント。空=launchHostに追従）</span>
+              <input value={draft.endpoint} placeholder={draft.launchHost} autoComplete="off" onInput={(e) => set("endpoint", (e.currentTarget as HTMLInputElement).value)} />
+            </label>
+            {corsMismatch && (
+              <div class="warning-box" role="alert">
+                ⚠ launchHost（{hostOf(draft.launchHost)}）とendpoint（{hostOf(draft.endpoint)}）が食い違っています。
+                起動ページと異なるオリジンへのRPCはCORSでブロックされる可能性があります。
+              </div>
+            )}
+
+            <label class="field">
+              <span>legyMode（LEGY暗号化）</span>
+              <select value={draft.legyMode} onChange={(e) => set("legyMode", (e.currentTarget as HTMLSelectElement).value as LegyMode)}>
+                <option value="auto">auto（トークン種別に従う）</option>
+                <option value="always">always（常にLEGY）</option>
+                <option value="never">never（LEGYを使わない）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>legyEndpoint</span>
+              <input value={draft.legyEndpoint} autoComplete="off" onInput={(e) => set("legyEndpoint", (e.currentTarget as HTMLInputElement).value)} />
+            </label>
+            <label class="field">
+              <span>device</span>
+              <select value={draft.device} onChange={(e) => set("device", (e.currentTarget as HTMLSelectElement).value as DeviceKind)}>
+                {DEVICES.map((d) => <option key={d} value={d}>{d}</option>)}
+              </select>
+            </label>
+            <label class="field">
+              <span>loginV3（Token V3）</span>
+              <select value={draft.loginV3} onChange={(e) => set("loginV3", (e.currentTarget as HTMLSelectElement).value as LoginV3Mode)}>
+                <option value="follow">follow（deviceに従う）</option>
+                <option value="on">on（V3を要求）</option>
+                <option value="off">off（V3を使わない）</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>obsMode（メディア取得）</span>
+              <select value={draft.obsMode} onChange={(e) => set("obsMode", (e.currentTarget as HTMLSelectElement).value as ObsMode)}>
+                <option value="disabled">disabled（メディア取得なし）</option>
+                <option value="proxy">proxy（自前proxy経由）</option>
+                <option value="direct">direct（直接取得を試みる）</option>
+              </select>
+            </label>
+            {draft.obsMode === "proxy" && (
+              <>
+                <div class="warning-box" role="alert">
+                  ⚠ 認証headerがproxy運営者に見える。自分で建てたproxy以外を指定しないでください。
+                </div>
+                <label class="field">
+                  <span>obsProxyUrl（自前proxyのベースURL）</span>
+                  <input value={draft.obsProxyUrl} placeholder="https://your-proxy.example" autoComplete="off" onInput={(e) => set("obsProxyUrl", (e.currentTarget as HTMLInputElement).value)} />
+                </label>
+              </>
+            )}
+            {draft.obsMode !== "proxy" && (
+              <label class="field">
+                <span>obsProxyUrl</span>
+                <input value={draft.obsProxyUrl} disabled placeholder="（proxy選択時のみ）" />
+              </label>
+            )}
+
+            <label class="field">
+              <span>backendKind</span>
+              <select value={draft.backendKind} onChange={(e) => set("backendKind", (e.currentTarget as HTMLSelectElement).value as ConnectionSettings["backendKind"])}>
+                <option value="linejs">linejs</option>
+                <option value="mock">mock</option>
+              </select>
+            </label>
+            {kindChanged && <p class="muted">backendKindの変更は再読み込み後に反映されます。</p>}
+
+            {saveError && <div class="error-box" role="alert">{saveError}</div>}
+            {savedMsg && <div class="notice-box" role="status">{savedMsg}</div>}
+            <div class="settings-actions">
+              <button type="button" class="btn btn-primary" disabled={saving} onClick={() => void save()}>
+                {saving ? "保存中..." : tt("common.btn.save", "保存")}
+              </button>
+              {kindChanged && savedMsg && (
+                <button type="button" class="btn btn-outline" onClick={() => location.reload()}>再読み込み</button>
+              )}
+              <button type="button" class="btn btn-ghost" onClick={() => { setDraft(conn); setSavedMsg(""); setSaveError(""); }}>
+                {tt("common.btn.cancel", "キャンセル")}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

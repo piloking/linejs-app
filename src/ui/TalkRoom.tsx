@@ -1,0 +1,421 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { BackendEvent, ChatDto, LineBackend, MessageDto, ProfileDto, UserDto } from "../backend/types";
+import type { ConnectionSettings } from "../backend/types";
+import type { UiSettings } from "../state/settings";
+import { Avatar, ErrorBox, LockIcon, Spinner } from "./components";
+import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay, tt } from "./format";
+
+export interface IncomingEvent { seq: number; event: BackendEvent }
+
+interface Props {
+  backend: LineBackend;
+  chatMid: string;
+  chat?: ChatDto;
+  profile: ProfileDto;
+  friends: UserDto[];
+  ui: UiSettings;
+  conn: ConnectionSettings;
+  incoming: IncomingEvent | null;
+  onBack: () => void;
+  onRead: (chatMid: string) => void;
+}
+
+const REACTIONS = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
+const EMOJIS = ["😀","😁","😂","🤣","😊","😍","😘","😎","🤔","😅","😭","😱","🥺","😴","🤗","👍","👎","👏","🙏","💪","❤️","💔","🔥","✨","🎉","🎂","🍺","🍜","☕","🌸","🐶","🐱","👀","💦","💤","✅","❌","❓","❗","💯"];
+// Sample stickers (package 1). Images load directly via <img>; failures fall back to the label.
+const SAMPLE_STICKERS = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({
+  packageId: "1",
+  stickerId: String(n),
+  label: `スタンプ${n}`,
+  imageUrl: `https://stickershop.line-scdn.net/stickershop/v1/sticker/${n}/android/sticker.png`,
+}));
+
+const KIND_LABEL: Record<string, string> = {
+  image: "画像", video: "動画", audio: "音声", file: "ファイル",
+  location: "位置情報", contact: "連絡先", call: "通話", unknown: "メッセージ",
+};
+
+export function TalkRoom({ backend, chatMid, chat, profile, friends, ui, conn, incoming, onBack, onRead }: Props) {
+  const [messages, setMessages] = useState<MessageDto[] | null>(null);
+  const [cursor, setCursor] = useState<string | undefined>(undefined);
+  const [error, setError] = useState("");
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [picker, setPicker] = useState<"none" | "sticker" | "emoji">("none");
+  const [replyTo, setReplyTo] = useState<MessageDto | null>(null);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const stickBottomRef = useRef(true);
+  const lastSeqRef = useRef(incoming?.seq ?? 0);
+
+  const nameOf = useCallback((mid: string): string => {
+    if (mid === profile.mid) return profile.displayName;
+    return friends.find((f) => f.mid === mid)?.displayName ?? (chat?.type === "user" && chat.mid === mid ? chat.name : mid.slice(0, 8));
+  }, [friends, profile, chat]);
+  const avatarOf = useCallback((mid: string): string | undefined => {
+    if (mid === profile.mid) return profile.pictureUrl;
+    return friends.find((f) => f.mid === mid)?.pictureUrl ?? (chat?.mid === mid ? chat.pictureUrl : undefined);
+  }, [friends, profile, chat]);
+
+  const title = chat?.name ?? friends.find((f) => f.mid === chatMid)?.displayName ?? (chatMid === profile.mid ? profile.displayName : chatMid.slice(0, 12));
+
+  const markReadLatest = useCallback((list: MessageDto[]) => {
+    const last = list[list.length - 1];
+    if (last) {
+      backend.markRead(chatMid, last.id).catch(() => { /* best effort */ });
+      onRead(chatMid);
+    }
+  }, [backend, chatMid, onRead]);
+
+  const load = useCallback(async () => {
+    setError("");
+    setMessages(null);
+    stickBottomRef.current = true;
+    try {
+      const page = await backend.listMessages(chatMid);
+      setMessages(page.messages);
+      setCursor(page.nextCursor);
+      markReadLatest(page.messages);
+    } catch (e) {
+      setError(errText(e));
+      setMessages([]);
+    }
+  }, [backend, chatMid, markReadLatest]);
+
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { setReplyTo(null); setMenuFor(null); setPicker("none"); }, [chatMid]);
+
+  // Live events forwarded from App's single backend.subscribe().
+  useEffect(() => {
+    if (!incoming || incoming.seq === lastSeqRef.current) return;
+    lastSeqRef.current = incoming.seq;
+    const ev = incoming.event;
+    if (ev.type === "message" && ev.message.chatMid === chatMid) {
+      setMessages((prev) => {
+        if (!prev) return [ev.message];
+        if (prev.some((m) => m.id === ev.message.id)) return prev;
+        return [...prev, ev.message];
+      });
+      if (ev.message.fromMid !== profile.mid) {
+        backend.markRead(chatMid, ev.message.id).catch(() => { /* best effort */ });
+        onRead(chatMid);
+      }
+    } else if (ev.type === "message-updated" && ev.message.chatMid === chatMid) {
+      setMessages((prev) => prev?.map((m) => (m.id === ev.message.id ? ev.message : m)) ?? prev);
+    }
+  }, [incoming, chatMid, backend, onRead, profile.mid]);
+
+  // Keep pinned to the bottom unless the user scrolled up.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && stickBottomRef.current) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
+  const loadOlder = async () => {
+    if (!cursor || loadingOlder) return;
+    setLoadingOlder(true);
+    const el = scrollRef.current;
+    const prevHeight = el?.scrollHeight ?? 0;
+    try {
+      const page = await backend.listMessages(chatMid, cursor);
+      stickBottomRef.current = false;
+      setMessages((prev) => {
+        const seen = new Set((prev ?? []).map((m) => m.id));
+        return [...page.messages.filter((m) => !seen.has(m.id)), ...(prev ?? [])];
+      });
+      setCursor(page.nextCursor);
+      requestAnimationFrame(() => { if (el) el.scrollTop += el.scrollHeight - prevHeight; });
+    } catch (e) {
+      setNotice(errText(e));
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const appendOwn = (m: MessageDto) => {
+    stickBottomRef.current = true;
+    setMessages((prev) => (prev?.some((x) => x.id === m.id) ? prev : [...(prev ?? []), m]));
+  };
+
+  const send = async () => {
+    const body = text.trim();
+    if (!body || sending) return;
+    setSending(true);
+    setNotice("");
+    try {
+      const m = await backend.sendText(chatMid, body, replyTo ? { replyToId: replyTo.id } : undefined);
+      appendOwn(m);
+      setText("");
+      setReplyTo(null);
+      textareaRef.current?.focus();
+    } catch (e) {
+      setNotice(`送信できませんでした: ${errText(e)}`);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendSticker = async (packageId: string, stickerId: string) => {
+    setNotice("");
+    try {
+      appendOwn(await backend.sendSticker(chatMid, packageId, stickerId));
+      setPicker("none");
+    } catch (e) {
+      setNotice(`スタンプを送信できませんでした: ${errText(e)}`);
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "Enter" || e.isComposing || (e as KeyboardEvent & { keyCode?: number }).keyCode === 229) return;
+    const shouldSend = ui.sendKey === "enter" ? !e.shiftKey : e.ctrlKey || e.metaKey;
+    if (shouldSend) { e.preventDefault(); void send(); }
+  };
+
+  const insertEmoji = (emoji: string) => {
+    const el = textareaRef.current;
+    if (!el) { setText((v) => v + emoji); return; }
+    const start = el.selectionStart ?? text.length;
+    const end = el.selectionEnd ?? text.length;
+    const next = text.slice(0, start) + emoji + text.slice(end);
+    setText(next);
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(start + emoji.length, start + emoji.length); });
+  };
+
+  const act = async (fn: () => Promise<void>, failLabel: string) => {
+    setMenuFor(null);
+    try { await fn(); } catch (e) { setNotice(`${failLabel}: ${errText(e)}`); }
+  };
+
+  const byId = useMemo(() => new Map((messages ?? []).map((m) => [m.id, m])), [messages]);
+
+  const download = async (m: MessageDto) => {
+    try {
+      const blob = await backend.downloadMedia(m);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = m.media?.fileName ?? `media-${m.id}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+      setNotice(`メディアを取得できませんでした: ${errText(e)}`);
+    }
+  };
+
+  const renderBody = (m: MessageDto) => {
+    if (m.unsent) return <span class="unsent-text">送信を取り消しました</span>;
+    if (m.e2eeState === "failed" || m.e2eeState === "no-key") {
+      return (
+        <span class="e2ee-warning" role="alert">
+          ⚠ {m.e2eeState === "no-key" ? "復号鍵がなく、このメッセージを表示できません。" : "このメッセージを復号できませんでした。"}
+          {m.text ? <span class="e2ee-raw">{m.text}</span> : null}
+        </span>
+      );
+    }
+    if (m.kind === "sticker" && m.sticker) {
+      return (
+        <img class="sticker-img" src={m.sticker.imageUrl} alt="スタンプ" loading="lazy" referrerPolicy="no-referrer" />
+      );
+    }
+    if (["image", "video", "audio", "file"].includes(m.kind)) {
+      return (
+        <span class="media-placeholder">
+          {m.media?.previewUrl && m.kind === "image" && (
+            <img class="media-preview" src={m.media.previewUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+          )}
+          <span class="media-kind">{KIND_LABEL[m.kind] ?? m.kind}</span>
+          {m.media?.fileName && <span class="media-name">{m.media.fileName}</span>}
+          <span class="media-meta">
+            {[formatSize(m.media?.size), formatDuration(m.media?.durationSec)].filter(Boolean).join(" / ")}
+          </span>
+          {conn.obsMode === "disabled" ? (
+            <span class="media-note">OBS無効のためメディア本体を取得できません（設定 &gt; 接続設定で変更できます）</span>
+          ) : (
+            <button type="button" class="btn btn-small btn-outline" onClick={() => void download(m)}>ダウンロード</button>
+          )}
+          {m.text && <span class="media-caption">{m.text}</span>}
+        </span>
+      );
+    }
+    if (m.text) return <span class="msg-text">{m.text}</span>;
+    return <span class="msg-text muted">[{KIND_LABEL[m.kind] ?? m.kind}]</span>;
+  };
+
+  return (
+    <section class="talk-room" aria-label={title}>
+      <header class="room-header">
+        <button type="button" class="btn btn-ghost room-back" onClick={onBack} aria-label="戻る">←</button>
+        <Avatar name={title} pictureUrl={chat?.pictureUrl ?? avatarOf(chatMid)} size={36} />
+        <div class="room-title">
+          <span class="room-name">{title}</span>
+          {chat?.memberCount != null && chat.type !== "user" && <span class="room-sub">{chat.memberCount}人</span>}
+          {chat?.type === "group" && <span class="room-sub">{tt("chat.group.msg.e2ee.guide", "Letter Sealingが適用されています").replace("\n", "")}</span>}
+        </div>
+      </header>
+
+      <div
+        class="room-scroll"
+        ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget as HTMLDivElement;
+          stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+      >
+        {error && <ErrorBox message={error} onRetry={() => void load()} />}
+        {messages === null && <Spinner />}
+        {cursor && (
+          <div class="load-older">
+            <button type="button" class="btn btn-ghost btn-small" disabled={loadingOlder} onClick={() => void loadOlder()}>
+              {loadingOlder ? "読み込み中..." : tt("chat.label.showPrev", "以前のトークを表示")}
+            </button>
+          </div>
+        )}
+        {messages !== null && messages.length === 0 && !error && (
+          <div class="empty-state">{tt("buddylist.chooseFriend.empty.desc", "トークを始めよう!")}</div>
+        )}
+        {(messages ?? []).map((m, i) => {
+          const prev = (messages ?? [])[i - 1];
+          const showDate = !prev || !sameDay(prev.createdAt, m.createdAt);
+          const own = m.fromMid === profile.mid;
+          const quoted = m.replyToId ? byId.get(m.replyToId) : undefined;
+          const reactionCounts = new Map<string, number>();
+          for (const r of m.reactions ?? []) reactionCounts.set(r.reaction, (reactionCounts.get(r.reaction) ?? 0) + 1);
+          if (m.kind === "system") {
+            return (
+              <div key={m.id}>
+                {showDate && <div class="date-separator"><span>{formatDateLabel(m.createdAt)}</span></div>}
+                <div class="system-msg"><span>{m.text ?? ""}</span></div>
+              </div>
+            );
+          }
+          return (
+            <div key={m.id}>
+              {showDate && <div class="date-separator"><span>{formatDateLabel(m.createdAt)}</span></div>}
+              <div class={`msg-row ${own ? "own" : "other"}`}>
+                {!own && <Avatar name={nameOf(m.fromMid)} pictureUrl={avatarOf(m.fromMid)} size={36} />}
+                <div class="msg-col">
+                  {!own && chat?.type !== "user" && <div class="msg-sender">{nameOf(m.fromMid)}</div>}
+                  <div class="msg-line">
+                    {own && (
+                      <span class="msg-meta">
+                        {m.readByCount != null && m.readByCount > 0 && (
+                          <span class="read-count">{tt("chat.msg.read", "既読")}{m.readByCount > 1 ? ` ${m.readByCount}` : ""}</span>
+                        )}
+                        <span class="msg-time">{formatTime(m.createdAt)}</span>
+                        {m.e2eeState === "decrypted" && <LockIcon title="Letter Sealingで復号済み" />}
+                      </span>
+                    )}
+                    <div class={`bubble ${own ? "bubble-own" : "bubble-other"} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""}`}>
+                      {m.replyToId && (
+                        <div class="reply-quote">
+                          <span class="reply-quote-name">{quoted ? nameOf(quoted.fromMid) : "返信先"}</span>
+                          <span class="reply-quote-text">{quoted ? (quoted.text ?? `[${KIND_LABEL[quoted.kind] ?? quoted.kind}]`) : "返信先メッセージを表示できません"}</span>
+                        </div>
+                      )}
+                      {renderBody(m)}
+                    </div>
+                    {!own && (
+                      <span class="msg-meta">
+                        <span class="msg-time">{formatTime(m.createdAt)}</span>
+                        {m.e2eeState === "decrypted" && <LockIcon title="Letter Sealingで復号済み" />}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      class="msg-menu-btn"
+                      aria-label="メッセージ操作"
+                      aria-expanded={menuFor === m.id}
+                      onClick={() => setMenuFor(menuFor === m.id ? null : m.id)}
+                    >⋯</button>
+                  </div>
+                  {reactionCounts.size > 0 && (
+                    <div class="reactions">
+                      {[...reactionCounts.entries()].map(([reaction, count]) => (
+                        <span key={reaction} class="reaction-chip">{reaction}{count > 1 ? ` ${count}` : ""}</span>
+                      ))}
+                    </div>
+                  )}
+                  {menuFor === m.id && (
+                    <div class="msg-menu" role="menu">
+                      <div class="msg-menu-reactions">
+                        {REACTIONS.map((r) => (
+                          <button key={r} type="button" aria-label={`リアクション ${r}`} onClick={() => void act(() => backend.react(chatMid, m.id, r), "リアクションできませんでした")}>{r}</button>
+                        ))}
+                      </div>
+                      <button type="button" onClick={() => { setReplyTo(m); setMenuFor(null); textareaRef.current?.focus(); }}>返信</button>
+                      {m.text && (
+                        <button type="button" onClick={() => void act(async () => { await navigator.clipboard.writeText(m.text ?? ""); }, "コピーできませんでした")}>
+                          {tt("chat.menu.copy", "コピー")}
+                        </button>
+                      )}
+                      {own && !m.unsent && (
+                        <button type="button" class="danger" onClick={() => void act(() => backend.unsend(chatMid, m.id), "送信を取り消せませんでした")}>
+                          {tt("chat.menu.msg.unsend", "送信取消")}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {notice && <div class="room-notice" role="alert">{notice}<button type="button" aria-label="閉じる" onClick={() => setNotice("")}>×</button></div>}
+
+      {picker === "sticker" && (
+        <div class="picker" aria-label={tt("chat.btn.sticker", "スタンプ")}>
+          {SAMPLE_STICKERS.map((s) => (
+            <button key={s.stickerId} type="button" class="sticker-cell" onClick={() => void sendSticker(s.packageId, s.stickerId)}>
+              <img src={s.imageUrl} alt={s.label} loading="lazy" referrerPolicy="no-referrer"
+                onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
+              <span>{s.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {picker === "emoji" && (
+        <div class="picker picker-emoji" aria-label={tt("chat.btn.emoji", "絵文字")}>
+          {EMOJIS.map((e) => (
+            <button key={e} type="button" class="emoji-cell" onClick={() => insertEmoji(e)}>{e}</button>
+          ))}
+        </div>
+      )}
+
+      {replyTo && (
+        <div class="reply-banner">
+          <span class="reply-banner-text">返信: {nameOf(replyTo.fromMid)}「{replyTo.text ?? `[${KIND_LABEL[replyTo.kind] ?? replyTo.kind}]`}」</span>
+          <button type="button" aria-label="返信をキャンセル" onClick={() => setReplyTo(null)}>×</button>
+        </div>
+      )}
+
+      <div class="composer">
+        <button type="button" class={`btn btn-ghost composer-btn ${picker === "sticker" ? "active" : ""}`}
+          aria-label={tt("chat.btn.sticker", "スタンプ")} aria-expanded={picker === "sticker"}
+          onClick={() => setPicker(picker === "sticker" ? "none" : "sticker")}>☺</button>
+        <button type="button" class={`btn btn-ghost composer-btn ${picker === "emoji" ? "active" : ""}`}
+          aria-label={tt("chat.btn.emoji", "絵文字")} aria-expanded={picker === "emoji"}
+          onClick={() => setPicker(picker === "emoji" ? "none" : "emoji")}>😀</button>
+        <textarea
+          ref={textareaRef}
+          class="composer-input"
+          rows={1}
+          value={text}
+          placeholder={tt("chat.input.placeholder", "メッセージを入力")}
+          onInput={(e) => setText((e.currentTarget as HTMLTextAreaElement).value)}
+          onKeyDown={onKeyDown}
+        />
+        <button type="button" class="btn btn-primary composer-send" disabled={!text.trim() || sending} onClick={() => void send()}>
+          {sending ? "送信中" : "送信"}
+        </button>
+      </div>
+      <div class="composer-hint">
+        {ui.sendKey === "enter" ? "Enterで送信 / Shift+Enterで改行" : "Ctrl+Enterで送信 / Enterで改行"}
+      </div>
+    </section>
+  );
+}

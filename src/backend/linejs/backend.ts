@@ -1,0 +1,1100 @@
+// LinejsBackend: LineBackend adapter over linejs' BaseClient.
+//
+// Why BaseClient and not the Client wrapper / loginWithQR helpers:
+// client/client.ts statically imports the call feature (UDP/Opus), which
+// must not enter the browser bundle. BaseClient (base/mod.ts) plus the
+// talk/relation/square services, E2EE, OBS and polling cover everything
+// the adapter needs, and loginProcess.withQrCode/withPassword accept the
+// v3 option the helpers cannot pass through.
+//
+// Tokens and QR URLs are never logged. E2EE is linejs' responsibility;
+// decryption failures surface as MessageDto.e2eeState.
+
+import { BaseClient, continueRequest, type Device } from "@evex-dev/linejs/base";
+import type * as LINETypes from "@evex-dev/linejs-types";
+import type {
+  BackendEvent,
+  ChatDto,
+  ConnectionSettings,
+  LineBackend,
+  LoginEvents,
+  MessageDto,
+  MessagePage,
+  ProfileDto,
+  SendOptions,
+  SessionState,
+  SquareChatDto,
+  SquareDto,
+  UserDto,
+} from "../types";
+import {
+  chatTypeOf,
+  contactToUserDto,
+  contactV3ToUserDto,
+  EMOJI_REACTION,
+  messageToDto,
+  pictureUrl,
+  profileToDto,
+  squareChatToDto,
+  squareMemberToUserDto,
+  squareToDto,
+  stickerImageUrl,
+  toNumber,
+} from "./dto";
+import { createLineFetch, ObsDisabledError, resolveEndpoint } from "./fetch";
+import { BrowserStorage } from "./storage";
+
+const AUTH_TOKEN_KEY = "authToken";
+const PAGE_SIZE = 50;
+const RAW_CACHE_LIMIT = 500;
+
+const isSquareChatMid = (mid: string): boolean => mid.startsWith("m") || mid.startsWith("t");
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isAuthRejection(error: unknown): boolean {
+  const text = `${(error as { name?: string })?.name ?? ""} ${errorMessage(error)}`;
+  return /NOT_AUTHORIZED|NotAuthorized|MUST_REFRESH|INVALID_TOKEN|AUTHENTICATION_FAILED|401|403/i.test(text);
+}
+
+export class LinejsBackend implements LineBackend {
+  readonly kind = "linejs" as const;
+
+  #settings: ConnectionSettings;
+  #storage = new BrowserStorage();
+  #base: BaseClient | null = null;
+  #session: SessionState = { status: "logged-out" };
+  #handlers = new Set<(event: BackendEvent) => void>();
+  #loginEvents: LoginEvents | null = null;
+  /** Incremented whenever the client/listen loops are replaced. */
+  #generation = 0;
+  #listening = false;
+  /** `${chatMid}:${messageId}` -> raw message (for OBS/E2EE media download). */
+  #rawCache = new Map<string, LINETypes.Message>();
+  /** `${chatMid}:${messageId}` -> last DTO we handed out (unsend/react updates). */
+  #dtoCache = new Map<string, MessageDto>();
+  /** Message ids already emitted via listen, for duplicate suppression. */
+  #seenEventMessages = new Set<string>();
+  /** squareMid -> own squareMemberMid; squareChatMid -> squareMid. */
+  #selfSquareMember = new Map<string, string>();
+  #squareOfChat = new Map<string, string>();
+
+  constructor(settings: ConnectionSettings) {
+    this.#settings = settings;
+  }
+
+  // ------------------------------------------------------------- plumbing ---
+
+  subscribe(handler: (event: BackendEvent) => void): () => void {
+    this.#handlers.add(handler);
+    return () => {
+      this.#handlers.delete(handler);
+    };
+  }
+
+  #emit(event: BackendEvent): void {
+    for (const handler of [...this.#handlers]) {
+      try {
+        handler(event);
+      } catch {
+        // A broken UI handler must not break the listen loop.
+      }
+    }
+  }
+
+  #setSession(state: SessionState): void {
+    this.#session = state;
+    this.#emit({ type: "session", state });
+  }
+
+  #legyEncrypted(): boolean | "auto" {
+    switch (this.#settings.legyMode) {
+      case "always":
+        return true;
+      case "never":
+        return false;
+      default:
+        return "auto";
+    }
+  }
+
+  #loginV3(): boolean | undefined {
+    switch (this.#settings.loginV3) {
+      case "on":
+        return true;
+      case "off":
+        return false;
+      default:
+        return undefined; // linejs decides from the device
+    }
+  }
+
+  #createClient(): BaseClient {
+    const settings = this.#settings;
+    const base = new BaseClient({
+      device: settings.device as Device,
+      endpoint: resolveEndpoint(settings).host,
+      storage: this.#storage,
+      fetch: createLineFetch(settings),
+      legy: {
+        encrypted: this.#legyEncrypted(),
+        endpoint: settings.legyEndpoint.trim() || undefined,
+      },
+    });
+    base.on("qrcall", (url: string) => this.#loginEvents?.onQrUrl?.(url));
+    base.on("pincall", (pin: string) => this.#loginEvents?.onPin?.(pin));
+    base.on("update:authtoken", (token: string) => {
+      // linejs emits this for login, x-line-next-access rotation and token
+      // refresh, but does not always assign it (request/mod.ts only emits).
+      base.authToken = token;
+      void this.#storage.set(AUTH_TOKEN_KEY, token).catch(() => {});
+    });
+    base.on("end", () => {
+      // NOT_AUTHORIZED_DEVICE: the session is gone server-side.
+      if (this.#base === base) {
+        this.#stopListen();
+        void this.#storage.delete(AUTH_TOKEN_KEY).catch(() => {});
+        this.#setSession({ status: "logged-out" });
+      }
+    });
+    // Deliberately no "log" listener: linejs log payloads can contain
+    // request headers/tokens and QR URLs.
+    return base;
+  }
+
+  #ensureClient(): BaseClient {
+    if (!this.#base) this.#base = this.#createClient();
+    return this.#base;
+  }
+
+  #requireReady(): BaseClient {
+    const base = this.#ensureClient();
+    if (!base.authToken) throw new Error("ログインしていません");
+    return base;
+  }
+
+  async applySettings(settings: ConnectionSettings): Promise<void> {
+    const prev = this.#settings;
+    const transportChanged =
+      prev.endpoint !== settings.endpoint ||
+      prev.launchHost !== settings.launchHost ||
+      prev.legyMode !== settings.legyMode ||
+      prev.legyEndpoint !== settings.legyEndpoint ||
+      prev.device !== settings.device ||
+      prev.obsMode !== settings.obsMode ||
+      prev.obsProxyUrl !== settings.obsProxyUrl;
+    this.#settings = settings;
+    if (!transportChanged || !this.#base) return;
+    // Endpoint/device/legy/OBS-fetch are constructor-time in linejs, so the
+    // client is rebuilt and listen is re-established on the new transport.
+    const wasReady = this.#session.status === "ready";
+    const authToken = this.#base.authToken;
+    const profile = this.#base.profile;
+    this.#stopListen();
+    this.#generation++;
+    this.#base = this.#createClient();
+    if (authToken) this.#base.authToken = authToken;
+    if (profile) this.#base.profile = profile;
+    if (wasReady && authToken) {
+      this.#startListen();
+      this.#emit({ type: "connection", connected: true });
+    }
+  }
+
+  dispose(): void {
+    this.#stopListen();
+    this.#generation++;
+    this.#handlers.clear();
+    this.#base = null;
+  }
+
+  // -------------------------------------------------------------- session ---
+
+  async #becomeReady(base: BaseClient): Promise<SessionState> {
+    await base.loginProcess.ready();
+    const profile = profileToDto(base.profile!);
+    const state: SessionState = { status: "ready", profile };
+    this.#setSession(state);
+    this.#startListen();
+    return state;
+  }
+
+  async restoreSession(): Promise<SessionState> {
+    const base = this.#ensureClient();
+    if (base.authToken && base.profile) {
+      return { status: "ready", profile: profileToDto(base.profile) };
+    }
+    const stored = await this.#storage.get(AUTH_TOKEN_KEY).catch(() => undefined);
+    if (typeof stored === "string" && stored) base.authToken = stored;
+    if (!base.authToken) {
+      // No access token; a lone refresh token can still revive the session.
+      const refresh = await this.#storage.get("refreshToken").catch(() => undefined);
+      if (typeof refresh !== "string" || !refresh) {
+        this.#setSession({ status: "logged-out" });
+        return this.#session;
+      }
+      try {
+        await base.auth.tryRefreshToken();
+      } catch {
+        this.#setSession({ status: "logged-out" });
+        return this.#session;
+      }
+    }
+    try {
+      return await this.#becomeReady(base);
+    } catch (firstError) {
+      // Expired access token is the common case: one refresh attempt.
+      try {
+        await base.auth.tryRefreshToken();
+        return await this.#becomeReady(base);
+      } catch {
+        if (isAuthRejection(firstError)) {
+          await this.#storage.delete(AUTH_TOKEN_KEY).catch(() => {});
+          base.authToken = undefined;
+          this.#setSession({ status: "logged-out" });
+        } else {
+          // Network/transport failure: keep the stored token for next time.
+          this.#setSession({ status: "error", message: errorMessage(firstError) });
+        }
+        return this.#session;
+      }
+    }
+  }
+
+  async loginWithQr(events: LoginEvents): Promise<SessionState> {
+    const base = this.#ensureClient();
+    this.#loginEvents = events;
+    this.#setSession({ status: "logging-in" });
+    try {
+      await base.loginProcess.withQrCode({ v3: this.#loginV3() });
+      return await this.#becomeReady(base);
+    } catch (error) {
+      this.#setSession({ status: "error", message: errorMessage(error) });
+      throw error;
+    } finally {
+      this.#loginEvents = null;
+    }
+  }
+
+  async loginWithPassword(
+    email: string,
+    password: string,
+    events: LoginEvents,
+  ): Promise<SessionState> {
+    const base = this.#ensureClient();
+    this.#loginEvents = events;
+    this.#setSession({ status: "logging-in" });
+    try {
+      await base.loginProcess.withPassword({ email, password, v3: this.#loginV3() });
+      return await this.#becomeReady(base);
+    } catch (error) {
+      this.#setSession({ status: "error", message: errorMessage(error) });
+      throw error;
+    } finally {
+      this.#loginEvents = null;
+    }
+  }
+
+  async loginWithToken(token: string): Promise<SessionState> {
+    const base = this.#ensureClient();
+    this.#setSession({ status: "logging-in" });
+    try {
+      // Accepts a bare token, access+refresh lines, or token JSON
+      // (linejs parseAuthTokenInput); also validates via getProfile.
+      await base.loginProcess.login({ authToken: token });
+      const profile = profileToDto(base.profile!);
+      const state: SessionState = { status: "ready", profile };
+      this.#setSession(state);
+      this.#startListen();
+      return state;
+    } catch (error) {
+      this.#setSession({ status: "error", message: errorMessage(error) });
+      throw error;
+    }
+  }
+
+  async logout(): Promise<void> {
+    this.#stopListen();
+    this.#generation++;
+    // Drop tokens; keep certs/E2EE keys so the next login on this device
+    // does not need a PIN again and old E2EE messages stay readable.
+    await Promise.allSettled([
+      this.#storage.delete(AUTH_TOKEN_KEY),
+      this.#storage.delete("refreshToken"),
+      this.#storage.delete("expire"),
+    ]);
+    this.#base = null;
+    this.#seenEventMessages.clear();
+    this.#setSession({ status: "logged-out" });
+    this.#emit({ type: "connection", connected: false });
+  }
+
+  async getProfile(): Promise<ProfileDto> {
+    const base = this.#requireReady();
+    if (!base.profile) await base.loginProcess.ready();
+    return profileToDto(base.profile!);
+  }
+
+  // -------------------------------------------------------- DTO conversion ---
+
+  #cacheRaw(chatMid: string, raw: LINETypes.Message, dto?: MessageDto): void {
+    const key = `${chatMid}:${raw.id}`;
+    this.#rawCache.set(key, raw);
+    if (dto) this.#dtoCache.set(key, dto);
+    if (this.#rawCache.size > RAW_CACHE_LIMIT) {
+      const oldest = this.#rawCache.keys().next().value;
+      if (oldest) {
+        this.#rawCache.delete(oldest);
+        this.#dtoCache.delete(oldest);
+      }
+    }
+  }
+
+  /**
+   * Decrypts (via linejs) and converts one raw message. The raw object is
+   * cloned first because decryptE2EEMessage mutates it; the cached original
+   * keeps its chunks for E2EE media download.
+   */
+  async #toDto(chatMid: string, raw: LINETypes.Message): Promise<MessageDto> {
+    const base = this.#ensureClient();
+    const encrypted = Boolean(raw.chunks?.length || raw.contentMetadata?.e2eeVersion);
+    let dto: MessageDto;
+    if (!encrypted) {
+      dto = messageToDto(raw, { chatMid, e2eeState: "plain" });
+    } else {
+      try {
+        const decrypted = await base.e2ee.decryptE2EEMessage({
+          ...raw,
+          contentMetadata: { ...raw.contentMetadata },
+        });
+        dto = messageToDto(decrypted, { chatMid, e2eeState: "decrypted" });
+      } catch (error) {
+        const name = (error as { name?: string })?.name ?? "";
+        const noKey = name === "NoE2EEKey" || /NoE2EEKey|key.*absent|keychain is empty/i.test(errorMessage(error));
+        dto = messageToDto(raw, { chatMid, e2eeState: noKey ? "no-key" : "failed" });
+        // Never surface ciphertext-derived text on failure.
+        delete dto.text;
+      }
+    }
+    dto = this.#normalizeSquareSender(chatMid, dto);
+    this.#cacheRaw(chatMid, raw, dto);
+    return dto;
+  }
+
+  /** Square senders are squareMemberMids; map our own back to profile mid. */
+  #normalizeSquareSender(chatMid: string, dto: MessageDto): MessageDto {
+    if (!isSquareChatMid(chatMid)) return dto;
+    const profileMid = this.#base?.profile?.mid;
+    if (!profileMid || dto.fromMid === profileMid) return dto;
+    const squareMid = this.#squareOfChat.get(chatMid);
+    const selfMember = squareMid ? this.#selfSquareMember.get(squareMid) : undefined;
+    if (selfMember && dto.fromMid === selfMember) return { ...dto, fromMid: profileMid };
+    return dto;
+  }
+
+  #chatMidOf(raw: LINETypes.Message): string {
+    const toType = String(raw.toType);
+    if (toType === "GROUP" || toType === "ROOM" || toType === "2" || toType === "1") return raw.to;
+    if (toType === "SQUARE_CHAT" || toType === "4") return raw.to;
+    const self = this.#base?.profile?.mid;
+    return raw.from === self ? raw.to : raw.from;
+  }
+
+  // -------------------------------------------------------------- friends ---
+
+  async listFriends(): Promise<UserDto[]> {
+    const base = this.#requireReady();
+    const { userFriendMids } = await base.relation.getUserFriendIds({
+      request: { blockStatus: "ALL" },
+    });
+    const mids = userFriendMids ?? [];
+    if (!mids.length) return [];
+    const batches: string[][] = [];
+    for (let i = 0; i < mids.length; i += 100) batches.push(mids.slice(i, i + 100));
+    try {
+      const out: UserDto[] = [];
+      for (const batch of batches) {
+        const res = await base.relation.getContactsV3({ mids: batch });
+        out.push(...(res.responses ?? []).map((raw: LINETypes.GetContactV3Response) => contactV3ToUserDto(raw, true)));
+      }
+      return out;
+    } catch {
+      // Older device/API combinations reject getContactsV3; fall back to V2.
+    }
+    try {
+      const out: UserDto[] = [];
+      for (const batch of batches) {
+        const res = await base.talk.getContactsV2({ mids: batch });
+        for (const [mid, entry] of Object.entries(res.contacts ?? {})) {
+          const contact = (entry as { contact?: LINETypes.Contact }).contact;
+          if (contact) out.push(contactToUserDto({ ...contact, mid }, true));
+        }
+      }
+      if (out.length) return out;
+    } catch {
+      // fall through to per-contact fetch
+    }
+    const out: UserDto[] = [];
+    for (const batch of batches) {
+      const contacts = await base.talk.getContacts({ mids: batch });
+      out.push(...contacts.map((contact: LINETypes.Contact) => contactToUserDto(contact, true)));
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- chats ---
+
+  async listChats(): Promise<ChatDto[]> {
+    const base = this.#requireReady();
+    const [joined, boxes] = await Promise.all([
+      base.talk.getAllChatMids({ request: { withMemberChats: true }, syncReason: "INTERNAL" }),
+      base.talk.getMessageBoxes({ messageBoxListRequest: {} }),
+    ]);
+    const boxById = new Map<string, LINETypes.ExtendedMessageBox>();
+    for (const box of boxes.messageBoxes ?? []) boxById.set(box.id, box);
+
+    const groupMids = new Set<string>(joined.memberChatMids ?? []);
+    for (const id of boxById.keys()) {
+      if (id.startsWith("c") || id.startsWith("r")) groupMids.add(id);
+    }
+    const userMids = [...boxById.keys()].filter((id) => id.startsWith("u"));
+
+    const chats: ChatDto[] = [];
+
+    // Groups / rooms.
+    const groupList = [...groupMids];
+    for (let i = 0; i < groupList.length; i += 100) {
+      const { chats: rawChats } = await base.talk.getChats({
+        chatMids: groupList.slice(i, i + 100),
+        withInvitees: false,
+        withMembers: true,
+      });
+      for (const raw of rawChats ?? []) {
+        const box = boxById.get(raw.chatMid);
+        chats.push({
+          mid: raw.chatMid,
+          type: chatTypeOf(raw.chatMid),
+          name: raw.chatName ?? "",
+          pictureUrl: pictureUrl(raw.picturePath),
+          memberCount: raw.extra?.groupExtra?.memberMids
+            ? Object.keys(raw.extra.groupExtra.memberMids).length
+            : undefined,
+          unreadCount: toNumber(box?.unreadCount) ?? 0,
+          pinned: (toNumber(raw.favoriteTimestamp) ?? 0) > 0 || undefined,
+          ...(await this.#lastMessageSummary(raw.chatMid, box)),
+        });
+      }
+    }
+
+    // 1:1 chats come from message boxes; names/pictures from contacts.
+    if (userMids.length) {
+      const nameByMid = new Map<string, UserDto>();
+      for (let i = 0; i < userMids.length; i += 100) {
+        const batch = userMids.slice(i, i + 100);
+        try {
+          const res = await base.relation.getContactsV3({ mids: batch });
+          for (const raw of res.responses ?? []) {
+            nameByMid.set(raw.targetUserMid, contactV3ToUserDto(raw, false));
+          }
+        } catch {
+          const contacts = await base.talk.getContacts({ mids: batch }).catch(() => []);
+          for (const contact of contacts) nameByMid.set(contact.mid, contactToUserDto(contact, false));
+        }
+      }
+      for (const mid of userMids) {
+        const box = boxById.get(mid);
+        const user = nameByMid.get(mid);
+        chats.push({
+          mid,
+          type: "user",
+          name: user?.displayName ?? "",
+          pictureUrl: user?.pictureUrl,
+          unreadCount: toNumber(box?.unreadCount) ?? 0,
+          ...(await this.#lastMessageSummary(mid, box)),
+        });
+      }
+    }
+
+    chats.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
+    return chats;
+  }
+
+  async #lastMessageSummary(
+    chatMid: string,
+    box: LINETypes.ExtendedMessageBox | undefined,
+  ): Promise<{ lastMessageText?: string; lastMessageAt?: number }> {
+    const last = box?.lastMessages?.[0];
+    if (!last) return {};
+    try {
+      const dto = await this.#toDto(chatMid, last);
+      return { lastMessageText: summarizeMessage(dto), lastMessageAt: dto.createdAt || undefined };
+    } catch {
+      return { lastMessageAt: toNumber(last.createdTime) };
+    }
+  }
+
+  // ------------------------------------------------------------- messages ---
+
+  async listMessages(chatMid: string, cursor?: string): Promise<MessagePage> {
+    const base = this.#requireReady();
+    let endMessageId: { deliveredTime: bigint; messageId: bigint } | undefined;
+    if (cursor) {
+      const parsed = JSON.parse(cursor) as { d: string; m: string };
+      endMessageId = { deliveredTime: BigInt(parsed.d), messageId: BigInt(parsed.m) };
+    } else {
+      const boxes = await base.talk.getMessageBoxes({ messageBoxListRequest: {} });
+      const box = (boxes.messageBoxes ?? []).find((entry: LINETypes.ExtendedMessageBox) => entry.id === chatMid);
+      if (box?.lastDeliveredMessageId) {
+        endMessageId = {
+          deliveredTime: BigInt(box.lastDeliveredMessageId.deliveredTime),
+          messageId: BigInt(box.lastDeliveredMessageId.messageId),
+        };
+      }
+    }
+
+    let rawMessages: LINETypes.Message[];
+    if (endMessageId) {
+      rawMessages = await base.talk.getPreviousMessagesV2WithRequest({
+        request: {
+          messageBoxId: chatMid,
+          endMessageId,
+          messagesCount: PAGE_SIZE,
+          withReadCount: true,
+        },
+      });
+    } else {
+      rawMessages = await base.talk.getRecentMessagesV2({
+        messageBoxId: chatMid,
+        messagesCount: PAGE_SIZE,
+      });
+    }
+
+    const dtos = await Promise.all((rawMessages ?? []).map((raw) => this.#toDto(chatMid, raw)));
+    dtos.sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id));
+    const oldest = dtos[0];
+    const nextCursor =
+      dtos.length >= PAGE_SIZE && oldest
+        ? JSON.stringify({ d: String(oldest.createdAt), m: oldest.id })
+        : undefined;
+    return { messages: dtos, nextCursor };
+  }
+
+  async sendText(chatMid: string, text: string, options?: SendOptions): Promise<MessageDto> {
+    const base = this.#requireReady();
+    if (!text.trim()) throw new Error("空のメッセージは送信できません");
+    if (isSquareChatMid(chatMid)) return this.sendSquareText(chatMid, text);
+    const sent = await base.talk.sendMessage({
+      to: chatMid,
+      text,
+      relatedMessageId: options?.replyToId,
+      // e2ee left undefined: linejs retries encrypted when the chat requires it.
+    });
+    return this.#sentToDto(chatMid, sent, { text, replyToId: options?.replyToId });
+  }
+
+  async sendSticker(chatMid: string, packageId: string, stickerId: string): Promise<MessageDto> {
+    const base = this.#requireReady();
+    const contentMetadata = { STKPKGID: packageId, STKID: stickerId, STKVER: "100" };
+    if (isSquareChatMid(chatMid)) {
+      const res = await base.square.sendMessage({
+        squareChatMid: chatMid,
+        contentType: "STICKER",
+        contentMetadata,
+      });
+      const raw = res.createdSquareMessage?.message;
+      if (!raw) throw new Error("スタンプ送信の応答にメッセージが含まれていません");
+      return this.#sentToDto(chatMid, raw, {});
+    }
+    const sent = await base.talk.sendMessage({
+      to: chatMid,
+      contentType: "STICKER",
+      contentMetadata,
+    });
+    const dto = await this.#sentToDto(chatMid, sent, {});
+    if (!dto.sticker) {
+      dto.sticker = { packageId, stickerId, imageUrl: stickerImageUrl(stickerId) };
+    }
+    return dto;
+  }
+
+  async #sentToDto(
+    chatMid: string,
+    sent: LINETypes.Message,
+    fallback: { text?: string; replyToId?: string },
+  ): Promise<MessageDto> {
+    const self = this.#base?.profile?.mid ?? "";
+    const raw: LINETypes.Message = {
+      ...sent,
+      from: sent.from || self,
+      to: sent.to || chatMid,
+      text: sent.text || fallback.text || "",
+      createdTime: sent.createdTime || Date.now(),
+      contentMetadata: sent.contentMetadata ?? {},
+    };
+    const dto = messageToDto(raw, {
+      chatMid,
+      e2eeState: raw.chunks?.length ? "decrypted" : "plain",
+    });
+    if (fallback.replyToId && !dto.replyToId) dto.replyToId = fallback.replyToId;
+    if (dto.fromMid !== self && isSquareChatMid(chatMid)) dto.fromMid = self;
+    this.#cacheRaw(chatMid, raw, dto);
+    // The listen stream will also deliver our own message; suppress the echo.
+    this.#seenEventMessages.add(`${chatMid}:${dto.id}`);
+    return dto;
+  }
+
+  async markRead(chatMid: string, messageId: string): Promise<void> {
+    const base = this.#requireReady();
+    if (isSquareChatMid(chatMid)) {
+      await base.square.markAsRead({ request: { squareChatMid: chatMid, messageId } });
+      return;
+    }
+    await base.talk.sendChatChecked({
+      chatMid,
+      lastMessageId: messageId,
+      seq: await base.getReqseq(),
+    });
+  }
+
+  async react(chatMid: string, messageId: string, reaction: string): Promise<void> {
+    const base = this.#requireReady();
+    const self = base.profile?.mid ?? "";
+    const key = `${chatMid}:${messageId}`;
+    const cached = this.#dtoCache.get(key);
+    const own = cached?.reactions?.find((entry) => entry.mid === self);
+    // Same reaction again toggles it off (UNDO), mirroring the mock/UI.
+    const toggleOff = Boolean(own && own.reaction === reaction);
+    const type = toggleOff
+      ? "UNDO"
+      : (EMOJI_REACTION[reaction] ??
+        (reaction as LINETypes.MessageReactionType));
+    if (isSquareChatMid(chatMid)) {
+      await base.square.reactToMessage({
+        request: {
+          reqSeq: await base.getReqseq("sq"),
+          squareChatMid: chatMid,
+          messageId,
+          reactionType: type,
+        },
+      });
+    } else {
+      await base.talk.react({ id: BigInt(messageId), reaction: type });
+    }
+    if (cached) {
+      const others = (cached.reactions ?? []).filter((entry) => entry.mid !== self);
+      const updated: MessageDto = {
+        ...cached,
+        reactions: toggleOff ? others : [...others, { mid: self, reaction }],
+      };
+      this.#dtoCache.set(key, updated);
+      this.#emit({ type: "message-updated", message: updated });
+    }
+  }
+
+  async unsend(chatMid: string, messageId: string): Promise<void> {
+    const base = this.#requireReady();
+    if (isSquareChatMid(chatMid)) {
+      await base.square.unsendMessage({ request: { squareChatMid: chatMid, messageId } });
+    } else {
+      await base.talk.unsendMessage({ seq: await base.getReqseq(), messageId });
+    }
+    const key = `${chatMid}:${messageId}`;
+    const cached = this.#dtoCache.get(key);
+    if (cached) {
+      const updated: MessageDto = { ...cached, unsent: true };
+      delete updated.text;
+      delete updated.sticker;
+      delete updated.media;
+      this.#dtoCache.set(key, updated);
+      this.#emit({ type: "message-updated", message: updated });
+    }
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
+  // --------------------------------------------------------------- squares ---
+
+  async listSquares(): Promise<SquareDto[]> {
+    const base = this.#requireReady();
+    const joined = await continueRequest({
+      handler: (arg: { limit: number; continuationToken?: string }) =>
+        base.square.getJoinedSquares(arg),
+      arg: { limit: 100 },
+    });
+    for (const [squareMid, member] of Object.entries(joined.members ?? {}) as [string, LINETypes.SquareMember][]) {
+      if (member?.squareMemberMid) this.#selfSquareMember.set(squareMid, member.squareMemberMid);
+    }
+    return (joined.squares ?? []).map((raw: LINETypes.Square) =>
+      squareToDto(raw, joined.statuses?.[raw.mid]?.memberCount),
+    );
+  }
+
+  async listSquareChats(): Promise<SquareChatDto[]> {
+    const base = this.#requireReady();
+    const out: SquareChatDto[] = [];
+    let continuationToken: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const res = await base.square.getJoinedSquareChats({
+        request: { limit: 100, continuationToken: continuationToken as string },
+      });
+      for (const raw of res.chats ?? []) {
+        this.#squareOfChat.set(raw.squareChatMid, raw.squareMid);
+        const status = res.statuses?.[raw.squareChatMid];
+        let last: MessageDto | undefined;
+        if (status?.lastMessage?.message) {
+          last = await this.#toDto(raw.squareChatMid, status.lastMessage.message).catch(
+            () => undefined,
+          );
+        }
+        out.push(squareChatToDto(raw, status, last));
+      }
+      continuationToken = res.continuationToken || undefined;
+      if (!continuationToken) break;
+    }
+    out.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
+    return out;
+  }
+
+  async listSquareMembers(squareChatMid: string): Promise<UserDto[]> {
+    const base = this.#requireReady();
+    const res = await continueRequest({
+      handler: (arg: { squareChatMid: string; limit: number; continuationToken?: string }) =>
+        base.square.getSquareChatMembers(arg),
+      arg: { squareChatMid, limit: 100 },
+    });
+    return (res.squareChatMembers ?? []).map(squareMemberToUserDto);
+  }
+
+  async listSquareMessages(squareChatMid: string, cursor?: string): Promise<MessagePage> {
+    const base = this.#requireReady();
+    // Square has no message-box API; history comes from fetchSquareChatEvents
+    // walking BACKWARD with the syncToken as cursor. Unverified against the
+    // real server (no real account used in development).
+    const res = await base.square.fetchSquareChatEvents({
+      squareChatMid,
+      limit: PAGE_SIZE,
+      direction: "BACKWARD",
+      syncToken: cursor,
+    });
+    const byId = new Map<string, LINETypes.Message>();
+    for (const event of res.events ?? []) {
+      const raw = squareEventMessage(event);
+      if (raw) byId.set(String(raw.id), raw);
+    }
+    const dtos = await Promise.all(
+      [...byId.values()].map((raw) => this.#toDto(squareChatMid, raw)),
+    );
+    dtos.sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id));
+    const nextCursor =
+      dtos.length >= PAGE_SIZE && res.syncToken && res.syncToken !== cursor
+        ? res.syncToken
+        : undefined;
+    return { messages: dtos, nextCursor };
+  }
+
+  async sendSquareText(squareChatMid: string, text: string): Promise<MessageDto> {
+    const base = this.#requireReady();
+    if (!text.trim()) throw new Error("空のメッセージは送信できません");
+    const res = await base.square.sendMessage({ squareChatMid, text });
+    const raw = res.createdSquareMessage?.message;
+    if (!raw) throw new Error("送信応答にメッセージが含まれていません");
+    return this.#sentToDto(squareChatMid, raw, { text });
+  }
+
+  // ----------------------------------------------------------------- media ---
+
+  #requireObs(): void {
+    if (this.#settings.obsMode === "disabled") throw new ObsDisabledError();
+    if (this.#settings.obsMode === "proxy" && !this.#settings.obsProxyUrl.trim()) {
+      throw new Error(
+        "OBS モードが proxy ですが、OBS プロキシ URL が設定されていません。設定画面で自前のプロキシ URL を入力してください。",
+      );
+    }
+  }
+
+  async downloadMedia(message: MessageDto): Promise<Blob> {
+    const base = this.#requireReady();
+    this.#requireObs();
+    const raw = this.#rawCache.get(`${message.chatMid}:${message.id}`);
+    if (raw?.chunks?.length) {
+      const file = await base.obs.downloadMediaByE2EE(raw);
+      if (!file) throw new Error("E2EE メディアのダウンロードに失敗しました");
+      return file;
+    }
+    if (!raw && (message.e2eeState === "decrypted" || message.e2eeState === "failed" || message.e2eeState === "no-key")) {
+      throw new Error(
+        "E2EE メディアの復号情報がありません。チャットを開き直してから再度ダウンロードしてください。",
+      );
+    }
+    return base.obs.downloadMessageData({
+      messageId: message.id,
+      isSquare: isSquareChatMid(message.chatMid),
+    });
+  }
+
+  async uploadMedia(chatMid: string, file: File): Promise<MessageDto> {
+    const base = this.#requireReady();
+    this.#requireObs();
+    const type = obsObjType(file);
+    const contentType = (
+      { image: "IMAGE", gif: "IMAGE", video: "VIDEO", audio: "AUDIO", file: "FILE" } as const
+    )[type];
+
+    if (isSquareChatMid(chatMid)) {
+      // Square: reqseq-mode OBS upload makes the server create the message.
+      const { objId } = await base.obs.uploadObjTalk(chatMid, type, file, undefined, file.name);
+      const dto: MessageDto = {
+        id: objId,
+        chatMid,
+        fromMid: base.profile?.mid ?? "",
+        kind: type === "file" ? "file" : type === "gif" ? "image" : type,
+        createdAt: Date.now(),
+        e2eeState: "plain",
+        media: { fileName: file.name, size: file.size },
+      };
+      this.#dtoCache.set(`${chatMid}:${dto.id}`, dto);
+      return dto;
+    }
+
+    if (chatMid.startsWith("u") || chatMid.startsWith("c")) {
+      // Talk 1:1/group media is E2EE; linejs encrypts and sends.
+      const sent = await base.obs.uploadMediaByE2EE({
+        data: file,
+        oType: type,
+        to: chatMid,
+        filename: file.name,
+      });
+      const dto = await this.#sentToDto(chatMid, sent, {});
+      dto.kind = type === "file" ? "file" : type === "gif" ? "image" : type;
+      dto.media = { fileName: file.name, size: file.size, ...dto.media };
+      return dto;
+    }
+
+    // Room: reserve a message id, then attach the OBS object to it.
+    const reserved = await base.talk.sendMessage({ to: chatMid, contentType });
+    await base.obs.uploadObjTalk(chatMid, type, file, reserved.id, file.name);
+    const dto = await this.#sentToDto(chatMid, reserved, {});
+    dto.kind = type === "file" ? "file" : type === "gif" ? "image" : type;
+    dto.media = { fileName: file.name, size: file.size };
+    return dto;
+  }
+
+  // ---------------------------------------------------------------- listen ---
+
+  #startListen(): void {
+    if (this.#listening || !this.#base?.authToken) return;
+    this.#listening = true;
+    const generation = this.#generation;
+    const base = this.#base;
+    this.#emit({ type: "connection", connected: true });
+    void this.#talkLoop(base, generation);
+    void this.#squareLoop(base, generation);
+  }
+
+  #stopListen(): void {
+    if (!this.#listening) return;
+    this.#listening = false;
+    try {
+      this.#base?.poll.stopLegyPusher();
+      this.#base?.push.opStream.close();
+      this.#base?.push.sqStream.close();
+    } catch {
+      // Streams may already be closed/errored.
+    }
+  }
+
+  async #talkLoop(base: BaseClient, generation: number): Promise<void> {
+    try {
+      for await (const operation of base.poll.listenTalkEvents()) {
+        if (generation !== this.#generation || !this.#listening) return;
+        try {
+          await this.#onTalkOperation(operation);
+        } catch {
+          // One bad operation must not kill the stream.
+        }
+      }
+    } catch {
+      // Stream errored (push connection failure etc.).
+    }
+    if (generation === this.#generation && this.#listening) {
+      this.#emit({ type: "connection", connected: false });
+      this.#listening = false;
+      // One delayed restart attempt; linejs' pusher also retries internally,
+      // so this mainly covers stream termination.
+      setTimeout(() => {
+        if (generation === this.#generation && this.#session.status === "ready") {
+          this.#startListen();
+        }
+      }, 5000);
+    }
+  }
+
+  async #squareLoop(base: BaseClient, generation: number): Promise<void> {
+    try {
+      for await (const event of base.poll.listenSquareEvents()) {
+        if (generation !== this.#generation || !this.#listening) return;
+        try {
+          await this.#onSquareEvent(event);
+        } catch {
+          // Keep listening.
+        }
+      }
+    } catch {
+      // Talk loop owns connection state/restart.
+    }
+  }
+
+  async #onTalkOperation(operation: LINETypes.Operation): Promise<void> {
+    const type = operationTypeName(operation.type);
+    if ((type === "SEND_MESSAGE" || type === "RECEIVE_MESSAGE") && operation.message) {
+      const chatMid = this.#chatMidOf(operation.message);
+      const key = `${chatMid}:${operation.message.id}`;
+      if (this.#seenEventMessages.has(key)) return;
+      this.#seenEventMessages.add(key);
+      const dto = await this.#toDto(chatMid, operation.message);
+      this.#emit({ type: "message", message: dto });
+      this.#emit({ type: "chat-updated", chatMid });
+      return;
+    }
+    if ((type === "EDIT_MESSAGE" || type === "NOTIFIED_EDIT_MESSAGE") && operation.message) {
+      const chatMid = this.#chatMidOf(operation.message);
+      const dto = await this.#toDto(chatMid, operation.message);
+      this.#emit({ type: "message-updated", message: dto });
+      return;
+    }
+    if (type === "DESTROY_MESSAGE" || type === "NOTIFIED_DESTROY_MESSAGE") {
+      const chatMid = operation.param1;
+      const messageId = operation.param2;
+      if (chatMid && messageId) this.#emitUnsent(chatMid, messageId);
+      else if (chatMid) this.#emit({ type: "chat-updated", chatMid });
+      return;
+    }
+    if (
+      type === "SEND_CHAT_CHECKED" ||
+      type === "NOTIFIED_READ_MESSAGE" ||
+      type === "RECEIVE_MESSAGE_RECEIPT" ||
+      type === "SEND_MESSAGE_RECEIPT"
+    ) {
+      if (operation.param1) this.#emit({ type: "chat-updated", chatMid: operation.param1 });
+    }
+  }
+
+  async #onSquareEvent(event: LINETypes.SquareEvent): Promise<void> {
+    const type = String(event.type);
+    const payload = event.payload ?? ({} as LINETypes.SquareEvent["payload"]);
+    if (type === "RECEIVE_MESSAGE" || type === "SEND_MESSAGE" || type === "NOTIFICATION_MESSAGE" || type === "29" || type === "0" || type === "1") {
+      const raw = squareEventMessage(event);
+      const chatMid =
+        payload.receiveMessage?.squareChatMid ??
+        payload.sendMessage?.squareChatMid ??
+        payload.notificationMessage?.squareChatMid ??
+        raw?.to;
+      if (!raw || !chatMid) return;
+      const key = `${chatMid}:${raw.id}`;
+      if (this.#seenEventMessages.has(key)) return;
+      this.#seenEventMessages.add(key);
+      const dto = await this.#toDto(chatMid, raw);
+      this.#emit({ type: "message", message: dto });
+      this.#emit({ type: "chat-updated", chatMid });
+      return;
+    }
+    if (type === "NOTIFIED_DESTROY_MESSAGE" || type === "5") {
+      const destroy = payload.notifiedDestroyMessage;
+      if (destroy?.squareChatMid && destroy?.messageId) {
+        this.#emitUnsent(destroy.squareChatMid, destroy.messageId);
+      }
+      return;
+    }
+    if (type === "NOTIFIED_MARK_AS_READ" || type === "6") {
+      const chatMid = payload.notifiedMarkAsRead?.squareChatMid;
+      if (chatMid) this.#emit({ type: "chat-updated", chatMid });
+    }
+  }
+
+  #emitUnsent(chatMid: string, messageId: string): void {
+    const key = `${chatMid}:${messageId}`;
+    const cached = this.#dtoCache.get(key);
+    if (cached) {
+      const updated: MessageDto = { ...cached, unsent: true };
+      delete updated.text;
+      delete updated.sticker;
+      delete updated.media;
+      this.#dtoCache.set(key, updated);
+      this.#emit({ type: "message-updated", message: updated });
+    }
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+}
+
+// ----------------------------------------------------------------- helpers ---
+
+function compareIds(a: string, b: string): number {
+  try {
+    const diff = BigInt(a) - BigInt(b);
+    return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+  } catch {
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+}
+
+function summarizeMessage(dto: MessageDto): string | undefined {
+  if (dto.unsent) return "送信を取り消しました";
+  if (dto.text) return dto.text;
+  switch (dto.kind) {
+    case "sticker":
+      return "[スタンプ]";
+    case "image":
+      return "[画像]";
+    case "video":
+      return "[動画]";
+    case "audio":
+      return "[音声]";
+    case "file":
+      return "[ファイル]";
+    case "location":
+      return "[位置情報]";
+    case "contact":
+      return "[連絡先]";
+    case "call":
+      return "[通話]";
+    default:
+      return dto.e2eeState === "failed" || dto.e2eeState === "no-key"
+        ? "[復号できませんでした]"
+        : undefined;
+  }
+}
+
+function obsObjType(file: File): "image" | "gif" | "video" | "audio" | "file" {
+  if (file.type === "image/gif") return "gif";
+  if (file.type.startsWith("image/")) return "image";
+  if (file.type.startsWith("video/")) return "video";
+  if (file.type.startsWith("audio/")) return "audio";
+  return "file";
+}
+
+function squareEventMessage(event: LINETypes.SquareEvent): LINETypes.Message | undefined {
+  const payload = event.payload;
+  return (
+    payload?.receiveMessage?.squareMessage?.message ??
+    payload?.sendMessage?.squareMessage?.message ??
+    payload?.notificationMessage?.squareMessage?.message
+  );
+}
+
+const OPERATION_TYPE_BY_NUMBER: Record<number, string> = {
+  25: "SEND_MESSAGE",
+  26: "RECEIVE_MESSAGE",
+  27: "SEND_MESSAGE_RECEIPT",
+  28: "RECEIVE_MESSAGE_RECEIPT",
+  40: "SEND_CHAT_CHECKED",
+  55: "NOTIFIED_READ_MESSAGE",
+  64: "DESTROY_MESSAGE",
+  65: "NOTIFIED_DESTROY_MESSAGE",
+  158: "EDIT_MESSAGE",
+  159: "NOTIFIED_EDIT_MESSAGE",
+};
+
+function operationTypeName(type: LINETypes.Operation["type"]): string {
+  return typeof type === "number" ? (OPERATION_TYPE_BY_NUMBER[type] ?? String(type)) : String(type);
+}
