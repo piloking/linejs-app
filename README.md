@@ -99,10 +99,11 @@ emailログインは `mock@example.invalid` / `mock-password`。
   （`npm run build:pages`）+ Pages source `main` / `/docs`。
   Actionsを使わないのは、ビルドに隣のprivate linejs checkoutが要り
   既定 `GITHUB_TOKEN` では読めないため。
-- **Pages有効化は後日ユーザーが行う**（未有効化、repoはprivate維持）。
-  手順: Settings → Pages → Source: Deploy from a branch、
-  Branch: main / /docs。private repoでプラン不足の場合はpublic化せず
-  選択肢を検討する（`bookmarklet/README.md` 参照）。
+- **Pages有効化済み**（2026-12-20、repo public化と同時）。
+  配信ページ https://piloking.github.io/linejs-app/ 、
+  bundle・loader.txt とも200確認済み（bundleはdocs/のファイルと
+  SHA-256一致）。source設定は Settings → Pages →
+  Deploy from a branch、Branch: main / /docs。
 - Pagesは通常 `Access-Control-Allow-Origin: *` を返すが、
   scriptタグ方式なので依存しない。
 
@@ -153,8 +154,8 @@ CRXのインストール: Chromeはストア外CRXの通常インストールを
   `fetchSquareChatEvents` のBACKWARD走査で、実サーバーでの
   ページング挙動も未確認。
 - LTSM sandboxはしない。E2EEはlinejsバックエンド担当。
-- ブックマークレットbundleの配信はGitHub Pages想定で構成済みだが、
-  Pages有効化は後日ユーザーが行う（未有効化のため実配信URLは未確認）。
+- ブックマークレットbundleはGitHub Pagesで配信中
+  （https://piloking.github.io/linejs-app/ 、200確認済み）。
 
 ## 拡張機能（lineext）
 

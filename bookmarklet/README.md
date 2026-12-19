@@ -56,15 +56,14 @@ npm run build:pages   # build:bookmarklet + docs/ へ index.html / loader.txt / 
 - `docs/loader.txt` — base64url形式ブックマークレット
 - `docs/linejs-app-<version>.js` — version付きbundle
 
-**Pages有効化は後日ユーザーが行う**（現時点では未有効化。repoは
-private維持）。有効化手順:
+**Pages有効化済み**（2026-12-20、repo public化と同時。
+https://piloking.github.io/linejs-app/ で配信中、bundle/loaderとも
+200確認済み）。再設定する場合の手順:
 
 1. GitHubで `piloking/linejs-app` → Settings → Pages を開く。
 2. Build and deployment → Source: **Deploy from a branch**、
    Branch: **main** / **/docs** を選んで Save。
-   （private repoのPagesはプランにより使えない場合がある。その場合は
-   public化せず、配信用public repoを別に作る／プラン変更／別ホスティング
-   のいずれかを選ぶ。）
+   （private repoのPagesはプランにより使えない場合がある。）
 3. 数分後 `https://piloking.github.io/linejs-app/` が配信される。
    配信ページのリンクをブックマークバーへドラッグして登録する。
 
