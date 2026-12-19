@@ -66,6 +66,7 @@ npm run build          # 型チェック + dist/
 npm run build:bookmarklet   # dist-bookmarklet/linejs-app-<version>.js（単体IIFE）
 npm run build:pages         # 上記 + docs/ へPagesサイト（index/loader/bundle）出力
 npm run build:extension     # dist-extension/（manifest検証付き）
+npm run build:extensions    # extensions-dist/*.lineext.zip（同梱拡張）
 npm test               # 単体テスト（legy-mock無しでも通る）
 ```
 
@@ -139,3 +140,22 @@ chrome://extensions の「パッケージ化されていない拡張機能を読
 - LTSM sandboxはしない。E2EEはlinejsバックエンド担当。
 - ブックマークレットbundleの配信はGitHub Pages想定で構成済みだが、
   Pages有効化は後日ユーザーが行う（未有効化のため実配信URLは未確認）。
+
+## 拡張機能（lineext）
+
+zip形式（`.lineext.zip`）の拡張を 設定 > 拡張機能 からインストールできる。
+拡張は sandbox iframe（`ui.panel` あり）または Worker（なし）で動作し、
+承認したスコープの範囲でのみ host API 経由でLINE操作ができる
+（token・E2EE鍵にはアクセス不可）。データ型は可能な限り
+`@evex-dev/linejs-types` の形（Message/SquareMessage/Profile/Contact等）。
+
+K2ge3Air機能は同梱拡張として `extensions-src/` に実装
+（既読ユーザー表示 / 既読を隠す / 送信取り消し無効化 / 表示名変更 /
+タブ管理 / 送信操作確認 / Markdown / midコピー・検索 /
+スタンプgifコピー / 着せ替えローカルテーマ）。
+広告削除・通話確認は本体に該当機能が無いため対象外。
+仕様詳細: `docs/EXTENSIONS.md`。
+
+スマホUI: ≤760pxで折りたたみ式レイアウト（下部タブバー、一覧⇔トークルーム
+全幅切替、左端スワイプで戻る、拡張panelはボトムシート、safe-area /
+ソフトウェアキーボード追従）。
