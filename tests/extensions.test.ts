@@ -307,6 +307,33 @@ describe("extension host", () => {
     expect(deafTypes).toHaveLength(0);
   });
 
+  it("distributes square.message.read only to square.events extensions", async () => {
+    const { host, backend, guests } = await makeHost();
+    const squareListener = { ...baseManifest, id: "sq-listener", scopes: ["square.events"] };
+    const talkListener = { ...baseManifest, id: "talk-listener", scopes: ["talk.events"] };
+    for (const m of [squareListener, talkListener]) {
+      const { files } = await host.inspectZip(extZip(m));
+      await host.install(files);
+    }
+    backend.emit({
+      type: "message-read", chatMid: "m-square-chat", messageId: "200",
+      readerMid: "p-member", at: 2,
+    });
+    backend.emit({
+      type: "message-read", chatMid: "m-square-chat", messageId: "200",
+      readerMid: "p-self", at: 3, self: true,
+    });
+    const sqEvents = guests.get("sq-listener")!.received
+      .filter((m) => m.kind === "event") as { type: string; payload: Record<string, unknown> }[];
+    expect(sqEvents.map((e) => e.type)).toEqual(["square.message.read", "square.message.read"]);
+    expect(sqEvents[0].payload).toEqual({
+      chatMid: "m-square-chat", messageId: "200", readerMid: "p-member", at: 2,
+    });
+    expect(sqEvents[1].payload.self).toBe(true);
+    const talkEvents = guests.get("talk-listener")!.received.filter((m) => m.kind === "event");
+    expect(talkEvents).toHaveLength(0);
+  });
+
   it("runs hooks in install order, honours cancel/modify/suppress, times out to allow", async () => {
     const { host, guests } = await makeHost();
     const hookManifest = (id: string) => ({

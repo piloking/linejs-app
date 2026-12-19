@@ -355,7 +355,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         {(extHost?.buttonsFor("chatHeader") ?? []).map((b) => (
           <button key={`${b.extId}:${b.buttonId}`} type="button" class="btn btn-ghost btn-small ext-touch-btn"
             title={b.extName}
-            onClick={() => extHost?.clickButton(b.extId, b.buttonId, { location: "chatHeader", chatMid })}>
+            onClick={() => extHost?.clickButton(b.extId, b.buttonId, { location: "chatHeader", chatMid, square: kind === "square" })}>
             {b.label}
           </button>
         ))}
@@ -475,6 +475,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                               chatMid,
                               messageId: m.id,
                               userMid: m.fromMid,
+                              square: kind === "square",
                               message: kind === "square" ? toSquareMessage(m).message : toLineMessage(m),
                             });
                           }}>

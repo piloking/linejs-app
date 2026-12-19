@@ -571,6 +571,7 @@ export class ExtensionHost {
       const square = isSquareChatMid(event.chatMid);
       this.broadcastEvent(square ? "square.message.read" : "message.read", {
         chatMid: event.chatMid, messageId: event.messageId, readerMid: event.readerMid, at: event.at,
+        ...(event.self ? { self: true } : {}),
       });
     } else if (event.type === "member") {
       this.broadcastEvent(event.joined ? "member.joined" : "member.left",

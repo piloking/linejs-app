@@ -58,13 +58,26 @@ input, select, textarea { font: inherit; color: var(--text); }
 .btn-block { width: 100%; }
 .btn-small { padding: 5px 12px; font-size: 13px; border-radius: 16px; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; border: none; padding: 0; }
+/* fieldset UA defaults (margin-inline: 2px, min-inline-size: min-content,
+   legend padding-inline) misalign it against label.field and squeeze the
+   legend; reset them so both .field forms share the same box. */
+fieldset.field { margin: 0 0 14px; min-inline-size: 0; }
 .field > span, .field legend { font-weight: 600; font-size: 13px; }
-.field input, .field select, .field textarea {
+.field legend { padding: 0; margin-bottom: 6px; }
+/* Text-like inputs only: radio/checkbox/file inside a .field (e.g. the
+   radio rows in a fieldset.field) must not get width:100% + text padding,
+   which stretched the radio to hundreds of px and crushed its label. */
+.field input:not([type="radio"]):not([type="checkbox"]):not([type="file"]),
+.field select, .field textarea {
   padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); width: 100%;
 }
-.field input:focus, .field select:focus, .field textarea:focus { outline: 2px solid var(--green); outline-offset: -1px; }
-.field input:disabled { background: var(--bg-sub); color: var(--muted); }
+.field input:not([type="radio"]):not([type="checkbox"]):not([type="file"]):focus,
+.field select:focus, .field textarea:focus { outline: 2px solid var(--green); outline-offset: -1px; }
+.field input:not([type="radio"]):not([type="checkbox"]):not([type="file"]):disabled { background: var(--bg-sub); color: var(--muted); }
 .radio-row, .check-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; cursor: pointer; }
+.radio-row input, .check-row input {
+  width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--green);
+}
 
 .error-box { background: var(--error-bg); border: 1px solid var(--danger); color: var(--danger); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
 .warning-box { background: var(--warning-bg); border: 1px solid var(--warning-border); border-radius: 8px; padding: 10px 12px; margin: 10px 0; line-height: 1.5; }
@@ -346,7 +359,8 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
   .composer-btn { min-width: 44px; min-height: 44px; }
   .composer-send { min-height: 44px; }
   .composer-hint { display: none; }
-  .field input, .field select, .field textarea, .search-box input,
+  .field input:not([type="radio"]):not([type="checkbox"]):not([type="file"]),
+  .field select, .field textarea, .search-box input,
   .note-comment-form input { font-size: 16px; }
   .btn { min-height: 44px; }
   .btn-small { min-height: 40px; }

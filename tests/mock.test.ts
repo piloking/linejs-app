@@ -252,6 +252,21 @@ describe("MockBackend Square", () => {
     await expect(b.listSquareMessages("no-such")).rejects.toThrow(/not found/);
   });
 
+  it("square send emits message-read receipts from every other member", async () => {
+    const b = make();
+    await loginQr(b);
+    const target = (await b.listSquareChats())[0];
+    const members = (await b.listSquareMembers(target.mid)).filter((m) => m.mid !== "u-self");
+    const reads: Extract<BackendEvent, { type: "message-read" }>[] = [];
+    b.subscribe((e) => { if (e.type === "message-read") reads.push(e); });
+    const sent = await b.sendSquareText(target.mid, "既読確認");
+    await vi.waitFor(() => expect(reads.length).toBe(members.length));
+    expect(reads.every((e) => e.chatMid === target.mid && e.messageId === sent.id)).toBe(true);
+    expect(reads.map((e) => e.readerMid).sort()).toEqual(members.map((m) => m.mid).sort());
+    const page = await b.listSquareMessages(target.mid);
+    expect(page.messages.find((m) => m.id === sent.id)?.readByCount).toBe(members.length);
+  });
+
   it("seed: m/t squareChat mids, members incl. self, unread/last-message summaries", async () => {
     const b = make();
     await loginQr(b);

@@ -199,6 +199,8 @@ export interface ButtonContext {
   chatMid?: string;
   messageId?: string;
   userMid?: string;
+  /** True when the room is a Square chat (chatMid is a squareChatMid). */
+  square?: boolean;
   /** Normalized Message (linejs-types shape) for messageMenu. */
   message?: unknown;
 }

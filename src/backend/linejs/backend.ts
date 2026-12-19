@@ -82,6 +82,8 @@ export class LinejsBackend implements LineBackend {
   #dtoCache = new Map<string, MessageDto>();
   /** Message ids already emitted via listen, for duplicate suppression. */
   #seenEventMessages = new Set<string>();
+  /** Square read receipts already emitted (push + polling may both deliver). */
+  #seenSquareReads = new Set<string>();
   /** squareMid -> own squareMemberMid; squareChatMid -> squareMid. */
   #selfSquareMember = new Map<string, string>();
   #squareOfChat = new Map<string, string>();
@@ -990,6 +992,7 @@ export class LinejsBackend implements LineBackend {
     this.#emit({ type: "connection", connected: true });
     void this.#talkLoop(base, generation);
     void this.#squareLoop(base, generation);
+    void this.#squarePollLoop(base, generation);
   }
 
   #stopListen(): void {
@@ -1045,6 +1048,47 @@ export class LinejsBackend implements LineBackend {
     }
   }
 
+  /**
+   * Square event polling fallback. listenSquareEvents rides the LEGY
+   * pusher, which does not reach every environment (plain-HTTP mock,
+   * some browsers); fetchMyEvents polling guarantees Square messages /
+   * read receipts still arrive. Duplicates against the push stream are
+   * suppressed in #onSquareEvent. First response only baselines the
+   * syncToken so backlog is not replayed as new events.
+   */
+  async #squarePollLoop(base: BaseClient, generation: number): Promise<void> {
+    let syncToken: string | undefined;
+    let continuationToken: string | undefined;
+    let baseline = true;
+    while (generation === this.#generation && this.#listening) {
+      try {
+        const res = await base.square.fetchMyEvents({
+          syncToken,
+          continuationToken,
+          limit: 100,
+        });
+        syncToken = res.syncToken;
+        continuationToken = res.continuationToken || undefined;
+        if (!baseline) {
+          for (const event of res.events ?? []) {
+            if (generation !== this.#generation || !this.#listening) return;
+            try {
+              await this.#onSquareEvent(event);
+            } catch {
+              // One bad event must not kill polling.
+            }
+          }
+        }
+        baseline = false;
+      } catch {
+        // Transient (offline / not ready yet): retry after a longer wait.
+        await new Promise((r) => setTimeout(r, 10000));
+        continue;
+      }
+      await new Promise((r) => setTimeout(r, continuationToken ? 0 : 3000));
+    }
+  }
+
   async #onTalkOperation(operation: LINETypes.Operation): Promise<void> {
     const type = operationTypeName(operation.type);
     if ((type === "SEND_MESSAGE" || type === "RECEIVE_MESSAGE") && operation.message) {
@@ -1085,6 +1129,7 @@ export class LinejsBackend implements LineBackend {
           readerMid: operation.param2 || undefined,
           messageId: operation.param3 || undefined,
           at: Date.now(),
+          self: operation.param2 === this.#base?.profile?.mid,
         });
         this.#emit({ type: "chat-updated", chatMid: operation.param1 });
       }
@@ -1131,8 +1176,27 @@ export class LinejsBackend implements LineBackend {
       return;
     }
     if (type === "NOTIFIED_MARK_AS_READ" || type === "6") {
-      const chatMid = payload.notifiedMarkAsRead?.squareChatMid;
-      if (chatMid) this.#emit({ type: "chat-updated", chatMid });
+      // SquareEventNotifiedMarkAsRead { squareChatMid, sMemberMid,
+      // messageId }: sMemberMid read up to messageId. This drives the
+      // square.message.read extension event (read-users panel).
+      const read = payload.notifiedMarkAsRead;
+      const chatMid = read?.squareChatMid;
+      if (chatMid) {
+        const squareMid = this.#squareOfChat.get(chatMid);
+        const selfMember = squareMid ? this.#selfSquareMember.get(squareMid) : undefined;
+        const dedupeKey = `${chatMid}:${read?.messageId ?? ""}:${read?.sMemberMid ?? ""}:${toNumber(event.createdTime) ?? ""}`;
+        if (this.#seenSquareReads.has(dedupeKey)) return;
+        this.#seenSquareReads.add(dedupeKey);
+        this.#emit({
+          type: "message-read",
+          chatMid,
+          readerMid: read?.sMemberMid || undefined,
+          messageId: read?.messageId || undefined,
+          at: toNumber(event.createdTime) ?? Date.now(),
+          self: Boolean(read?.sMemberMid && read.sMemberMid === selfMember),
+        });
+        this.#emit({ type: "chat-updated", chatMid });
+      }
     }
   }
 

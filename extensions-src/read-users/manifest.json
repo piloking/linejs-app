@@ -2,8 +2,8 @@
   "manifestVersion": 1,
   "id": "read-users",
   "name": "既読ユーザーの表示",
-  "version": "1.0.0",
-  "description": "グループで既読を付けたユーザーを記録して表示します（K2ge3Air同梱）",
+  "version": "1.1.0",
+  "description": "グループ・Square（オープンチャット）で既読を付けたユーザーを記録して表示します（K2ge3Air同梱）",
   "author": "piloking",
   "ui": {
     "panel": { "entry": "panel.html", "title": "既読ユーザー", "width": 380, "height": 520 },
@@ -12,5 +12,5 @@
       { "id": "show-readers-chat", "location": "chatHeader", "label": "既読" }
     ]
   },
-  "scopes": ["talk.events", "talk.read", "friends.read", "storage", "ui.button", "ui.panel"]
+  "scopes": ["talk.events", "talk.read", "square.events", "square.read", "friends.read", "storage", "ui.button", "ui.panel"]
 }

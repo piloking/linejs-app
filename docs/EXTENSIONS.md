@@ -207,9 +207,13 @@ lineext.on("message.updated", ({ chatMid, message }) => {})
 lineext.on("chat.updated", ({ chatMid }) => {})
 lineext.on("member.joined" / "member.left", ({ chatMid, mid }) => {})
 lineext.on("square.message.received", ({ chatMid, squareMessage }) => {})
-lineext.on("square.message.read" / "square.message.unsent" / "square.chat.updated", ...)
+lineext.on("square.message.read", ({ chatMid, messageId, readerMid, at, self }) => {})
+   // chatMid = squareChatMid、readerMid = squareMemberMid。
+   // self: true は自分の既読（markAsRead のエコー）。message.read も同様
+lineext.on("square.message.unsent" / "square.chat.updated", ...)
 lineext.on("button.clicked", ({ buttonId, context }) => {})
-   // context: location に応じて chatMid / messageId / userMid / message
+   // context: location に応じて chatMid / messageId / userMid / message。
+   // Squareルームでは square: true（chatMid は squareChatMid）
 lineext.on("options.changed", ({ options }) => {})
 lineext.on("panel.opened" / "panel.closed", () => {})
 
@@ -251,7 +255,7 @@ lineext.hook("displayName", ({ kind, mid, name }) => ({ name: "別名" }))
 | K2ge3Air機能 | 同梱拡張 | 必要スコープ | 備考 |
 | --- | --- | --- | --- |
 | iPad版ログイン | 本体設定（device IOSIPAD）で対応済み | - | 済 |
-| 既読ユーザーの表示 | `read-users`（panel） | talk.events, talk.read, friends.read, storage, ui.button, ui.panel | 既読イベントを記録。インストール前の既読は分からない |
+| 既読ユーザーの表示 | `read-users`（panel） | talk.events, talk.read, square.events, square.read, friends.read, storage, ui.button, ui.panel | グループ・Square両対応。既読イベントを記録。インストール前の既読は人数（readCount）のみで誰かは分からない |
 | 既読を隠す（返信時に送信・特定ユーザー例外） | `hide-read`（Worker） | talk.hook.read, talk.write, talk.events, talk.read, profile.read, storage | 例外midは設定。自分の送信を検知して flush |
 | 送信取り消し無効化（[取消済]表示） | `unsend-keep`（Worker） | talk.events, square.events, storage, ui.render | 拡張稼働中に受信したメッセージのみ保持可能 |
 | 着せ替え管理 | `theme`（panel） | ui.theme, storage, ui.panel, ui.toast | ローカルテーマのみ。ショップDLはAPI不明のため対象外。ランダム適用あり |

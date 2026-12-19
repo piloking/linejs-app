@@ -420,6 +420,7 @@ export class MockBackend implements LineBackend {
         readByCount: 0,
       };
       this.appendSquareMessage(chatMid, message);
+      this.scheduleSquareReply(chatMid, message.id);
       return clone(message);
     }
     const chat = this.requireChat(chatMid);
@@ -526,29 +527,51 @@ export class MockBackend implements LineBackend {
       ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
     };
     this.appendSquareMessage(squareChatMid, message);
-    const members = (this.squareMembers.get(squareChatMid) ?? []).filter((m) => m.mid !== SELF.mid);
-    if (members.length > 0) {
-      const fromMid = members[this.replySeq % members.length].mid;
-      this.schedule(() => {
-        if (this.session.status !== "ready") return;
-        const reply: MessageDto = {
-          id: this.nextId("m"),
-          chatMid: squareChatMid,
-          fromMid,
-          kind: "text",
-          text: REPLY_TEXTS[this.replySeq++ % REPLY_TEXTS.length],
-          createdAt: this.nowFn(),
-          e2eeState: "plain",
-        };
-        all.push(reply);
-        const chat = this.squareChats.find((c) => c.mid === squareChatMid);
-        if (chat) chat.unreadCount += 1;
-        this.refreshSquareSummary(squareChatMid);
-        this.emit({ type: "message", message: clone(reply) });
-        this.emit({ type: "chat-updated", chatMid: squareChatMid });
-      }, this.opts.replyDelayMs);
-    }
+    this.scheduleSquareReply(squareChatMid, message.id);
     return clone(message);
+  }
+
+  /**
+   * Square counterpart of scheduleReply: every other member marks the
+   * sent message as read (message-read events, like
+   * NOTIFIED_MARK_AS_READ), then one member replies.
+   */
+  private scheduleSquareReply(squareChatMid: string, sentMessageId: string): void {
+    const members = (this.squareMembers.get(squareChatMid) ?? []).filter((m) => m.mid !== SELF.mid);
+    if (members.length === 0) return;
+    const fromMid = members[this.replySeq % members.length].mid;
+    this.schedule(() => {
+      if (this.session.status !== "ready") return;
+      const sent = this.squareMessages.get(squareChatMid)?.find((m) => m.id === sentMessageId);
+      if (sent && !sent.unsent) {
+        sent.readByCount = Math.max(sent.readByCount ?? 0, members.length);
+        this.emit({ type: "message-updated", message: clone(sent) });
+        for (const member of members) {
+          this.emit({
+            type: "message-read",
+            chatMid: squareChatMid,
+            messageId: sent.id,
+            readerMid: member.mid,
+            at: this.nowFn(),
+          });
+        }
+      }
+      const reply: MessageDto = {
+        id: this.nextId("m"),
+        chatMid: squareChatMid,
+        fromMid,
+        kind: "text",
+        text: REPLY_TEXTS[this.replySeq++ % REPLY_TEXTS.length],
+        createdAt: this.nowFn(),
+        e2eeState: "plain",
+      };
+      this.squareMessages.get(squareChatMid)?.push(reply);
+      const chat = this.squareChats.find((c) => c.mid === squareChatMid);
+      if (chat) chat.unreadCount += 1;
+      this.refreshSquareSummary(squareChatMid);
+      this.emit({ type: "message", message: clone(reply) });
+      this.emit({ type: "chat-updated", chatMid: squareChatMid });
+    }, this.opts.replyDelayMs);
   }
 
 

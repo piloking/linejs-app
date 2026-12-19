@@ -137,8 +137,12 @@ export type BackendEvent =
   | { type: "message"; message: MessageDto }
   | { type: "message-updated"; message: MessageDto }
   | { type: "chat-updated"; chatMid: string }
-  /** Someone read up to messageId in chatMid (readerMid when known). */
-  | { type: "message-read"; chatMid: string; messageId?: string; readerMid?: string; at: number }
+  /**
+   * Someone read up to messageId in chatMid (readerMid when known).
+   * For Square, readerMid is the squareMemberMid. `self` is true when the
+   * reader is the logged-in user (own markAsRead echo).
+   */
+  | { type: "message-read"; chatMid: string; messageId?: string; readerMid?: string; at: number; self?: boolean }
   | { type: "member"; chatMid: string; mid: string; joined: boolean }
   | { type: "session"; state: SessionState }
   | { type: "connection"; connected: boolean };

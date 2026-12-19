@@ -204,7 +204,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
             <dl class="about-list">
               <dt>クライアント</dt><dd>linejs-app（Preact再実装、非公式）</dd>
               <dt>バックエンド</dt><dd>{backend.kind}</dd>
-              <dt>バージョン</dt><dd>0.1.0</dd>
+              <dt>バージョン</dt><dd>0.1.1</dd>
               {profile && (<><dt>ログイン中</dt><dd>{profile.displayName}（<span class="mono">{profile.mid}</span>）</dd></>)}
             </dl>
             <p class="muted">E2EE（Letter Sealing）の復号はlinejsバックエンドが担当し、UIは復号済みDTOのみを受け取ります。</p>

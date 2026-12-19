@@ -52,7 +52,7 @@ function bundled(
 }
 
 export const BUNDLED_EXTENSIONS: BundledExtension[] = [
-  bundled("read-users", "既読ユーザーの表示", "グループで既読を付けたユーザーを記録して表示", {
+  bundled("read-users", "既読ユーザーの表示", "グループ・Squareで既読を付けたユーザーを記録して表示", {
     "manifest.json": readUsersManifest,
     "panel.html": readUsersPanelHtml,
     "panel.css": readUsersPanelCss,
