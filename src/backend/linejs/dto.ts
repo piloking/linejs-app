@@ -174,10 +174,21 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
   }
   if (typeof raw.readCount === "number") dto.readByCount = raw.readCount;
   if (Array.isArray(raw.reactions) && raw.reactions.length) {
-    dto.reactions = raw.reactions.map((reaction: LINETypes.Reaction) => ({
-      mid: reaction.fromUserMid,
-      reaction: REACTION_EMOJI[String(reaction.reactionType)] ?? String(reaction.reactionType),
-    }));
+    dto.reactions = raw.reactions.map((reaction: LINETypes.Reaction) => {
+      const rawType = reaction.reactionType as unknown;
+      const numeric: Record<string, string> = { "2": "NICE", "3": "LOVE", "4": "FUN", "5": "AMAZING", "6": "SAD", "7": "OMG" };
+      let typeName: string;
+      if (typeof rawType === "object" && rawType !== null) {
+        const obj = rawType as Record<string, unknown>;
+        const found = [obj.type, obj.name, obj.value, ...Object.values(obj)]
+          .map((v) => numeric[String(v)] ?? String(v))
+          .find((v) => v in REACTION_EMOJI);
+        typeName = found ?? "";
+      } else {
+        typeName = numeric[String(rawType)] ?? String(rawType);
+      }
+      return { mid: reaction.fromUserMid, reaction: REACTION_EMOJI[typeName] ?? typeName };
+    });
   }
   return dto;
 }

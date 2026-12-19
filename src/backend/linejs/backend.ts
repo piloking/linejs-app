@@ -455,7 +455,7 @@ export class LinejsBackend implements LineBackend {
     const boxById = new Map<string, LINETypes.ExtendedMessageBox>();
     for (const box of boxes.messageBoxes ?? []) boxById.set(box.id, box);
 
-    const groupMids = new Set<string>(joined.memberChatMids ?? []);
+    const groupMids = new Set<string>((joined.memberChatMids ?? []).filter((id: string) => id.startsWith("c") || id.startsWith("r")));
     for (const id of boxById.keys()) {
       if (id.startsWith("c") || id.startsWith("r")) groupMids.add(id);
     }
@@ -517,8 +517,9 @@ export class LinejsBackend implements LineBackend {
       }
     }
 
-    chats.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
-    return chats;
+    const deduped = [...new Map(chats.map((c) => [c.mid, c])).values()];
+    deduped.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
+    return deduped;
   }
 
   async #lastMessageSummary(
