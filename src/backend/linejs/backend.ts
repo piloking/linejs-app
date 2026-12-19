@@ -735,7 +735,9 @@ export class LinejsBackend implements LineBackend {
   async unsend(chatMid: string, messageId: string): Promise<void> {
     const base = this.#requireReady();
     if (isSquareChatMid(chatMid)) {
-      await base.square.unsendMessage({ request: { squareChatMid: chatMid, messageId } });
+      // linejs SquareService.unsendMessage takes a flat options object
+      // (unlike markAsRead/reactToMessage which wrap in { request }).
+      await base.square.unsendMessage({ squareChatMid: chatMid, messageId });
     } else {
       await base.talk.unsendMessage({ seq: await base.getReqseq(), messageId });
     }
