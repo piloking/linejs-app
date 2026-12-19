@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "theme",
+  "name": "着せ替え（ローカルテーマ）",
+  "version": "1.0.0",
+  "description": "ローカルテーマ（色）の適用・ランダム切替。ショップからのダウンロードはしません（K2ge3Air同梱）",
+  "author": "piloking",
+  "ui": {
+    "panel": { "entry": "panel.html", "title": "着せ替え", "width": 380, "height": 520 }
+  },
+  "scopes": ["ui.theme", "storage", "ui.panel", "ui.toast"],
+  "options": {
+    "randomOnStart": { "type": "boolean", "label": "起動時にランダム適用", "default": false }
+  }
+}

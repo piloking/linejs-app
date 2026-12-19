@@ -1,0 +1,6 @@
+body { font-family: sans-serif; margin: 0; padding: 14px; font-size: 14px; }
+h1 { font-size: 16px; margin: 0 0 8px; }
+.muted { color: #767b82; }
+.reader { display: flex; justify-content: space-between; padding: 8px 4px; border-bottom: 1px solid #e3e6e8; }
+.reader .mid { color: #767b82; font-size: 11px; word-break: break-all; }
+button { min-height: 44px; padding: 8px 14px; }

@@ -11,6 +11,9 @@ import { NotesPage } from "./ui/Notes";
 import { Settings } from "./ui/Settings";
 import { Spinner, UnreadBadge } from "./ui/components";
 import { errText, tt } from "./ui/format";
+import { ExtensionHost } from "./extensions/host";
+import { createExtensionStore } from "./extensions/store";
+import { createBrowserTransportFactory, setPanelVisible } from "./extensions/runtime";
 
 export function App({ backend }: { backend: LineBackend }) {
   const route = useRoute();
@@ -24,9 +27,24 @@ export function App({ backend }: { backend: LineBackend }) {
   const [squares, setSquares] = useState<SquareDto[] | null>(null);
   const [squareChats, setSquareChats] = useState<SquareChatDto[] | null>(null);
   const [squaresError, setSquaresError] = useState("");
-  const [incoming, setIncoming] = useState<IncomingEvent | null>(null);
+  // Queue, not a single slot: backends emit e.g. message-updated +
+  // chat-updated synchronously, and a single slot would drop the first.
+  const [incoming, setIncoming] = useState<IncomingEvent[]>([]);
   const [connected, setConnected] = useState(true);
   const [localeTick, setLocaleTick] = useState(0);
+  const [extHost, setExtHost] = useState<ExtensionHost | null>(null);
+  const [extTick, setExtTick] = useState(0);
+  const [toasts, setToasts] = useState<{ id: number; text: string; extName: string }[]>([]);
+  const [confirmReq, setConfirmReq] = useState<{
+    title: string; body?: string; extName: string; resolve: (ok: boolean) => void;
+  } | null>(null);
+  const [hiddenTabs, setHiddenTabs] = useState<Set<string>>(new Set());
+  const [nameOverrides, setNameOverrides] = useState<Map<string, string>>(new Map());
+  const panelContainerRef = useRef<HTMLDivElement>(null);
+  const themeByExtRef = useRef(new Map<string, Record<string, string>>());
+  const tabsByExtRef = useRef(new Map<string, Record<string, boolean>>());
+  const appliedThemeKeysRef = useRef(new Set<string>());
+  const toastSeqRef = useRef(0);
   const seqRef = useRef(0);
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -52,6 +70,135 @@ export function App({ backend }: { backend: LineBackend }) {
   useEffect(() => {
     document.title = unreadTotal > 0 ? `(${unreadTotal > 999 ? "999+" : unreadTotal}) LINE (linejs)` : "LINE (linejs)";
   }, [unreadTotal]);
+
+  // Extension host: created once per backend. Panel iframes live in
+  // panelContainerRef (always mounted, hidden while closed).
+  useEffect(() => {
+    const applyTheme = () => {
+      const merged: Record<string, string> = {};
+      for (const vars of themeByExtRef.current.values()) Object.assign(merged, vars);
+      const rootEl = document.documentElement;
+      for (const key of appliedThemeKeysRef.current) {
+        if (!(key in merged)) rootEl.style.removeProperty(key);
+      }
+      for (const [key, value] of Object.entries(merged)) rootEl.style.setProperty(key, value);
+      appliedThemeKeysRef.current = new Set(Object.keys(merged));
+    };
+    const applyTabs = () => {
+      const hidden = new Set<string>();
+      for (const visibility of tabsByExtRef.current.values()) {
+        for (const [tab, visible] of Object.entries(visibility)) {
+          if (!visible) hidden.add(tab);
+        }
+      }
+      setHiddenTabs(hidden);
+    };
+    const host = new ExtensionHost({
+      backend,
+      store: createExtensionStore(),
+      createTransport: createBrowserTransportFactory(() => {
+        const container = panelContainerRef.current;
+        if (!container) return null;
+        return {
+          container,
+          onCloseRequest: (extId) => {
+            void host.callApi(extId, "ui.closePanel", {}).catch(() => {
+              setPanelVisible(container, null);
+            });
+          },
+        };
+      }),
+      ui: {
+        toast: (text, extName) => {
+          const id = ++toastSeqRef.current;
+          setToasts((prev) => [...prev.slice(-4), { id, text, extName }]);
+          setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4500);
+        },
+        confirm: (input, extName) =>
+          new Promise<boolean>((resolve) => setConfirmReq({ ...input, extName, resolve })),
+        openPanel: (extId) => setPanelVisible(panelContainerRef.current, extId),
+        closePanel: () => setPanelVisible(panelContainerRef.current, null),
+        applyTheme: (extId, variables) => {
+          if (variables) themeByExtRef.current.set(extId, variables);
+          else themeByExtRef.current.delete(extId);
+          applyTheme();
+        },
+        applyTabsVisibility: (extId, visibility) => {
+          if (Object.keys(visibility).length) tabsByExtRef.current.set(extId, visibility);
+          else tabsByExtRef.current.delete(extId);
+          applyTabs();
+        },
+        clipboardWriteText: async (text) => { await navigator.clipboard.writeText(text); },
+        clipboardWriteImage: async (mime, dataBase64) => {
+          const binary = atob(dataBase64);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+          await navigator.clipboard.write([
+            new ClipboardItem({ [mime]: new Blob([bytes], { type: mime }) }),
+          ]);
+        },
+        notify: async (title, body) => {
+          if (!("Notification" in window)) throw new Error("Notification API is not available");
+          if (Notification.permission === "default") await Notification.requestPermission();
+          if (Notification.permission !== "granted") throw new Error("notification permission not granted");
+          new Notification(title, { body });
+        },
+      },
+    });
+    setExtHost(host);
+    (window as unknown as { __lineextHost?: ExtensionHost }).__lineextHost = host;
+    const unsubscribe = host.subscribe(() => setExtTick((v) => v + 1));
+    void host.start().then(() => host.restoreUiState());
+    return () => {
+      unsubscribe();
+      host.dispose();
+      setExtHost(null);
+    };
+  }, [backend]);
+
+  // Software-keyboard tracking: shrink the shell to the visual viewport.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const update = () => {
+      document.documentElement.style.setProperty("--app-height", `${vv.height}px`);
+    };
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
+      document.documentElement.style.removeProperty("--app-height");
+    };
+  }, []);
+
+  // Display-name overrides from extensions (friends + self).
+  useEffect(() => {
+    if (!extHost || !extHost.hasDisplayNameHooks()) {
+      setNameOverrides(new Map());
+      return;
+    }
+    let cancelled = false;
+    const targets = [
+      ...(profile ? [{ mid: profile.mid, name: profile.displayName }] : []),
+      ...(friends ?? []).map((f) => ({ mid: f.mid, name: f.displayName })),
+    ];
+    void Promise.all(targets.map(async (t) => [t.mid, await extHost.displayName("user", t.mid, t.name)] as const))
+      .then((entries) => {
+        if (cancelled) return;
+        const map = new Map<string, string>();
+        for (const [mid, name] of entries) {
+          const original = targets.find((t) => t.mid === mid)?.name;
+          if (name !== original) map.set(mid, name);
+        }
+        setNameOverrides(map);
+      })
+      .catch(() => { /* best effort */ });
+    return () => { cancelled = true; };
+    // profile/friends identity changes are covered via extTick + lists
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [extHost, extTick, friends, profile?.mid]);
 
   const loadFriends = useCallback(async () => {
     setFriendsError("");
@@ -110,7 +257,7 @@ export function App({ backend }: { backend: LineBackend }) {
       return;
     }
     seqRef.current += 1;
-    setIncoming({ seq: seqRef.current, event });
+    setIncoming((prev) => [...prev.slice(-99), { seq: seqRef.current, event }]);
 
     if (event.type === "chat-updated") {
       // Square chat mids start with m/t (see LinejsBackend branching).
@@ -189,8 +336,45 @@ export function App({ backend }: { backend: LineBackend }) {
     navigate("#/chats");
   }, [backend]);
 
+  const extOverlay = (
+    <>
+      <div class="ext-panel-root" ref={panelContainerRef} />
+      <div class="ext-toasts" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} class="ext-toast">
+            <span class="ext-toast-name">{t.extName}</span> {t.text}
+          </div>
+        ))}
+      </div>
+      {confirmReq && (
+        <div class="ext-modal-backdrop" role="dialog" aria-modal="true" aria-label={confirmReq.title}>
+          <div class="ext-modal">
+            <h3>{confirmReq.title}</h3>
+            {confirmReq.body && <p class="ext-confirm-body">{confirmReq.body}</p>}
+            <p class="muted">拡張機能「{confirmReq.extName}」からの確認です。</p>
+            <div class="settings-actions">
+              <button type="button" class="btn btn-primary ext-touch-btn"
+                onClick={() => { confirmReq.resolve(true); setConfirmReq(null); }}>
+                OK
+              </button>
+              <button type="button" class="btn btn-ghost ext-touch-btn"
+                onClick={() => { confirmReq.resolve(false); setConfirmReq(null); }}>
+                キャンセル
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   if (session === null) {
-    return <main class="boot-page"><Spinner label="セッションを確認中..." /></main>;
+    return (
+      <>
+        <main class="boot-page"><Spinner label="セッションを確認中..." /></main>
+        {extOverlay}
+      </>
+    );
   }
 
   const settingsEl = (
@@ -203,6 +387,7 @@ export function App({ backend }: { backend: LineBackend }) {
       onUiChange={onUiChange}
       onConnChange={setConn}
       onLogout={() => void onLogout()}
+      extHost={extHost}
     />
   );
 
@@ -214,6 +399,7 @@ export function App({ backend }: { backend: LineBackend }) {
             <button type="button" class="btn btn-ghost" onClick={() => navigate("#/chats")}>← ログインに戻る</button>
             {settingsEl}
           </div>
+          {extOverlay}
         </div>
       );
     }
@@ -225,6 +411,7 @@ export function App({ backend }: { backend: LineBackend }) {
           onLoggedIn={setSession}
           onOpenSettings={() => navigate("#/settings/connection")}
         />
+        {extOverlay}
       </div>
     );
   }
@@ -267,7 +454,7 @@ export function App({ backend }: { backend: LineBackend }) {
     navigate(squareChat ? squareChatPath(squareChat.squareMid, squareChat.mid) : "#/squares");
   };
 
-  const tabs: { id: MainTab; label: string; icon: string; badge?: number }[] = [
+  const allTabs: { id: MainTab; label: string; icon: string; badge?: number }[] = [
     { id: "friends", label: tt("menu.menubar.view.friend", "友だち"), icon: "👤" },
     { id: "chats", label: tt("menu.menubar.view.chat", "トーク"), icon: "💬", badge: chatUnreadTotal },
     // Square is a linejs-app addition (not in the official extension).
@@ -275,6 +462,8 @@ export function App({ backend }: { backend: LineBackend }) {
     { id: "addFriend", label: tt("menu.menubar.friend.addFriend", "友だち追加"), icon: "➕" },
     { id: "settings", label: tt("chat.menu.settings", "設定"), icon: "⚙" },
   ];
+  // Extension tab-manager: settings can never be hidden.
+  const tabs = allTabs.filter((t) => t.id === "settings" || !hiddenTabs.has(t.id));
 
   return (
     <div class={`app-shell ${roomOpen ? "room-open" : ""}`} data-theme={ui.theme} data-locale-tick={localeTick}>
@@ -316,7 +505,7 @@ export function App({ backend }: { backend: LineBackend }) {
         ) : (
           <div class="split">
             {route.tab === "friends" && (
-              <FriendsList profile={profile} friends={friends} error={friendsError} activeMid={route.chatMid} onRetry={() => void loadFriends()} onOpenChat={openChat("friends")} />
+              <FriendsList profile={profile} friends={friends} error={friendsError} activeMid={route.chatMid} onRetry={() => void loadFriends()} onOpenChat={openChat("friends")} extHost={extHost} nameOverrides={nameOverrides} />
             )}
             {route.tab === "chats" && (
               <ChatsList chats={chats} error={chatsError} activeMid={route.chatMid} onRetry={() => void loadChats()} onOpenChat={openChat("chats")} />
@@ -346,6 +535,9 @@ export function App({ backend }: { backend: LineBackend }) {
                   incoming={incoming}
                   onBack={() => navigate(route.squareMid ? `#/squares/${encodeURIComponent(route.squareMid)}` : "#/squares")}
                   onRead={onRead}
+                  extHost={extHost}
+                  extTick={extTick}
+                  nameOverrides={nameOverrides}
                 />
               ) : (
                 <div class="room-placeholder">
@@ -372,6 +564,9 @@ export function App({ backend }: { backend: LineBackend }) {
                 incoming={incoming}
                 onBack={() => navigate(`#/${route.tab === "friends" ? "friends" : "chats"}`)}
                 onRead={onRead}
+                extHost={extHost}
+                extTick={extTick}
+                nameOverrides={nameOverrides}
               />
             ) : (
               route.tab !== "addFriend" && (
@@ -387,6 +582,7 @@ export function App({ backend }: { backend: LineBackend }) {
           </div>
         )}
       </div>
+      {extOverlay}
     </div>
   );
 }

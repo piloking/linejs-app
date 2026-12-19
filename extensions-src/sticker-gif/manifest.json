@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 1,
+  "id": "sticker-gif",
+  "name": "スタンプをgifコピー",
+  "version": "1.0.0",
+  "description": "アニメーションスタンプ（APNG）をGIFに変換してコピーします（K2ge3Air同梱）",
+  "author": "piloking",
+  "main": "main.js",
+  "ui": {
+    "buttons": [
+      {
+        "id": "copy-gif",
+        "location": "messageMenu",
+        "label": "スタンプgifコピー"
+      }
+    ]
+  },
+  "scopes": [
+    "ui.button",
+    "clipboard.write",
+    "talk.read",
+    "ui.toast"
+  ],
+  "options": {
+    "preferGif": {
+      "type": "boolean",
+      "label": "GIF変換を優先する（失敗時はPNGコピー）",
+      "default": true
+    }
+  }
+}

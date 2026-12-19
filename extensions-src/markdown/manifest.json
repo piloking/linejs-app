@@ -1,0 +1,13 @@
+{
+  "manifestVersion": 1,
+  "id": "markdown",
+  "name": "Markdown有効化",
+  "version": "1.0.0",
+  "description": "メッセージ内のMarkdown（太字・斜体・コード・リスト・引用・リンク等）を描画します（K2ge3Air同梱）",
+  "author": "piloking",
+  "main": "main.js",
+  "scopes": ["ui.render"],
+  "options": {
+    "onlyWhenMarked": { "type": "boolean", "label": "Markdown記法を含むときだけ有効化", "default": true }
+  }
+}

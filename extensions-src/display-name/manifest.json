@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "display-name",
+  "name": "表示名変更",
+  "version": "1.0.0",
+  "description": "友だちの表示名を自分用に変更します（ローカルのみ、K2ge3Air同梱）",
+  "author": "piloking",
+  "ui": {
+    "panel": { "entry": "panel.html", "title": "表示名変更", "width": 380, "height": 520 },
+    "buttons": [
+      { "id": "rename", "location": "friendMenu", "label": "表示名変更" }
+    ]
+  },
+  "scopes": ["ui.render", "storage", "friends.read", "ui.button", "ui.panel", "ui.toast"]
+}

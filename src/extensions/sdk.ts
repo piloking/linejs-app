@@ -1,0 +1,170 @@
+// Guest SDK source, injected before extension code in both the sandbox
+// iframe (panel) and the Worker. Defines globalThis.lineext.
+//
+// The host transfers a MessagePort via postMessage({kind:"init-port"}).
+// Calls/hooks/events registered before the port arrives are queued.
+
+export const SDK_SOURCE = `
+(() => {
+  "use strict";
+  // Extensions must not bypass the network scope: direct network APIs are
+  // removed; use lineext.network.fetch (host-proxied, allowlisted hosts).
+  try { globalThis.fetch = undefined; } catch {}
+  try { globalThis.XMLHttpRequest = undefined; } catch {}
+  try { globalThis.WebSocket = undefined; } catch {}
+  try { globalThis.EventSource = undefined; } catch {}
+  try { globalThis.importScripts = undefined; } catch {}
+
+  let port = null;
+  let nextId = 1;
+  const pending = new Map();
+  const queued = [];
+  const eventHandlers = new Map();
+  const hookHandlers = new Map();
+  let initInfo = null;
+  const readyWaiters = [];
+
+  function send(msg) {
+    if (port) port.postMessage(msg);
+    else queued.push(msg);
+  }
+  function call(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      send({ kind: "call", id, method, params });
+    });
+  }
+  function onPortMessage(event) {
+    const msg = event.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.kind === "init") {
+      initInfo = msg;
+      for (const fn of readyWaiters.splice(0)) fn(msg);
+    } else if (msg.kind === "result") {
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      if (msg.ok) entry.resolve(msg.value);
+      else entry.reject(new Error(msg.error || "host API error"));
+    } else if (msg.kind === "event") {
+      for (const fn of eventHandlers.get(msg.type) ?? []) {
+        try { fn(msg.payload); } catch (e) { console.error("[lineext] event handler error", e); }
+      }
+    } else if (msg.kind === "hook") {
+      const fn = hookHandlers.get(msg.name);
+      Promise.resolve()
+        .then(() => (fn ? fn(msg.payload) : undefined))
+        .then(
+          (value) => send({ kind: "hook-result", id: msg.id, value }),
+          (error) => send({ kind: "hook-result", id: msg.id, error: String(error && error.message || error) }),
+        );
+    }
+  }
+  function acceptPort(p) {
+    if (port) return;
+    port = p;
+    port.onmessage = onPortMessage;
+    if (port.start) port.start();
+    for (const msg of queued.splice(0)) port.postMessage(msg);
+  }
+  globalThis.addEventListener("message", (event) => {
+    if (event.data && event.data.kind === "init-port" && event.ports && event.ports[0]) {
+      acceptPort(event.ports[0]);
+    }
+  });
+
+  const api = (method) => (params) => call(method, params);
+  globalThis.lineext = {
+    get manifest() { return initInfo && initInfo.manifest; },
+    get options() { return (initInfo && initInfo.options) || {}; },
+    ready() {
+      if (initInfo) return Promise.resolve(initInfo);
+      return new Promise((resolve) => readyWaiters.push(resolve));
+    },
+    on(type, handler) {
+      if (!eventHandlers.has(type)) eventHandlers.set(type, []);
+      eventHandlers.get(type).push(handler);
+      return () => {
+        const list = eventHandlers.get(type);
+        const idx = list.indexOf(handler);
+        if (idx >= 0) list.splice(idx, 1);
+      };
+    },
+    hook(name, handler) {
+      hookHandlers.set(name, handler);
+      send({ kind: "register-hook", name });
+    },
+    profile: { me: () => call("profile.me") },
+    friends: {
+      list: () => call("friends.list"),
+      searchByMid: (mid) => call("friends.searchByMid", { mid }),
+      search: (query) => call("friends.search", { query }),
+    },
+    talk: {
+      listChats: () => call("talk.listChats"),
+      listMessages: (chatMid, cursor) => call("talk.listMessages", { chatMid, cursor }),
+      listMembers: (chatMid) => call("talk.listMembers", { chatMid }),
+      sendText: (chatMid, text, options) => call("talk.sendText", { chatMid, text, replyToId: options && options.replyToId }),
+      sendSticker: (chatMid, packageId, stickerId) => call("talk.sendSticker", { chatMid, packageId, stickerId }),
+      markRead: (chatMid, messageId) => call("talk.markRead", { chatMid, messageId }),
+      react: (chatMid, messageId, reaction) => call("talk.react", { chatMid, messageId, reaction }),
+      unsend: (chatMid, messageId) => call("talk.unsend", { chatMid, messageId }),
+      getStickerImage: (stickerId, animated) => call("talk.getStickerImage", { stickerId, animated: !!animated }),
+    },
+    square: {
+      list: () => call("square.list"),
+      listChats: () => call("square.listChats"),
+      listMessages: (chatMid, cursor) => call("square.listMessages", { chatMid, cursor }),
+      listMembers: (chatMid) => call("square.listMembers", { chatMid }),
+      sendText: (chatMid, text) => call("square.sendText", { chatMid, text }),
+      markRead: (chatMid, messageId) => call("square.markRead", { chatMid, messageId }),
+      react: (chatMid, messageId, reaction) => call("square.react", { chatMid, messageId, reaction }),
+      unsend: (chatMid, messageId) => call("square.unsend", { chatMid, messageId }),
+    },
+    note: {
+      list: (scope) => call("note.list", { scope }),
+      get: (scope, postId) => call("note.get", { scope, postId }),
+      create: (scope, input) => call("note.create", { scope, input }),
+      update: (scope, postId, input) => call("note.update", { scope, postId, input }),
+      delete: (scope, postId) => call("note.delete", { scope, postId }),
+      listComments: (scope, postId) => call("note.listComments", { scope, postId }),
+      createComment: (scope, postId, text) => call("note.createComment", { scope, postId, text }),
+      like: (scope, postId) => call("note.like", { scope, postId }),
+      unlike: (scope, postId) => call("note.unlike", { scope, postId }),
+    },
+    storage: {
+      get: (key) => call("storage.get", { key }),
+      set: (key, value) => call("storage.set", { key, value }),
+      delete: (key) => call("storage.delete", { key }),
+      keys: () => call("storage.keys"),
+    },
+    optionsApi: {
+      getAll: () => call("options.getAll"),
+      set: (key, value) => call("options.set", { key, value }),
+    },
+    ui: {
+      toast: (text) => call("ui.toast", { text }),
+      confirm: (input) => call("ui.confirm", input),
+      openPanel: () => call("ui.openPanel"),
+      closePanel: () => call("ui.closePanel"),
+      setTheme: (variables) => call("ui.setTheme", { variables }),
+      clearTheme: () => call("ui.clearTheme"),
+      setTabsVisibility: (visibility) => call("ui.setTabsVisibility", { visibility }),
+    },
+    clipboard: {
+      writeText: (text) => call("clipboard.writeText", { text }),
+      writeImage: (mime, dataBase64) => call("clipboard.writeImage", { mime, dataBase64 }),
+    },
+    network: {
+      fetch: (url, init) => call("network.fetch", { url, init }),
+    },
+    notifications: {
+      show: (title, body) => call("notifications.show", { title, body }),
+    },
+    assets: {
+      getDataUrl: (path) => call("assets.getDataUrl", { path }),
+    },
+  };
+})();
+`;

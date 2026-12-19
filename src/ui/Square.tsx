@@ -17,6 +17,7 @@ import { Avatar, EmptyState, ErrorBox, SearchBox, Spinner, UnreadBadge } from ".
 import { formatListTime } from "./format";
 import { notesPath, navigate, squareChatPath, squarePath, squaresPath } from "./router";
 import { TalkRoom, type IncomingEvent } from "./TalkRoom";
+import type { ExtensionHost } from "../extensions/host";
 
 interface SquaresListProps {
   squares: SquareDto[] | null;
@@ -140,13 +141,16 @@ interface SquareRoomProps {
   friends: UserDto[];
   ui: UiSettings;
   conn: ConnectionSettings;
-  incoming: IncomingEvent | null;
+  incoming: IncomingEvent[];
   onBack: () => void;
   onRead: (chatMid: string) => void;
+  extHost?: ExtensionHost | null;
+  extTick?: number;
+  nameOverrides?: Map<string, string>;
 }
 
 /** TalkRoom bound to a Square chat, with member-name resolution. */
-export function SquareRoom({ backend, square, squareChat, profile, friends, ui, conn, incoming, onBack, onRead }: SquareRoomProps) {
+export function SquareRoom({ backend, square, squareChat, profile, friends, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides }: SquareRoomProps) {
   const [members, setMembers] = useState<UserDto[] | undefined>(undefined);
   useEffect(() => {
     let cancelled = false;
@@ -184,6 +188,9 @@ export function SquareRoom({ backend, square, squareChat, profile, friends, ui, 
       incoming={incoming}
       onBack={onBack}
       onRead={onRead}
+      extHost={extHost}
+      extTick={extTick}
+      nameOverrides={nameOverrides}
     />
   );
 }

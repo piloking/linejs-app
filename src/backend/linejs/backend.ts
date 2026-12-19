@@ -547,6 +547,35 @@ export class LinejsBackend implements LineBackend {
 
   // ------------------------------------------------------------- messages ---
 
+  async listChatMembers(chatMid: string): Promise<UserDto[]> {
+    const base = this.#requireReady();
+    if (!chatMid.startsWith("c") && !chatMid.startsWith("r")) {
+      // 1:1 chat: self + peer (peer mid == chatMid for user chats).
+      const profile = base.profile ? profileToDto(base.profile) : await this.getProfile();
+      const friends = await this.listFriends().catch(() => [] as UserDto[]);
+      const peer = friends.find((f) => f.mid === chatMid);
+      return [
+        { ...profile, isFriend: false },
+        peer ?? { mid: chatMid, displayName: chatMid.slice(0, 12), isFriend: false },
+      ];
+    }
+    const { chats: rawChats } = await base.talk.getChats({
+      chatMids: [chatMid],
+      withInvitees: false,
+      withMembers: true,
+    });
+    const memberMids = Object.keys(rawChats?.[0]?.extra?.groupExtra?.memberMids ?? {});
+    const friends = await this.listFriends().catch(() => [] as UserDto[]);
+    const byMid = new Map(friends.map((f) => [f.mid, f]));
+    const selfMid = base.profile?.mid;
+    return memberMids.map((mid) =>
+      byMid.get(mid) ??
+      (mid === selfMid && base.profile
+        ? { ...profileToDto(base.profile), isFriend: false }
+        : { mid, displayName: mid.slice(0, 12), isFriend: false }),
+    );
+  }
+
   async listMessages(chatMid: string, cursor?: string): Promise<MessagePage> {
     const base = this.#requireReady();
     let endMessageId: { deliveredTime: bigint; messageId: bigint } | undefined;
@@ -1045,7 +1074,31 @@ export class LinejsBackend implements LineBackend {
       type === "RECEIVE_MESSAGE_RECEIPT" ||
       type === "SEND_MESSAGE_RECEIPT"
     ) {
-      if (operation.param1) this.#emit({ type: "chat-updated", chatMid: operation.param1 });
+      // param1 = chatMid, param2 = reader mid, param3 = message id
+      // (best-effort mapping; unverified against the real server).
+      if (operation.param1) {
+        this.#emit({
+          type: "message-read",
+          chatMid: operation.param1,
+          readerMid: operation.param2 || undefined,
+          messageId: operation.param3 || undefined,
+          at: Date.now(),
+        });
+        this.#emit({ type: "chat-updated", chatMid: operation.param1 });
+      }
+      return;
+    }
+    if (type === "NOTIFIED_JOIN_CHAT" || type === "NOTIFIED_LEAVE_CHAT") {
+      // param1 = chatMid, param2 = member mid (best-effort).
+      if (operation.param1 && operation.param2) {
+        this.#emit({
+          type: "member",
+          chatMid: operation.param1,
+          mid: operation.param2,
+          joined: type === "NOTIFIED_JOIN_CHAT",
+        });
+        this.#emit({ type: "chat-updated", chatMid: operation.param1 });
+      }
     }
   }
 

@@ -367,6 +367,17 @@ export class MockBackend implements LineBackend {
     );
   }
 
+  async listChatMembers(chatMid: string): Promise<UserDto[]> {
+    this.requireReady();
+    const peers = this.chatPeers.get(chatMid);
+    if (!peers) throw new Error(`chat not found: ${chatMid} (mock)`);
+    const byMid = new Map(FRIENDS.map((f) => [f.mid, f]));
+    return clone([
+      { ...SELF, isFriend: false },
+      ...peers.map((mid) => byMid.get(mid) ?? { mid, displayName: mid, isFriend: false }),
+    ]);
+  }
+
   async listMessages(chatMid: string, cursor?: string): Promise<MessagePage> {
     this.requireReady();
     const all = this.messages.get(chatMid) ?? this.squareMessages.get(chatMid);
@@ -813,6 +824,9 @@ export class MockBackend implements LineBackend {
       if (sent && !sent.unsent) {
         sent.readByCount = Math.max(sent.readByCount ?? 0, chat?.type === "user" ? 1 : peers.length);
         this.emit({ type: "message-updated", message: clone(sent) });
+        for (const readerMid of peers) {
+          this.emit({ type: "message-read", chatMid, messageId: sent.id, readerMid, at: this.nowFn() });
+        }
       }
       const reply: MessageDto = {
         id: this.nextId("m"),

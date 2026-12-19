@@ -137,6 +137,9 @@ export type BackendEvent =
   | { type: "message"; message: MessageDto }
   | { type: "message-updated"; message: MessageDto }
   | { type: "chat-updated"; chatMid: string }
+  /** Someone read up to messageId in chatMid (readerMid when known). */
+  | { type: "message-read"; chatMid: string; messageId?: string; readerMid?: string; at: number }
+  | { type: "member"; chatMid: string; mid: string; joined: boolean }
   | { type: "session"; state: SessionState }
   | { type: "connection"; connected: boolean };
 
@@ -153,6 +156,8 @@ export interface LineBackend {
   getProfile(): Promise<ProfileDto>;
   listFriends(): Promise<UserDto[]>;
   listChats(): Promise<ChatDto[]>;
+  /** Members of a talk chat (incl. self when known). Optional: extension API. */
+  listChatMembers?(chatMid: string): Promise<UserDto[]>;
   listMessages(chatMid: string, cursor?: string): Promise<MessagePage>;
   sendText(chatMid: string, text: string, options?: SendOptions): Promise<MessageDto>;
   sendSticker(chatMid: string, packageId: string, stickerId: string): Promise<MessageDto>;

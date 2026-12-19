@@ -5,6 +5,8 @@ import { effectiveEndpoint, saveSettings, type UiSettings } from "../state/setti
 import type { SettingsTab } from "./router";
 import { navigate } from "./router";
 import { Avatar } from "./components";
+import { ExtensionsPage } from "./Extensions";
+import type { ExtensionHost } from "../extensions/host";
 import { errText, tt } from "./format";
 
 interface Props {
@@ -16,6 +18,7 @@ interface Props {
   onUiChange: (ui: UiSettings) => void;
   onConnChange: (conn: ConnectionSettings) => void;
   onLogout: () => void;
+  extHost: ExtensionHost | null;
 }
 
 const NAV: { id: SettingsTab; label: () => string }[] = [
@@ -26,6 +29,7 @@ const NAV: { id: SettingsTab; label: () => string }[] = [
   { id: "shortcuts", label: () => tt("setting.shortcut.lable", "ショートカット") },
   { id: "about_line", label: () => tt("menu.menubar.line.about", "LINE情報") },
   { id: "connection", label: () => "接続設定" },
+  { id: "extensions", label: () => "拡張機能" },
 ];
 
 const DEVICES: DeviceKind[] = ["IOSIPAD", "DESKTOPWIN", "DESKTOPMAC", "ANDROIDSECONDARY"];
@@ -36,7 +40,7 @@ function hostOf(value: string): string {
   try { return new URL(v.includes("://") ? v : `https://${v}`).host; } catch { return v; }
 }
 
-export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnChange, onLogout }: Props) {
+export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnChange, onLogout, extHost }: Props) {
   const [draft, setDraft] = useState<ConnectionSettings>(conn);
   const [savedMsg, setSavedMsg] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -206,6 +210,8 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
             <p class="muted">E2EE（Letter Sealing）の復号はlinejsバックエンドが担当し、UIは復号済みDTOのみを受け取ります。</p>
           </div>
         )}
+
+        {tab === "extensions" && <ExtensionsPage host={extHost} />}
 
         {tab === "connection" && (
           <div class="settings-pane">

@@ -1,0 +1,229 @@
+// Extension system types. See docs/EXTENSIONS.md for the full specification.
+//
+// Data handed to extensions uses @evex-dev/linejs-types shapes wherever a
+// linejs type exists (Message / SquareMessage / Profile / Contact / Chat /
+// Square / SquareChat). Only the event envelope and ui/storage IO are
+// linejs-app original formats. E2EE text is decrypted; `chunks`, tokens and
+// keys are never included.
+
+export const SCOPES = [
+  "profile.read",
+  "friends.read",
+  "talk.read",
+  "talk.write",
+  "talk.events",
+  "talk.hook.send",
+  "talk.hook.read",
+  "square.read",
+  "square.write",
+  "square.events",
+  "note.read",
+  "note.write",
+  "storage",
+  "ui.button",
+  "ui.panel",
+  "ui.toast",
+  "ui.confirm",
+  "ui.theme",
+  "ui.tabs",
+  "ui.render",
+  "clipboard.write",
+  "network",
+  "notifications",
+] as const;
+
+export type Scope = (typeof SCOPES)[number];
+
+export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
+  "profile.read": "自分のプロフィールを取得する",
+  "friends.read": "友だち一覧・mid検索（midを含む）",
+  "talk.read": "トーク一覧・履歴・メンバーを取得する",
+  "talk.write": "メッセージ送信・既読・リアクション・送信取り消し",
+  "talk.events": "新着・既読・取り消し等のトークイベントを受け取る",
+  "talk.hook.send": "送信前に割り込み、変更・キャンセルできる",
+  "talk.hook.read": "既読送信前に割り込み、抑止できる",
+  "square.read": "Square一覧・履歴・メンバーを取得する",
+  "square.write": "Squareへ送信・既読・リアクション・送信取り消し",
+  "square.events": "Squareのイベントを受け取る",
+  "note.read": "ノート一覧・閲覧",
+  "note.write": "ノート作成・編集・削除・コメント・いいね",
+  storage: "拡張専用の保存領域を使う",
+  "ui.button": "画面に独自ボタンを追加する",
+  "ui.panel": "独自パネルを表示する",
+  "ui.toast": "トースト通知を表示する",
+  "ui.confirm": "確認ダイアログを表示する",
+  "ui.theme": "テーマ（色）を変更する",
+  "ui.tabs": "タブの表示/非表示を変更する",
+  "ui.render": "メッセージ描画・表示名を装飾する",
+  "clipboard.write": "クリップボードへ書き込む",
+  network: "外部サーバーへ通信する（許可hostのみ）",
+  notifications: "ブラウザ通知を表示する",
+};
+
+/** Scopes highlighted on the approval screen. */
+export const DANGEROUS_SCOPES: ReadonlySet<Scope> = new Set([
+  "talk.write",
+  "square.write",
+  "note.write",
+  "talk.hook.send",
+  "talk.hook.read",
+  "network",
+  "clipboard.write",
+]);
+
+export type ButtonLocation = "messageMenu" | "chatHeader" | "friendMenu";
+export const BUTTON_LOCATIONS: ButtonLocation[] = ["messageMenu", "chatHeader", "friendMenu"];
+
+export interface ExtButton {
+  id: string;
+  location: ButtonLocation;
+  label: string;
+  /** Path of an image file inside the zip (optional). */
+  icon?: string;
+}
+
+export type OptionType = "boolean" | "string" | "number" | "select" | "stringList";
+export interface ExtOption {
+  type: OptionType;
+  label: string;
+  description?: string;
+  default?: unknown;
+  /** For type="select". */
+  choices?: { value: string; label: string }[];
+  min?: number;
+  max?: number;
+}
+
+export interface ExtManifest {
+  manifestVersion: 1;
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  author?: string;
+  icon?: string;
+  /** Worker entry. Required when ui.panel is absent. */
+  main?: string;
+  ui?: {
+    panel?: { entry: string; title: string; width?: number; height?: number };
+    buttons?: ExtButton[];
+  };
+  scopes: Scope[];
+  /** Allowed hosts for the `network` scope (exact host or "*.example.com"). */
+  networkHosts?: string[];
+  options?: Record<string, ExtOption>;
+}
+
+export interface InstalledExtension {
+  id: string;
+  manifest: ExtManifest;
+  /** path -> bytes */
+  files: Record<string, Uint8Array>;
+  enabled: boolean;
+  options: Record<string, unknown>;
+  installedAt: number;
+  updatedAt: number;
+  /** Install order (hook chaining order). */
+  order: number;
+  /** Bundled extension id when installed from the bundled set. */
+  bundled?: boolean;
+}
+
+export type HookName = "beforeSend" | "beforeMarkRead" | "renderMessage" | "displayName";
+
+export const HOOK_SCOPES: Record<HookName, Scope> = {
+  beforeSend: "talk.hook.send",
+  beforeMarkRead: "talk.hook.read",
+  renderMessage: "ui.render",
+  displayName: "ui.render",
+};
+
+export interface BeforeSendResult {
+  action: "allow" | "cancel" | "modify";
+  text?: string;
+}
+export interface BeforeMarkReadResult {
+  action: "allow" | "suppress";
+}
+export interface RenderMessageResult {
+  badges?: string[];
+  markdown?: boolean;
+  /** Replacement body text (e.g. preserved text of an unsent message). */
+  text?: string;
+}
+export interface DisplayNameResult {
+  name?: string;
+}
+
+/** Normalized events delivered to extensions (envelope is original format). */
+export type ExtEventType =
+  | "message.received"
+  | "message.read"
+  | "message.unsent"
+  | "message.reacted"
+  | "message.updated"
+  | "chat.updated"
+  | "member.joined"
+  | "member.left"
+  | "square.message.received"
+  | "square.message.read"
+  | "square.message.unsent"
+  | "square.chat.updated"
+  | "button.clicked"
+  | "options.changed"
+  | "panel.opened"
+  | "panel.closed";
+
+/** Scope required to receive each event type (null = always delivered). */
+export const EVENT_SCOPES: Record<ExtEventType, Scope | null> = {
+  "message.received": "talk.events",
+  "message.read": "talk.events",
+  "message.unsent": "talk.events",
+  "message.reacted": "talk.events",
+  "message.updated": "talk.events",
+  "chat.updated": "talk.events",
+  "member.joined": "talk.events",
+  "member.left": "talk.events",
+  "square.message.received": "square.events",
+  "square.message.read": "square.events",
+  "square.message.unsent": "square.events",
+  "square.chat.updated": "square.events",
+  "button.clicked": "ui.button",
+  "options.changed": null,
+  "panel.opened": null,
+  "panel.closed": null,
+};
+
+export interface ButtonContext {
+  location: ButtonLocation;
+  chatMid?: string;
+  messageId?: string;
+  userMid?: string;
+  /** Normalized Message (linejs-types shape) for messageMenu. */
+  message?: unknown;
+}
+
+/** Guest <-> host wire messages (MessageChannel). */
+export type GuestMessage =
+  | { kind: "call"; id: number; method: string; params?: unknown }
+  | { kind: "register-hook"; name: HookName }
+  | { kind: "hook-result"; id: number; value?: unknown; error?: string };
+
+export type HostMessage =
+  | { kind: "init"; manifest: ExtManifest; options: Record<string, unknown> }
+  | { kind: "result"; id: number; ok: boolean; value?: unknown; error?: string }
+  | { kind: "event"; type: ExtEventType; payload: unknown }
+  | { kind: "hook"; id: number; name: HookName; payload: unknown };
+
+export interface GuestTransport {
+  post(message: HostMessage): void;
+  onMessage(handler: (message: GuestMessage) => void): void;
+  terminate(): void;
+}
+
+export class ScopeError extends Error {
+  constructor(scope: Scope, method: string) {
+    super(`scope not granted: ${scope} (required for ${method})`);
+    this.name = "ScopeError";
+  }
+}

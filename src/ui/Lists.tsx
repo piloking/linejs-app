@@ -1,5 +1,6 @@
 import { useMemo, useState } from "preact/hooks";
 import type { ChatDto, ProfileDto, UserDto } from "../backend/types";
+import type { ExtensionHost } from "../extensions/host";
 import { Avatar, EmptyState, ErrorBox, SearchBox, Spinner, UnreadBadge, searchPlaceholder } from "./components";
 import { formatListTime, tt } from "./format";
 
@@ -10,9 +11,11 @@ interface FriendsProps {
   activeMid?: string;
   onRetry: () => void;
   onOpenChat: (mid: string) => void;
+  extHost?: ExtensionHost | null;
+  nameOverrides?: Map<string, string>;
 }
 
-export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpenChat }: FriendsProps) {
+export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpenChat, extHost, nameOverrides }: FriendsProps) {
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => {
     if (!friends) return [];
@@ -44,10 +47,17 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
             <button type="button" class="list-row-button" onClick={() => onOpenChat(f.mid)}>
               <Avatar name={f.displayName} pictureUrl={f.pictureUrl} />
               <span class="list-row-main">
-                <span class="list-row-name">{f.displayName}</span>
+                <span class="list-row-name">{nameOverrides?.get(f.mid) ?? f.displayName}</span>
                 {f.statusMessage && <span class="list-row-sub">{f.statusMessage}</span>}
               </span>
             </button>
+            {(extHost?.buttonsFor("friendMenu") ?? []).map((b) => (
+              <button key={`${b.extId}:${b.buttonId}`} type="button" class="btn btn-small btn-outline ext-touch-btn"
+                title={b.extName}
+                onClick={() => extHost?.clickButton(b.extId, b.buttonId, { location: "friendMenu", userMid: f.mid })}>
+                {b.label}
+              </button>
+            ))}
             <button type="button" class="btn btn-small btn-outline" onClick={() => onOpenChat(f.mid)}>
               {tt("buddy.btn.chat", "トーク")}
             </button>

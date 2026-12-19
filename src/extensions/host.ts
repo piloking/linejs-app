@@ -1,0 +1,733 @@
+import type { BackendEvent, LineBackend, MessageDto, NoteScope } from "../backend/types";
+import { coerceOption, defaultOptions, parseManifest } from "./manifest";
+import {
+  toLineChat,
+  toLineContact,
+  toLineMessage,
+  toLineProfile,
+  toLineSquare,
+  toLineSquareChat,
+  toSquareMember,
+  toSquareMessage,
+} from "./normalize";
+import type { ExtensionStore } from "./store";
+import {
+  EVENT_SCOPES,
+  HOOK_SCOPES,
+  ScopeError,
+  type BeforeMarkReadResult,
+  type BeforeSendResult,
+  type ButtonContext,
+  type DisplayNameResult,
+  type ExtEventType,
+  type GuestMessage,
+  type GuestTransport,
+  type HookName,
+  type InstalledExtension,
+  type RenderMessageResult,
+  type Scope,
+} from "./types";
+import { readZip } from "./zip";
+
+export interface HostUi {
+  toast(text: string, extName: string): void;
+  confirm(input: { title: string; body?: string }, extName: string): Promise<boolean>;
+  openPanel(extId: string): void;
+  closePanel(extId: string): void;
+  applyTheme(extId: string, variables: Record<string, string> | null): void;
+  applyTabsVisibility(extId: string, visibility: Record<string, boolean>): void;
+  clipboardWriteText(text: string): Promise<void>;
+  clipboardWriteImage(mime: string, dataBase64: string): Promise<void>;
+  notify(title: string, body?: string): Promise<void>;
+}
+
+export type TransportFactory = (record: InstalledExtension) => GuestTransport;
+
+export interface HostOptions {
+  backend: LineBackend;
+  store: ExtensionStore;
+  ui: HostUi;
+  createTransport: TransportFactory;
+  hookTimeoutMs?: number;
+  /** fetch implementation for network scope / sticker images (tests). */
+  fetchFn?: typeof fetch;
+}
+
+interface Running {
+  record: InstalledExtension;
+  transport: GuestTransport;
+  hooks: Set<HookName>;
+  hookWaiters: Map<number, { resolve: (v: unknown) => void }>;
+}
+
+const METHOD_SCOPES: Record<string, Scope | null> = {
+  "profile.me": "profile.read",
+  "friends.list": "friends.read",
+  "friends.searchByMid": "friends.read",
+  "friends.search": "friends.read",
+  "talk.listChats": "talk.read",
+  "talk.listMessages": "talk.read",
+  "talk.listMembers": "talk.read",
+  "talk.getStickerImage": "talk.read",
+  "talk.sendText": "talk.write",
+  "talk.sendSticker": "talk.write",
+  "talk.markRead": "talk.write",
+  "talk.react": "talk.write",
+  "talk.unsend": "talk.write",
+  "square.list": "square.read",
+  "square.listChats": "square.read",
+  "square.listMessages": "square.read",
+  "square.listMembers": "square.read",
+  "square.sendText": "square.write",
+  "square.markRead": "square.write",
+  "square.react": "square.write",
+  "square.unsend": "square.write",
+  "note.list": "note.read",
+  "note.get": "note.read",
+  "note.listComments": "note.read",
+  "note.create": "note.write",
+  "note.update": "note.write",
+  "note.delete": "note.write",
+  "note.createComment": "note.write",
+  "note.like": "note.write",
+  "note.unlike": "note.write",
+  "storage.get": "storage",
+  "storage.set": "storage",
+  "storage.delete": "storage",
+  "storage.keys": "storage",
+  "options.getAll": null,
+  "options.set": null,
+  "assets.getDataUrl": null,
+  "ui.toast": "ui.toast",
+  "ui.confirm": "ui.confirm",
+  "ui.openPanel": "ui.panel",
+  "ui.closePanel": "ui.panel",
+  "ui.setTheme": "ui.theme",
+  "ui.clearTheme": "ui.theme",
+  "ui.setTabsVisibility": "ui.tabs",
+  "clipboard.writeText": "clipboard.write",
+  "clipboard.writeImage": "clipboard.write",
+  "network.fetch": "network",
+  "notifications.show": "notifications",
+};
+
+const isSquareChatMid = (mid: string) => mid.startsWith("m") || mid.startsWith("t");
+const str = (v: unknown, name: string): string => {
+  if (typeof v !== "string" || !v) throw new Error(`parameter ${name} (string) is required`);
+  return v;
+};
+
+export class ExtensionHost {
+  #backend: LineBackend;
+  #store: ExtensionStore;
+  #ui: HostUi;
+  #createTransport: TransportFactory;
+  #hookTimeoutMs: number;
+  #fetchFn: typeof fetch;
+  #records = new Map<string, InstalledExtension>();
+  #running = new Map<string, Running>();
+  #listeners = new Set<() => void>();
+  #nextHookId = 1;
+  #unsubscribe: (() => void) | null = null;
+  #nameCache = new Map<string, string>();
+  #renderCache = new Map<string, RenderMessageResult>();
+  openPanelId: string | null = null;
+
+  constructor(options: HostOptions) {
+    this.#backend = options.backend;
+    this.#store = options.store;
+    this.#ui = options.ui;
+    this.#createTransport = options.createTransport;
+    this.#hookTimeoutMs = options.hookTimeoutMs ?? 2000;
+    this.#fetchFn = options.fetchFn ?? ((...args) => fetch(...args));
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+  #changed() {
+    this.#nameCache.clear();
+    this.#renderCache.clear();
+    for (const fn of [...this.#listeners]) { try { fn(); } catch { /* ignore */ } }
+  }
+
+  records(): InstalledExtension[] {
+    return [...this.#records.values()].sort((a, b) => a.order - b.order);
+  }
+  isRunning(id: string): boolean { return this.#running.has(id); }
+
+  async start(): Promise<void> {
+    for (const record of await this.#store.list()) this.#records.set(record.id, record);
+    this.#unsubscribe = this.#backend.subscribe((event) => this.#onBackendEvent(event));
+    for (const record of this.records()) {
+      if (record.enabled) this.#startOne(record);
+    }
+    this.#changed();
+  }
+
+  dispose(): void {
+    this.#unsubscribe?.();
+    for (const id of [...this.#running.keys()]) this.#stopOne(id);
+  }
+
+  // ---------------------------------------------------------- install ----
+
+  /** Parse + validate a zip without installing (for the approval screen). */
+  async inspectZip(zipBytes: Uint8Array): Promise<{ manifest: InstalledExtension["manifest"]; files: Record<string, Uint8Array>; existing?: InstalledExtension }> {
+    const files = await readZip(zipBytes);
+    const manifest = parseManifest(files);
+    return { manifest, files, existing: this.#records.get(manifest.id) };
+  }
+
+  /** Install after user approval of the manifest scopes. Same id = update. */
+  async install(
+    files: Record<string, Uint8Array>,
+    opts: { bundled?: boolean } = {},
+  ): Promise<InstalledExtension> {
+    const manifest = parseManifest(files);
+    const existing = this.#records.get(manifest.id);
+    const options = { ...defaultOptions(manifest), ...(existing?.options ?? {}) };
+    // Drop option values that no longer validate against the new manifest.
+    for (const key of Object.keys(options)) {
+      try { options[key] = coerceOption(manifest, key, options[key]); }
+      catch { delete options[key]; }
+    }
+    const record: InstalledExtension = {
+      id: manifest.id,
+      manifest,
+      files,
+      enabled: existing?.enabled ?? true,
+      options: { ...defaultOptions(manifest), ...options },
+      installedAt: existing?.installedAt ?? Date.now(),
+      updatedAt: Date.now(),
+      order: existing?.order ?? Math.max(0, ...[...this.#records.values()].map((r) => r.order + 1)),
+      bundled: opts.bundled ?? existing?.bundled,
+    };
+    await this.#store.put(record);
+    this.#records.set(record.id, record);
+    this.#stopOne(record.id);
+    if (record.enabled) this.#startOne(record);
+    this.#changed();
+    return record;
+  }
+
+  async setEnabled(id: string, enabled: boolean): Promise<void> {
+    const record = this.#records.get(id);
+    if (!record) throw new Error(`extension not installed: ${id}`);
+    record.enabled = enabled;
+    await this.#store.put(record);
+    if (enabled) this.#startOne(record);
+    else {
+      this.#stopOne(id);
+      this.#ui.applyTheme(id, null);
+      this.#ui.applyTabsVisibility(id, {});
+      if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
+    }
+    this.#changed();
+  }
+
+  async uninstall(id: string): Promise<void> {
+    this.#stopOne(id);
+    this.#ui.applyTheme(id, null);
+    this.#ui.applyTabsVisibility(id, {});
+    if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
+    this.#records.delete(id);
+    await this.#store.remove(id);
+    this.#changed();
+  }
+
+  async setOption(id: string, key: string, value: unknown): Promise<void> {
+    const record = this.#records.get(id);
+    if (!record) throw new Error(`extension not installed: ${id}`);
+    record.options[key] = coerceOption(record.manifest, key, value);
+    await this.#store.put(record);
+    this.#sendEvent(id, "options.changed", { options: record.options });
+    this.#changed();
+  }
+
+  // ---------------------------------------------------------- runtime ----
+
+  #startOne(record: InstalledExtension): void {
+    if (this.#running.has(record.id)) return;
+    let transport: GuestTransport;
+    try {
+      transport = this.#createTransport(record);
+    } catch (e) {
+      console.error(`[lineext] failed to start ${record.id}`, e);
+      return;
+    }
+    const running: Running = { record, transport, hooks: new Set(), hookWaiters: new Map() };
+    this.#running.set(record.id, running);
+    transport.onMessage((msg) => { void this.#onGuestMessage(record.id, msg); });
+    transport.post({ kind: "init", manifest: record.manifest, options: record.options });
+  }
+
+  #stopOne(id: string): void {
+    const running = this.#running.get(id);
+    if (!running) return;
+    this.#running.delete(id);
+    try { running.transport.terminate(); } catch { /* ignore */ }
+  }
+
+  /** Restart a running extension (e.g. after option change that needs it). */
+  restart(id: string): void {
+    const record = this.#records.get(id);
+    if (!record?.enabled) return;
+    this.#stopOne(id);
+    this.#startOne(record);
+    this.#changed();
+  }
+
+  async #onGuestMessage(extId: string, msg: GuestMessage): Promise<void> {
+    const running = this.#running.get(extId);
+    if (!running) return;
+    if (msg.kind === "register-hook") {
+      const scope = HOOK_SCOPES[msg.name];
+      if (scope && running.record.manifest.scopes.includes(scope)) {
+        if (!running.hooks.has(msg.name)) {
+          running.hooks.add(msg.name);
+          // UI may have rendered before the guest finished loading
+          // (panel iframe); notify so names/decorations/buttons refresh.
+          this.#changed();
+        }
+      } else console.warn(`[lineext] ${extId}: hook ${msg.name} rejected (missing scope ${scope})`);
+      return;
+    }
+    if (msg.kind === "hook-result") {
+      const waiter = running.hookWaiters.get(msg.id);
+      if (waiter) {
+        running.hookWaiters.delete(msg.id);
+        waiter.resolve(msg.error ? undefined : msg.value);
+      }
+      return;
+    }
+    if (msg.kind === "call") {
+      try {
+        const value = await this.callApi(extId, msg.method, msg.params);
+        running.transport.post({ kind: "result", id: msg.id, ok: true, value });
+      } catch (e) {
+        running.transport.post({
+          kind: "result", id: msg.id, ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+  }
+
+  // -------------------------------------------------------------- API ----
+
+  async callApi(extId: string, method: string, params: unknown): Promise<unknown> {
+    const record = this.#records.get(extId);
+    if (!record || !record.enabled) throw new Error(`extension not running: ${extId}`);
+    if (!(method in METHOD_SCOPES)) throw new Error(`unknown method: ${method}`);
+    const scope = METHOD_SCOPES[method];
+    if (scope && !record.manifest.scopes.includes(scope)) throw new ScopeError(scope, method);
+    const p = (params ?? {}) as Record<string, unknown>;
+    const backend = this.#backend;
+
+    switch (method) {
+      case "profile.me": return toLineProfile(await backend.getProfile());
+      case "friends.list": return (await backend.listFriends()).map(toLineContact);
+      case "friends.searchByMid": {
+        const mid = str(p.mid, "mid");
+        const found = (await backend.listFriends()).find((f) => f.mid === mid);
+        if (found) return toLineContact(found);
+        const profile = await backend.getProfile().catch(() => null);
+        if (profile?.mid === mid) return toLineContact({ ...profile, isFriend: false });
+        return null;
+      }
+      case "friends.search": {
+        const query = str(p.query, "query").toLowerCase();
+        return (await backend.listFriends())
+          .filter((f) => f.displayName.toLowerCase().includes(query) || f.mid === query)
+          .map(toLineContact);
+      }
+      case "talk.listChats": return (await backend.listChats()).map(toLineChat);
+      case "talk.listMessages": {
+        const page = await backend.listMessages(str(p.chatMid, "chatMid"), p.cursor as string | undefined);
+        return { messages: page.messages.map(toLineMessage), nextCursor: page.nextCursor };
+      }
+      case "talk.listMembers": {
+        if (!backend.listChatMembers) throw new Error("listMembers is not supported by this backend");
+        return (await backend.listChatMembers(str(p.chatMid, "chatMid"))).map(toLineContact);
+      }
+      case "talk.getStickerImage": return this.#stickerImage(str(p.stickerId, "stickerId"), Boolean(p.animated));
+      case "talk.sendText":
+        return toLineMessage(await backend.sendText(str(p.chatMid, "chatMid"), str(p.text, "text"),
+          p.replyToId ? { replyToId: String(p.replyToId) } : undefined));
+      case "talk.sendSticker":
+        return toLineMessage(await backend.sendSticker(str(p.chatMid, "chatMid"), str(p.packageId, "packageId"), str(p.stickerId, "stickerId")));
+      case "talk.markRead":
+        // Extension-initiated markRead bypasses beforeMarkRead hooks
+        // (otherwise hide-read could never flush). Documented.
+        await backend.markRead(str(p.chatMid, "chatMid"), str(p.messageId, "messageId"));
+        return null;
+      case "talk.react":
+        await backend.react(str(p.chatMid, "chatMid"), str(p.messageId, "messageId"), str(p.reaction, "reaction"));
+        return null;
+      case "talk.unsend":
+        await backend.unsend(str(p.chatMid, "chatMid"), str(p.messageId, "messageId"));
+        return null;
+      case "square.list": return (await backend.listSquares()).map(toLineSquare);
+      case "square.listChats": return (await backend.listSquareChats()).map(toLineSquareChat);
+      case "square.listMessages": {
+        const page = await backend.listSquareMessages(str(p.chatMid, "chatMid"), p.cursor as string | undefined);
+        return { messages: page.messages.map(toSquareMessage), nextCursor: page.nextCursor };
+      }
+      case "square.listMembers":
+        return (await backend.listSquareMembers(str(p.chatMid, "chatMid"))).map((m) => toSquareMember(m));
+      case "square.sendText":
+        return toSquareMessage(await backend.sendSquareText(str(p.chatMid, "chatMid"), str(p.text, "text")));
+      case "square.markRead":
+        await backend.markRead(str(p.chatMid, "chatMid"), str(p.messageId, "messageId"));
+        return null;
+      case "square.react":
+        await backend.react(str(p.chatMid, "chatMid"), str(p.messageId, "messageId"), str(p.reaction, "reaction"));
+        return null;
+      case "square.unsend":
+        await backend.unsend(str(p.chatMid, "chatMid"), str(p.messageId, "messageId"));
+        return null;
+      case "note.list": return backend.listNotes(p.scope as NoteScope);
+      case "note.get": return backend.getNote(p.scope as NoteScope, str(p.postId, "postId"));
+      case "note.create": return backend.createNote(p.scope as NoteScope, p.input as { title: string; body: string });
+      case "note.update": return backend.updateNote(p.scope as NoteScope, str(p.postId, "postId"), p.input as { title: string; body: string });
+      case "note.delete": await backend.deleteNote(p.scope as NoteScope, str(p.postId, "postId")); return null;
+      case "note.listComments": return backend.listNoteComments(p.scope as NoteScope, str(p.postId, "postId"));
+      case "note.createComment": return backend.createNoteComment(p.scope as NoteScope, str(p.postId, "postId"), str(p.text, "text"));
+      case "note.like": return backend.likeNote(p.scope as NoteScope, str(p.postId, "postId"));
+      case "note.unlike": return backend.unlikeNote(p.scope as NoteScope, str(p.postId, "postId"));
+      case "storage.get": return (await this.#store.kvGet(extId, str(p.key, "key"))) ?? null;
+      case "storage.set": {
+        const key = str(p.key, "key");
+        if (key.length > 256) throw new Error("storage key too long");
+        const serialized = JSON.stringify(p.value ?? null);
+        if (serialized.length > 1024 * 1024) throw new Error("storage value too large (>1MB)");
+        await this.#store.kvSet(extId, key, p.value ?? null);
+        return null;
+      }
+      case "storage.delete": await this.#store.kvDelete(extId, str(p.key, "key")); return null;
+      case "storage.keys": return this.#store.kvKeys(extId);
+      case "options.getAll": return record.options;
+      case "options.set": await this.setOption(extId, str(p.key, "key"), p.value); return record.options;
+      case "assets.getDataUrl": {
+        const path = str(p.path, "path");
+        const data = record.files[path];
+        if (!data) throw new Error(`asset not found: ${path}`);
+        return `data:${mimeOf(path)};base64,${base64Encode(data)}`;
+      }
+      case "ui.toast": this.#ui.toast(str(p.text, "text").slice(0, 500), record.manifest.name); return null;
+      case "ui.confirm":
+        return this.#ui.confirm(
+          { title: str(p.title, "title").slice(0, 200), body: typeof p.body === "string" ? p.body.slice(0, 2000) : undefined },
+          record.manifest.name,
+        );
+      case "ui.openPanel":
+        if (!record.manifest.ui?.panel) throw new Error("this extension has no panel");
+        this.openPanelId = extId;
+        this.#ui.openPanel(extId);
+        this.#sendEvent(extId, "panel.opened", {});
+        this.#changed();
+        return null;
+      case "ui.closePanel":
+        if (this.openPanelId === extId) this.openPanelId = null;
+        this.#ui.closePanel(extId);
+        this.#sendEvent(extId, "panel.closed", {});
+        this.#changed();
+        return null;
+      case "ui.setTheme": {
+        const variables = validateThemeVariables(p.variables);
+        await this.#store.kvSet(extId, "__theme", variables);
+        this.#ui.applyTheme(extId, variables);
+        return null;
+      }
+      case "ui.clearTheme":
+        await this.#store.kvDelete(extId, "__theme");
+        this.#ui.applyTheme(extId, null);
+        return null;
+      case "ui.setTabsVisibility": {
+        const visibility = validateTabsVisibility(p.visibility);
+        await this.#store.kvSet(extId, "__tabs", visibility);
+        this.#ui.applyTabsVisibility(extId, visibility);
+        return null;
+      }
+      case "clipboard.writeText": await this.#ui.clipboardWriteText(str(p.text, "text")); return null;
+      case "clipboard.writeImage": {
+        const mime = str(p.mime, "mime");
+        if (!/^image\/(png|gif|jpeg|webp)$/.test(mime)) throw new Error(`unsupported clipboard image type: ${mime}`);
+        const data = str(p.dataBase64, "dataBase64");
+        if (data.length > 8 * 1024 * 1024) throw new Error("clipboard image too large");
+        await this.#ui.clipboardWriteImage(mime, data);
+        return null;
+      }
+      case "network.fetch": return this.#networkFetch(record, p);
+      case "notifications.show":
+        await this.#ui.notify(str(p.title, "title").slice(0, 200), typeof p.body === "string" ? p.body.slice(0, 1000) : undefined);
+        return null;
+      default: throw new Error(`unknown method: ${method}`);
+    }
+  }
+
+  async #stickerImage(stickerId: string, animated: boolean): Promise<{ mime: string; dataBase64: string; animated: boolean }> {
+    if (!/^\d+$/.test(stickerId)) throw new Error("stickerId must be numeric");
+    const file = animated ? "sticker_animation.png" : "sticker.png";
+    const url = `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stickerId}/android/${file}`;
+    const res = await this.#fetchFn(url);
+    if (!res.ok) throw new Error(`sticker image fetch failed: HTTP ${res.status}`);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.length > 4 * 1024 * 1024) throw new Error("sticker image too large");
+    return { mime: "image/png", dataBase64: base64Encode(buf), animated };
+  }
+
+  async #networkFetch(record: InstalledExtension, p: Record<string, unknown>): Promise<unknown> {
+    const url = new URL(str(p.url, "url"));
+    const isLocalhost = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+    if (url.protocol !== "https:" && !(isLocalhost && url.protocol === "http:")) {
+      throw new Error("network.fetch requires https (http only for localhost)");
+    }
+    const hosts = record.manifest.networkHosts ?? [];
+    const allowed = hosts.some((h) =>
+      h.startsWith("*.") ? url.hostname.endsWith(h.slice(1)) && url.hostname !== h.slice(2) : url.hostname === h);
+    if (!allowed) throw new Error(`host not in networkHosts: ${url.hostname}`);
+    const init = (p.init ?? {}) as { method?: string; headers?: Record<string, string>; body?: string };
+    const method = (init.method ?? "GET").toUpperCase();
+    if (!["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].includes(method)) throw new Error(`method not allowed: ${method}`);
+    const res = await this.#fetchFn(url.toString(), {
+      method,
+      headers: init.headers,
+      body: method === "GET" || method === "HEAD" ? undefined : init.body,
+      credentials: "omit",
+    });
+    const text = await res.text();
+    if (text.length > 2 * 1024 * 1024) throw new Error("network response too large (>2MB)");
+    const headers: Record<string, string> = {};
+    res.headers.forEach((v, k) => { headers[k] = v; });
+    return { status: res.status, ok: res.ok, headers, bodyText: text };
+  }
+
+  // ----------------------------------------------------------- events ----
+
+  #sendEvent(extId: string, type: ExtEventType, payload: unknown): void {
+    const running = this.#running.get(extId);
+    if (!running) return;
+    const scope = EVENT_SCOPES[type];
+    if (scope && !running.record.manifest.scopes.includes(scope)) return;
+    running.transport.post({ kind: "event", type, payload });
+  }
+
+  broadcastEvent(type: ExtEventType, payload: unknown): void {
+    for (const id of this.#running.keys()) this.#sendEvent(id, type, payload);
+  }
+
+  clickButton(extId: string, buttonId: string, context: ButtonContext): void {
+    const record = this.#records.get(extId);
+    const button = record?.manifest.ui?.buttons?.find((b) => b.id === buttonId);
+    if (!record || !button) return;
+    this.#sendEvent(extId, "button.clicked", { buttonId, context });
+  }
+
+  /** Buttons declared by enabled extensions for a location. */
+  buttonsFor(location: ButtonContext["location"]): { extId: string; extName: string; buttonId: string; label: string }[] {
+    const out: { extId: string; extName: string; buttonId: string; label: string }[] = [];
+    for (const record of this.records()) {
+      if (!record.enabled || !this.#running.has(record.id)) continue;
+      for (const button of record.manifest.ui?.buttons ?? []) {
+        if (button.location === location) {
+          out.push({ extId: record.id, extName: record.manifest.name, buttonId: button.id, label: button.label });
+        }
+      }
+    }
+    return out;
+  }
+
+  #onBackendEvent(event: BackendEvent): void {
+    if (event.type === "message") {
+      const m = event.message;
+      if (isSquareChatMid(m.chatMid)) {
+        this.broadcastEvent("square.message.received", { chatMid: m.chatMid, squareMessage: toSquareMessage(m) });
+      } else {
+        this.broadcastEvent("message.received", { chatMid: m.chatMid, message: toLineMessage(m) });
+      }
+      this.#renderCache.clear();
+    } else if (event.type === "message-updated") {
+      const m = event.message;
+      const square = isSquareChatMid(m.chatMid);
+      if (m.unsent) {
+        this.broadcastEvent(square ? "square.message.unsent" : "message.unsent",
+          { chatMid: m.chatMid, messageId: m.id });
+      } else if (m.reactions?.length) {
+        this.broadcastEvent("message.reacted", {
+          chatMid: m.chatMid, messageId: m.id,
+          reactions: toLineMessage(m).reactions,
+        });
+      }
+      this.broadcastEvent("message.updated", {
+        chatMid: m.chatMid,
+        ...(square ? { squareMessage: toSquareMessage(m) } : { message: toLineMessage(m) }),
+      });
+      this.#renderCache.clear();
+      this.#changed();
+    } else if (event.type === "message-read") {
+      const square = isSquareChatMid(event.chatMid);
+      this.broadcastEvent(square ? "square.message.read" : "message.read", {
+        chatMid: event.chatMid, messageId: event.messageId, readerMid: event.readerMid, at: event.at,
+      });
+    } else if (event.type === "member") {
+      this.broadcastEvent(event.joined ? "member.joined" : "member.left",
+        { chatMid: event.chatMid, mid: event.mid });
+    } else if (event.type === "chat-updated") {
+      this.broadcastEvent(isSquareChatMid(event.chatMid) ? "square.chat.updated" : "chat.updated",
+        { chatMid: event.chatMid });
+    }
+  }
+
+  // ------------------------------------------------------------ hooks ----
+
+  async #invokeHook<T>(running: Running, name: HookName, payload: unknown): Promise<T | undefined> {
+    if (!running.hooks.has(name)) return undefined;
+    const id = this.#nextHookId++;
+    const result = new Promise<unknown>((resolve) => {
+      running.hookWaiters.set(id, { resolve });
+      setTimeout(() => {
+        if (running.hookWaiters.delete(id)) resolve(undefined); // timeout = allow
+      }, this.#hookTimeoutMs);
+    });
+    running.transport.post({ kind: "hook", id, name, payload });
+    return (await result) as T | undefined;
+  }
+
+  #hookRunners(name: HookName): Running[] {
+    return this.records()
+      .map((r) => this.#running.get(r.id))
+      .filter((r): r is Running => Boolean(r?.hooks.has(name)));
+  }
+
+  /** Run beforeSend hooks in install order. */
+  async beforeSend(input: { chatMid: string; text: string; memberCount?: number; square?: boolean }): Promise<BeforeSendResult> {
+    let text = input.text;
+    for (const running of this.#hookRunners("beforeSend")) {
+      const result = await this.#invokeHook<BeforeSendResult>(running, "beforeSend", { ...input, text });
+      if (!result) continue;
+      if (result.action === "cancel") return { action: "cancel" };
+      if (result.action === "modify" && typeof result.text === "string") text = result.text;
+    }
+    return text === input.text ? { action: "allow" } : { action: "modify", text };
+  }
+
+  async beforeMarkRead(input: { chatMid: string; messageId: string }): Promise<BeforeMarkReadResult> {
+    for (const running of this.#hookRunners("beforeMarkRead")) {
+      const result = await this.#invokeHook<BeforeMarkReadResult>(running, "beforeMarkRead", input);
+      if (result?.action === "suppress") return { action: "suppress" };
+    }
+    return { action: "allow" };
+  }
+
+  /** markRead through hooks (UI path). Returns whether it was sent. */
+  async markRead(chatMid: string, messageId: string): Promise<boolean> {
+    const verdict = await this.beforeMarkRead({ chatMid, messageId });
+    if (verdict.action === "suppress") return false;
+    await this.#backend.markRead(chatMid, messageId);
+    return true;
+  }
+
+  hasRenderHooks(): boolean { return this.#hookRunners("renderMessage").length > 0; }
+  hasDisplayNameHooks(): boolean { return this.#hookRunners("displayName").length > 0; }
+
+  async renderMessage(dto: MessageDto): Promise<RenderMessageResult> {
+    const cacheKey = `${dto.chatMid}:${dto.id}:${dto.unsent ? "u" : ""}:${dto.text ?? ""}`;
+    const cached = this.#renderCache.get(cacheKey);
+    if (cached) return cached;
+    const merged: RenderMessageResult = { badges: [] };
+    const square = isSquareChatMid(dto.chatMid);
+    for (const running of this.#hookRunners("renderMessage")) {
+      const result = await this.#invokeHook<RenderMessageResult>(running, "renderMessage", {
+        chatMid: dto.chatMid,
+        unsent: Boolean(dto.unsent),
+        ...(square ? { squareMessage: toSquareMessage(dto) } : { message: toLineMessage(dto) }),
+      });
+      if (!result) continue;
+      if (Array.isArray(result.badges)) {
+        merged.badges!.push(...result.badges.filter((b) => typeof b === "string").slice(0, 4).map((b) => b.slice(0, 24)));
+      }
+      if (result.markdown) merged.markdown = true;
+      if (typeof result.text === "string" && merged.text === undefined) merged.text = result.text.slice(0, 10000);
+    }
+    this.#renderCache.set(cacheKey, merged);
+    return merged;
+  }
+
+  async displayName(kind: "user" | "chat" | "squareMember", mid: string, name: string): Promise<string> {
+    const cacheKey = `${kind}:${mid}:${name}`;
+    const cached = this.#nameCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    let current = name;
+    for (const running of this.#hookRunners("displayName")) {
+      const result = await this.#invokeHook<DisplayNameResult>(running, "displayName", { kind, mid, name: current });
+      if (result && typeof result.name === "string" && result.name) current = result.name.slice(0, 100);
+    }
+    this.#nameCache.set(cacheKey, current);
+    return current;
+  }
+
+  /** Re-apply persisted theme/tabs for enabled extensions (after UI mount). */
+  async restoreUiState(): Promise<void> {
+    for (const record of this.records()) {
+      if (!record.enabled) continue;
+      const theme = await this.#store.kvGet(record.id, "__theme");
+      if (theme && typeof theme === "object") this.#ui.applyTheme(record.id, theme as Record<string, string>);
+      const tabs = await this.#store.kvGet(record.id, "__tabs");
+      if (tabs && typeof tabs === "object") this.#ui.applyTabsVisibility(record.id, tabs as Record<string, boolean>);
+    }
+  }
+}
+
+// -------------------------------------------------------------- helpers ----
+
+export function base64Encode(data: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < data.length; i += chunk) {
+    binary += String.fromCharCode(...data.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+export function mimeOf(path: string): string {
+  const ext = path.split(".").pop()?.toLowerCase();
+  return {
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
+    svg: "image/svg+xml", webp: "image/webp", css: "text/css", js: "text/javascript",
+    html: "text/html", json: "application/json", txt: "text/plain", md: "text/markdown",
+  }[ext ?? ""] ?? "application/octet-stream";
+}
+
+const THEME_VAR_RE = /^--[a-z][a-z0-9-]{0,63}$/;
+export function validateThemeVariables(value: unknown): Record<string, string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("theme variables must be an object");
+  }
+  const out: Record<string, string> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!THEME_VAR_RE.test(key)) throw new Error(`invalid CSS variable name: ${key}`);
+    if (typeof raw !== "string" || raw.length > 200) throw new Error(`invalid theme value for ${key}`);
+    if (/url\s*\(|expression\s*\(|[;{}<>\\]/.test(raw)) throw new Error(`unsafe theme value for ${key}`);
+    out[key] = raw;
+  }
+  if (Object.keys(out).length > 64) throw new Error("too many theme variables");
+  return out;
+}
+
+const TAB_IDS = ["friends", "chats", "squares", "addFriend"];
+export function validateTabsVisibility(value: unknown): Record<string, boolean> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("tabs visibility must be an object");
+  }
+  const out: Record<string, boolean> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    // "settings" can never be hidden (recovery path); unknown ids rejected.
+    if (!TAB_IDS.includes(key)) throw new Error(`unknown or protected tab: ${key}`);
+    if (typeof raw !== "boolean") throw new Error(`tab visibility must be boolean: ${key}`);
+    out[key] = raw;
+  }
+  return out;
+}

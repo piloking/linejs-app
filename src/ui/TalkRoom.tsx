@@ -4,6 +4,10 @@ import type { ConnectionSettings } from "../backend/types";
 import type { UiSettings } from "../state/settings";
 import { Avatar, ErrorBox, LockIcon, Spinner } from "./components";
 import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay, tt } from "./format";
+import type { ExtensionHost } from "../extensions/host";
+import { renderMarkdown } from "../extensions/markdown";
+import { toLineMessage, toSquareMessage } from "../extensions/normalize";
+import type { RenderMessageResult } from "../extensions/types";
 
 export interface IncomingEvent { seq: number; event: BackendEvent }
 
@@ -23,9 +27,12 @@ interface Props {
   onOpenNotes?: () => void;
   ui: UiSettings;
   conn: ConnectionSettings;
-  incoming: IncomingEvent | null;
+  incoming: IncomingEvent[];
   onBack: () => void;
   onRead: (chatMid: string) => void;
+  extHost?: ExtensionHost | null;
+  extTick?: number;
+  nameOverrides?: Map<string, string>;
 }
 
 const REACTIONS = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
@@ -43,7 +50,7 @@ const KIND_LABEL: Record<string, string> = {
   location: "位置情報", contact: "連絡先", call: "通話", unknown: "メッセージ",
 };
 
-export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, ui, conn, incoming, onBack, onRead }: Props) {
+export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides }: Props) {
   const [messages, setMessages] = useState<MessageDto[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [error, setError] = useState("");
@@ -57,14 +64,16 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const stickBottomRef = useRef(true);
-  const lastSeqRef = useRef(incoming?.seq ?? 0);
+  const lastSeqRef = useRef(incoming[incoming.length - 1]?.seq ?? 0);
 
   const nameOf = useCallback((mid: string): string => {
+    const override = nameOverrides?.get(mid);
+    if (override) return override;
     if (mid === profile.mid) return profile.displayName;
     return members?.find((f) => f.mid === mid)?.displayName
       ?? friends.find((f) => f.mid === mid)?.displayName
       ?? (chat?.type === "user" && chat.mid === mid ? chat.name : mid.slice(0, 8));
-  }, [members, friends, profile, chat]);
+  }, [members, friends, profile, chat, nameOverrides]);
   const avatarOf = useCallback((mid: string): string | undefined => {
     if (mid === profile.mid) return profile.pictureUrl;
     return members?.find((f) => f.mid === mid)?.pictureUrl
@@ -74,13 +83,20 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
 
   const title = chat?.name ?? friends.find((f) => f.mid === chatMid)?.displayName ?? (chatMid === profile.mid ? profile.displayName : chatMid.slice(0, 12));
 
+  const markReadThroughHooks = useCallback((messageId: string) => {
+    const send = extHost
+      ? extHost.markRead(chatMid, messageId)
+      : backend.markRead(chatMid, messageId);
+    send.catch(() => { /* best effort */ });
+  }, [backend, chatMid, extHost]);
+
   const markReadLatest = useCallback((list: MessageDto[]) => {
     const last = list[list.length - 1];
     if (last) {
-      backend.markRead(chatMid, last.id).catch(() => { /* best effort */ });
+      markReadThroughHooks(last.id);
       onRead(chatMid);
     }
-  }, [backend, chatMid, onRead]);
+  }, [chatMid, onRead, markReadThroughHooks]);
 
   const load = useCallback(async () => {
     setError("");
@@ -100,25 +116,28 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { setReplyTo(null); setMenuFor(null); setPicker("none"); }, [chatMid]);
 
-  // Live events forwarded from App's single backend.subscribe().
+  // Live events forwarded from App's single backend.subscribe() (queued:
+  // synchronous event pairs must not overwrite each other).
   useEffect(() => {
-    if (!incoming || incoming.seq === lastSeqRef.current) return;
-    lastSeqRef.current = incoming.seq;
-    const ev = incoming.event;
-    if (ev.type === "message" && ev.message.chatMid === chatMid) {
-      setMessages((prev) => {
-        if (!prev) return [ev.message];
-        if (prev.some((m) => m.id === ev.message.id)) return prev;
-        return [...prev, ev.message];
-      });
-      if (ev.message.fromMid !== profile.mid) {
-        backend.markRead(chatMid, ev.message.id).catch(() => { /* best effort */ });
-        onRead(chatMid);
+    for (const item of incoming) {
+      if (item.seq <= lastSeqRef.current) continue;
+      lastSeqRef.current = item.seq;
+      const ev = item.event;
+      if (ev.type === "message" && ev.message.chatMid === chatMid) {
+        setMessages((prev) => {
+          if (!prev) return [ev.message];
+          if (prev.some((m) => m.id === ev.message.id)) return prev;
+          return [...prev, ev.message];
+        });
+        if (ev.message.fromMid !== profile.mid) {
+          markReadThroughHooks(ev.message.id);
+          onRead(chatMid);
+        }
+      } else if (ev.type === "message-updated" && ev.message.chatMid === chatMid) {
+        setMessages((prev) => prev?.map((m) => (m.id === ev.message.id ? ev.message : m)) ?? prev);
       }
-    } else if (ev.type === "message-updated" && ev.message.chatMid === chatMid) {
-      setMessages((prev) => prev?.map((m) => (m.id === ev.message.id ? ev.message : m)) ?? prev);
     }
-  }, [incoming, chatMid, backend, onRead, profile.mid]);
+  }, [incoming, chatMid, backend, onRead, profile.mid, markReadThroughHooks]);
 
   // Keep pinned to the bottom unless the user scrolled up.
   useEffect(() => {
@@ -153,11 +172,24 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   };
 
   const send = async () => {
-    const body = text.trim();
+    let body = text.trim();
     if (!body || sending) return;
     setSending(true);
     setNotice("");
     try {
+      if (extHost) {
+        const verdict = await extHost.beforeSend({
+          chatMid,
+          text: body,
+          memberCount: chat?.memberCount ?? members?.length,
+          square: kind === "square",
+        });
+        if (verdict.action === "cancel") {
+          setNotice("拡張機能により送信がキャンセルされました");
+          return;
+        }
+        if (verdict.action === "modify" && verdict.text !== undefined) body = verdict.text;
+      }
       const m = await backend.sendText(chatMid, body, replyTo ? { replyToId: replyTo.id } : undefined);
       appendOwn(m);
       setText("");
@@ -203,6 +235,33 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
 
   const byId = useMemo(() => new Map((messages ?? []).map((m) => [m.id, m])), [messages]);
 
+  // Extension render decorations (badges / markdown / preserved unsent text).
+  const [decorations, setDecorations] = useState<Map<string, RenderMessageResult>>(new Map());
+  useEffect(() => {
+    if (!extHost || !extHost.hasRenderHooks() || !messages?.length) {
+      setDecorations(new Map());
+      return;
+    }
+    let cancelled = false;
+    void Promise.all(messages.map(async (m) => [m.id, await extHost.renderMessage(m)] as const))
+      .then((entries) => { if (!cancelled) setDecorations(new Map(entries)); })
+      .catch(() => { /* decorations are best effort */ });
+    return () => { cancelled = true; };
+  }, [extHost, extTick, messages]);
+
+  // Edge swipe-right to go back (mobile folded layout).
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (e: TouchEvent) => {
+    const t = e.touches[0];
+    touchStartRef.current = t && t.clientX < 32 ? { x: t.clientX, y: t.clientY } : null;
+  };
+  const onTouchEnd = (e: TouchEvent) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const t = e.changedTouches[0];
+    if (start && t && t.clientX - start.x > 70 && Math.abs(t.clientY - start.y) < 60) onBack();
+  };
+
   const download = async (m: MessageDto) => {
     try {
       const blob = await backend.downloadMedia(m);
@@ -218,7 +277,23 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   };
 
   const renderBody = (m: MessageDto) => {
-    if (m.unsent) return <span class="unsent-text">送信を取り消しました</span>;
+    const deco = decorations.get(m.id);
+    const badges = deco?.badges?.length ? (
+      <span class="ext-badges">{deco.badges.map((b) => <span key={b} class="ext-badge-chip">[{b}]</span>)}</span>
+    ) : null;
+    if (m.unsent) {
+      if (deco?.text) {
+        return (
+          <span class="msg-text ext-unsent-kept">
+            {badges}
+            {deco.markdown
+              ? <span class="md-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(deco.text) }} />
+              : deco.text}
+          </span>
+        );
+      }
+      return <span class="unsent-text">{badges}送信を取り消しました</span>;
+    }
     if (m.e2eeState === "failed" || m.e2eeState === "no-key") {
       return (
         <span class="e2ee-warning" role="alert">
@@ -252,12 +327,22 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         </span>
       );
     }
-    if (m.text) return <span class="msg-text">{m.text}</span>;
+    if (m.text) {
+      if (deco?.markdown) {
+        return (
+          <span class="msg-text">
+            {badges}
+            <span class="md-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(deco.text ?? m.text) }} />
+          </span>
+        );
+      }
+      return <span class="msg-text">{badges}{deco?.text ?? m.text}</span>;
+    }
     return <span class="msg-text muted">[{KIND_LABEL[m.kind] ?? m.kind}]</span>;
   };
 
   return (
-    <section class="talk-room" aria-label={title}>
+    <section class="talk-room" aria-label={title} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
       <header class="room-header">
         <button type="button" class="btn btn-ghost room-back" onClick={onBack} aria-label="戻る">←</button>
         <Avatar name={title} pictureUrl={chat?.pictureUrl ?? avatarOf(chatMid)} size={36} />
@@ -267,6 +352,13 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           {chat?.memberCount != null && chat.type !== "user" && <span class="room-sub">{chat.memberCount}人</span>}
           {kind === "talk" && chat?.type === "group" && <span class="room-sub">{tt("chat.group.msg.e2ee.guide", "Letter Sealingが適用されています").replace("\n", "")}</span>}
         </div>
+        {(extHost?.buttonsFor("chatHeader") ?? []).map((b) => (
+          <button key={`${b.extId}:${b.buttonId}`} type="button" class="btn btn-ghost btn-small ext-touch-btn"
+            title={b.extName}
+            onClick={() => extHost?.clickButton(b.extId, b.buttonId, { location: "chatHeader", chatMid })}>
+            {b.label}
+          </button>
+        ))}
         {onOpenNotes && (
           <button type="button" class="btn btn-ghost btn-small room-notes-btn" onClick={onOpenNotes}>
             📝 ノート
@@ -374,6 +466,21 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                           {tt("chat.menu.msg.unsend", "送信取消")}
                         </button>
                       )}
+                      {(extHost?.buttonsFor("messageMenu") ?? []).map((b) => (
+                        <button key={`${b.extId}:${b.buttonId}`} type="button" title={b.extName}
+                          onClick={() => {
+                            setMenuFor(null);
+                            extHost?.clickButton(b.extId, b.buttonId, {
+                              location: "messageMenu",
+                              chatMid,
+                              messageId: m.id,
+                              userMid: m.fromMid,
+                              message: kind === "square" ? toSquareMessage(m).message : toLineMessage(m),
+                            });
+                          }}>
+                          {b.label}
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -426,6 +533,10 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           placeholder={tt("chat.input.placeholder", "メッセージを入力")}
           onInput={(e) => setText((e.currentTarget as HTMLTextAreaElement).value)}
           onKeyDown={onKeyDown}
+          onFocus={(e) => {
+            const el = e.currentTarget as HTMLTextAreaElement;
+            setTimeout(() => el.scrollIntoView({ block: "nearest" }), 250);
+          }}
         />
         <button type="button" class="btn btn-primary composer-send" disabled={!text.trim() || sending} onClick={() => void send()}>
           {sending ? "送信中" : "送信"}

@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 1,
+  "id": "send-confirm",
+  "name": "送信操作確認",
+  "version": "1.0.0",
+  "description": "人数の多いトークへの送信前に確認ダイアログを表示します（K2ge3Air同梱、送信のみ）",
+  "author": "piloking",
+  "main": "main.js",
+  "scopes": ["talk.hook.send", "ui.confirm"],
+  "options": {
+    "minMembers": { "type": "number", "label": "確認する最小人数", "default": 5, "min": 2, "max": 10000 },
+    "confirmGroups": { "type": "boolean", "label": "グループ（3人以上）では人数条件によらず確認", "default": false }
+  }
+}

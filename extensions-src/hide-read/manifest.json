@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 1,
+  "id": "hide-read",
+  "name": "既読を隠す",
+  "version": "1.0.0",
+  "description": "既読を付けずに読み、返信したときにまとめて既読を送信します（K2ge3Air同梱）",
+  "author": "piloking",
+  "main": "main.js",
+  "scopes": ["talk.hook.read", "talk.write", "talk.events", "talk.read", "profile.read", "storage"],
+  "options": {
+    "exceptionMids": { "type": "stringList", "label": "例外ユーザー/トークmid（既読を通常通り送る）", "description": "1行に1つ。トークmid、またはグループのメンバーmidを指定", "default": [] },
+    "flushOnSend": { "type": "boolean", "label": "返信時に既読を送信する", "default": true }
+  }
+}

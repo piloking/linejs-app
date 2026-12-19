@@ -1,0 +1,16 @@
+{
+  "manifestVersion": 1,
+  "id": "tab-manager",
+  "name": "タブ管理",
+  "version": "1.0.0",
+  "description": "メインタブの表示/非表示を切り替えます（K2ge3Air同梱。設定タブは隠せません）",
+  "author": "piloking",
+  "main": "main.js",
+  "scopes": ["ui.tabs"],
+  "options": {
+    "showFriends": { "type": "boolean", "label": "友だちタブを表示", "default": true },
+    "showChats": { "type": "boolean", "label": "トークタブを表示", "default": true },
+    "showSquares": { "type": "boolean", "label": "Squareタブを表示", "default": true },
+    "showAddFriend": { "type": "boolean", "label": "友だち追加タブを表示", "default": true }
+  }
+}

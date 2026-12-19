@@ -29,6 +29,7 @@ declare module "@evex-dev/linejs-types" {
     GetContactV3Response,
     Message,
     MessageReactionType,
+    MIDType,
     Operation,
     Profile,
     Reaction,
