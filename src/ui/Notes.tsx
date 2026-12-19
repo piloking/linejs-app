@@ -1,0 +1,306 @@
+// Note (ノート) UI for group chats and Square chats — a linejs-app
+// addition (the official extension has no note surface either).
+// Routes: #/notes/:kind/:chatMid[/new|/:postId[/edit]] (see router.ts).
+import { useCallback, useEffect, useState } from "preact/hooks";
+import type { LineBackend, NoteCommentDto, NoteDto, NoteScope, ProfileDto } from "../backend/types";
+import { Avatar, EmptyState, ErrorBox, Spinner } from "./components";
+import { errText, formatDateLabel, formatTime } from "./format";
+import { navigate, noteEditPath, noteNewPath, notePath, notesPath } from "./router";
+
+interface Props {
+  backend: LineBackend;
+  scope: NoteScope;
+  view: "list" | "new" | "detail" | "edit";
+  postId?: string;
+  profile: ProfileDto;
+  /** Chat / Square-chat name for the header, when known. */
+  title?: string;
+  /** Back to the originating room. */
+  onBack: () => void;
+}
+
+const formatWhen = (ts: number) => (ts ? `${formatDateLabel(ts)} ${formatTime(ts)}` : "");
+
+export function NotesPage({ backend, scope, view, postId, profile, title, onBack }: Props) {
+  const [notes, setNotes] = useState<NoteDto[] | null>(null);
+  const [note, setNote] = useState<NoteDto | null>(null);
+  const [comments, setComments] = useState<NoteCommentDto[] | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [formTitle, setFormTitle] = useState("");
+  const [formBody, setFormBody] = useState("");
+  const [commentText, setCommentText] = useState("");
+
+  const loadList = useCallback(async () => {
+    setError("");
+    setNotes(null);
+    try {
+      setNotes(await backend.listNotes(scope));
+    } catch (e) {
+      setError(errText(e));
+      setNotes([]);
+    }
+  }, [backend, scope.kind, scope.chatMid]);
+
+  const loadDetail = useCallback(async () => {
+    if (!postId) return;
+    setError("");
+    setNote(null);
+    setComments(null);
+    try {
+      const [loaded, loadedComments] = await Promise.all([
+        backend.getNote(scope, postId),
+        backend.listNoteComments(scope, postId),
+      ]);
+      setNote(loaded);
+      setComments(loadedComments);
+      setFormTitle(loaded.title);
+      setFormBody(loaded.body);
+    } catch (e) {
+      setError(errText(e));
+      setComments([]);
+    }
+  }, [backend, scope.kind, scope.chatMid, postId]);
+
+  useEffect(() => {
+    setNotice("");
+    if (view === "list") void loadList();
+    else if (view === "detail" || view === "edit") void loadDetail();
+    else {
+      setFormTitle("");
+      setFormBody("");
+    }
+  }, [view, loadList, loadDetail]);
+
+  const run = async (fn: () => Promise<void>, failLabel: string) => {
+    setBusy(true);
+    setNotice("");
+    try {
+      await fn();
+    } catch (e) {
+      setNotice(`${failLabel}: ${errText(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = () =>
+    run(async () => {
+      const input = { title: formTitle, body: formBody };
+      if (view === "new") {
+        const created = await backend.createNote(scope, input);
+        navigate(notePath(scope, created.postId));
+      } else if (postId) {
+        await backend.updateNote(scope, postId, input);
+        navigate(notePath(scope, postId));
+      }
+    }, "ノートを保存できませんでした");
+
+  const remove = () => {
+    if (!postId || !window.confirm("このノートを削除しますか？")) return;
+    void run(async () => {
+      await backend.deleteNote(scope, postId);
+      navigate(notesPath(scope));
+    }, "ノートを削除できませんでした");
+  };
+
+  const toggleLike = () => {
+    if (!note || !postId) return;
+    void run(async () => {
+      const updated = note.likedByMe
+        ? await backend.unlikeNote(scope, postId)
+        : await backend.likeNote(scope, postId);
+      setNote(updated);
+    }, "いいねできませんでした");
+  };
+
+  const submitComment = () => {
+    if (!postId || !commentText.trim()) return;
+    void run(async () => {
+      const created = await backend.createNoteComment(scope, postId, commentText);
+      setComments((prev) => [...(prev ?? []), created]);
+      setNote((prev) => (prev ? { ...prev, commentCount: prev.commentCount + 1 } : prev));
+      setCommentText("");
+    }, "コメントできませんでした");
+  };
+
+  const header = (backLabel: string, back: () => void) => (
+    <header class="notes-header">
+      <button type="button" class="btn btn-ghost" onClick={back} aria-label="戻る">
+        ← {backLabel}
+      </button>
+      <div class="room-title">
+        <span class="room-name">📝 ノート</span>
+        {title && <span class="room-sub">{title}</span>}
+      </div>
+      {view === "list" && (
+        <button type="button" class="btn btn-primary btn-small" onClick={() => navigate(noteNewPath(scope))}>
+          新規作成
+        </button>
+      )}
+    </header>
+  );
+
+  if (view === "new" || view === "edit") {
+    const back = () => navigate(view === "new" || !postId ? notesPath(scope) : notePath(scope, postId));
+    return (
+      <section class="notes-page" aria-label="ノート">
+        {header(view === "new" ? "ノート一覧" : "ノート", back)}
+        <div class="notes-body">
+          {error && <ErrorBox message={error} onRetry={() => void loadDetail()} />}
+          {view === "edit" && !note && !error && <Spinner />}
+          {(view === "new" || note) && (
+            <form
+              class="note-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void save();
+              }}
+            >
+              <label class="field">
+                <span>タイトル</span>
+                <input
+                  value={formTitle}
+                  placeholder="ノートのタイトル"
+                  onInput={(e) => setFormTitle((e.currentTarget as HTMLInputElement).value)}
+                />
+              </label>
+              <label class="field">
+                <span>本文</span>
+                <textarea
+                  rows={10}
+                  value={formBody}
+                  placeholder="ノートの本文"
+                  onInput={(e) => setFormBody((e.currentTarget as HTMLTextAreaElement).value)}
+                />
+              </label>
+              {notice && <div class="error-box" role="alert">{notice}</div>}
+              <div class="settings-actions">
+                <button type="submit" class="btn btn-primary" disabled={busy || !formTitle.trim() || !formBody.trim()}>
+                  {busy ? "保存中..." : "保存"}
+                </button>
+                <button type="button" class="btn btn-outline" disabled={busy} onClick={back}>
+                  キャンセル
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  if (view === "detail") {
+    const own = note?.authorMid === profile.mid;
+    return (
+      <section class="notes-page" aria-label="ノート">
+        {header("ノート一覧", () => navigate(notesPath(scope)))}
+        <div class="notes-body">
+          {error && <ErrorBox message={error} onRetry={() => void loadDetail()} />}
+          {!note && !error && <Spinner />}
+          {note && (
+            <article class="note-detail">
+              <h2 class="note-title">{note.title}</h2>
+              <div class="note-meta">
+                <Avatar name={note.authorName} size={28} />
+                <span>{note.authorName}</span>
+                <span class="muted">{formatWhen(note.createdAt)}</span>
+                {note.updatedAt > note.createdAt && (
+                  <span class="muted">（更新 {formatWhen(note.updatedAt)}）</span>
+                )}
+              </div>
+              <div class="note-body-text">{note.body}</div>
+              <div class="note-actions">
+                <button
+                  type="button"
+                  class={`btn btn-outline btn-small ${note.likedByMe ? "note-liked" : ""}`}
+                  aria-pressed={note.likedByMe}
+                  disabled={busy}
+                  onClick={toggleLike}
+                >
+                  {note.likedByMe ? "❤️" : "🤍"} いいね {note.likeCount}
+                </button>
+                <span class="muted">💬 コメント {note.commentCount}</span>
+                {own && postId && (
+                  <>
+                    <button type="button" class="btn btn-ghost btn-small" onClick={() => navigate(noteEditPath(scope, postId))}>
+                      編集
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-small note-delete" disabled={busy} onClick={remove}>
+                      削除
+                    </button>
+                  </>
+                )}
+              </div>
+              {notice && <div class="error-box" role="alert">{notice}</div>}
+              <section class="note-comments" aria-label="コメント">
+                <h3>コメント</h3>
+                {comments === null && <Spinner />}
+                {comments !== null && comments.length === 0 && <EmptyState text="コメントはまだありません" />}
+                {(comments ?? []).map((comment) => (
+                  <div key={comment.commentId} class="note-comment">
+                    <Avatar name={comment.authorName} size={32} />
+                    <div class="note-comment-main">
+                      <div class="note-meta">
+                        <span>{comment.authorName}</span>
+                        <span class="muted">{formatWhen(comment.createdAt)}</span>
+                      </div>
+                      <div class="note-comment-text">{comment.text}</div>
+                    </div>
+                  </div>
+                ))}
+                <form
+                  class="note-comment-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    submitComment();
+                  }}
+                >
+                  <input
+                    value={commentText}
+                    placeholder="コメントを入力"
+                    aria-label="コメントを入力"
+                    onInput={(e) => setCommentText((e.currentTarget as HTMLInputElement).value)}
+                  />
+                  <button type="submit" class="btn btn-primary btn-small" disabled={busy || !commentText.trim()}>
+                    送信
+                  </button>
+                </form>
+              </section>
+            </article>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section class="notes-page" aria-label="ノート">
+      {header("トークに戻る", onBack)}
+      <div class="notes-body">
+        {error && <ErrorBox message={error} onRetry={() => void loadList()} />}
+        {notes === null && !error && <Spinner />}
+        {notes !== null && notes.length === 0 && !error && (
+          <EmptyState text="ノートはまだありません。「新規作成」から書けます。" />
+        )}
+        <div class="note-list">
+          {(notes ?? []).map((item) => (
+            <button
+              key={item.postId}
+              type="button"
+              class="note-card"
+              onClick={() => navigate(notePath(scope, item.postId))}
+            >
+              <span class="note-card-title">{item.title}</span>
+              <span class="note-card-body">{item.body}</span>
+              <span class="note-card-meta">
+                {item.authorName} ・ {formatWhen(item.updatedAt)} ・ {item.likedByMe ? "❤️" : "🤍"} {item.likeCount} ・ 💬 {item.commentCount}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}

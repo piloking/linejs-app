@@ -1,0 +1,129 @@
+// @vitest-environment jsdom
+// Minimal display checks for the Square / Notes UI against MockBackend.
+// Full visual QA is done separately; this only pins that the lists render
+// real mock data (names, unread, last message, note cards).
+import { render } from "preact";
+import { afterEach, describe, expect, it } from "vitest";
+import { MockBackend } from "../src/backend/mock";
+import { DEFAULT_SETTINGS } from "../src/backend/types";
+import { NotesPage } from "../src/ui/Notes";
+import { SquaresList } from "../src/ui/Square";
+
+const FAST = {
+  qrPinDelayMs: 1,
+  qrReadyDelayMs: 2,
+  passwordPinDelayMs: 1,
+  passwordReadyDelayMs: 2,
+  tokenReadyDelayMs: 1,
+  replyDelayMs: 60_000,
+};
+
+let backend: MockBackend | undefined;
+let container: HTMLDivElement | undefined;
+
+afterEach(() => {
+  if (container) render(null, container);
+  container?.remove();
+  backend?.dispose();
+  backend = undefined;
+  container = undefined;
+  location.hash = "";
+});
+
+async function loggedInBackend() {
+  backend = new MockBackend({ ...DEFAULT_SETTINGS, backendKind: "mock" }, FAST);
+  const state = await backend.loginWithQr({});
+  if (state.status !== "ready") throw new Error("mock login failed");
+  return { backend, profile: state.profile };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 10));
+};
+
+function mount(node: Parameters<typeof render>[0]) {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  render(node, container);
+  return container;
+}
+
+describe("Square UI (mock data)", () => {
+  it("Square list shows squares with unread + last message; drill-in shows chats", async () => {
+    const { backend: b } = await loggedInBackend();
+    const squares = await b.listSquares();
+    const squareChats = await b.listSquareChats();
+
+    let el = mount(
+      <SquaresList squares={squares} squareChats={squareChats} error="" onRetry={() => {}} />,
+    );
+    expect(el.textContent).toContain("趣味の広場（モック）");
+    expect(el.textContent).toContain("開発コミュニティ（モック）");
+    // Last-message preview + unread badge from the seed.
+    expect(el.textContent).toContain("天気も良さそうですね");
+    expect(el.querySelector(".badge")?.textContent).toBeTruthy();
+
+    render(null, el);
+    el = mount(
+      <SquaresList
+        squares={squares}
+        squareChats={squareChats}
+        error=""
+        squareMid={squares[0].mid}
+        onRetry={() => {}}
+      />,
+    );
+    expect(el.textContent).toContain("雑談");
+    expect(el.textContent).toContain("写真共有");
+    expect(el.textContent).toContain("天気も良さそうですね");
+  });
+});
+
+describe("Notes UI (mock data)", () => {
+  it("group note list renders seed notes; detail shows body/comments/like", async () => {
+    const { backend: b, profile } = await loggedInBackend();
+    const scope = { kind: "group" as const, chatMid: "c-group-dev" };
+    const notes = await b.listNotes(scope);
+    const target = notes.find((n) => n.commentCount > 0)!;
+
+    let el = mount(
+      <NotesPage backend={b} scope={scope} view="list" profile={profile} title="開発チーム" onBack={() => {}} />,
+    );
+    await flush();
+    expect(el.textContent).toContain("ノート");
+    expect(el.textContent).toContain(target.title);
+    expect(el.textContent).toContain("新規作成");
+
+    render(null, el);
+    el = mount(
+      <NotesPage
+        backend={b}
+        scope={scope}
+        view="detail"
+        postId={target.postId}
+        profile={profile}
+        title="開発チーム"
+        onBack={() => {}}
+      />,
+    );
+    await flush();
+    expect(el.textContent).toContain(target.title);
+    expect(el.textContent).toContain("いいね");
+    expect(el.textContent).toContain("コメント");
+    const comments = await b.listNoteComments(scope, target.postId);
+    expect(el.textContent).toContain(comments[0].text);
+    // Someone else's note: no edit/delete affordances.
+    expect(el.textContent).not.toContain("削除");
+  });
+
+  it("square note list renders from the Square scope", async () => {
+    const { backend: b, profile } = await loggedInBackend();
+    const squareChat = (await b.listSquareChats()).find((c) => c.name === "雑談")!;
+    const scope = { kind: "square" as const, chatMid: squareChat.mid };
+    const el = mount(
+      <NotesPage backend={b} scope={scope} view="list" profile={profile} title="雑談" onBack={() => {}} />,
+    );
+    await flush();
+    expect(el.textContent).toContain("週末登山の持ち物リスト");
+  });
+});

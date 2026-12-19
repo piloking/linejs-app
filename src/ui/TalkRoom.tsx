@@ -13,6 +13,14 @@ interface Props {
   chat?: ChatDto;
   profile: ProfileDto;
   friends: UserDto[];
+  /** "square" loads history via listSquareMessages and drops group-E2EE UI. */
+  kind?: "talk" | "square";
+  /** Square members for sender-name resolution (takes precedence over friends). */
+  members?: UserDto[];
+  /** Extra header subtitle (e.g. the Square name for a Square chat). */
+  subtitle?: string;
+  /** When set, a ノート button is shown in the header. */
+  onOpenNotes?: () => void;
   ui: UiSettings;
   conn: ConnectionSettings;
   incoming: IncomingEvent | null;
@@ -35,7 +43,7 @@ const KIND_LABEL: Record<string, string> = {
   location: "位置情報", contact: "連絡先", call: "通話", unknown: "メッセージ",
 };
 
-export function TalkRoom({ backend, chatMid, chat, profile, friends, ui, conn, incoming, onBack, onRead }: Props) {
+export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, ui, conn, incoming, onBack, onRead }: Props) {
   const [messages, setMessages] = useState<MessageDto[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [error, setError] = useState("");
@@ -53,12 +61,16 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, ui, conn, i
 
   const nameOf = useCallback((mid: string): string => {
     if (mid === profile.mid) return profile.displayName;
-    return friends.find((f) => f.mid === mid)?.displayName ?? (chat?.type === "user" && chat.mid === mid ? chat.name : mid.slice(0, 8));
-  }, [friends, profile, chat]);
+    return members?.find((f) => f.mid === mid)?.displayName
+      ?? friends.find((f) => f.mid === mid)?.displayName
+      ?? (chat?.type === "user" && chat.mid === mid ? chat.name : mid.slice(0, 8));
+  }, [members, friends, profile, chat]);
   const avatarOf = useCallback((mid: string): string | undefined => {
     if (mid === profile.mid) return profile.pictureUrl;
-    return friends.find((f) => f.mid === mid)?.pictureUrl ?? (chat?.mid === mid ? chat.pictureUrl : undefined);
-  }, [friends, profile, chat]);
+    return members?.find((f) => f.mid === mid)?.pictureUrl
+      ?? friends.find((f) => f.mid === mid)?.pictureUrl
+      ?? (chat?.mid === mid ? chat.pictureUrl : undefined);
+  }, [members, friends, profile, chat]);
 
   const title = chat?.name ?? friends.find((f) => f.mid === chatMid)?.displayName ?? (chatMid === profile.mid ? profile.displayName : chatMid.slice(0, 12));
 
@@ -75,7 +87,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, ui, conn, i
     setMessages(null);
     stickBottomRef.current = true;
     try {
-      const page = await backend.listMessages(chatMid);
+      const page = kind === "square" ? await backend.listSquareMessages(chatMid) : await backend.listMessages(chatMid);
       setMessages(page.messages);
       setCursor(page.nextCursor);
       markReadLatest(page.messages);
@@ -83,7 +95,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, ui, conn, i
       setError(errText(e));
       setMessages([]);
     }
-  }, [backend, chatMid, markReadLatest]);
+  }, [backend, chatMid, kind, markReadLatest]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { setReplyTo(null); setMenuFor(null); setPicker("none"); }, [chatMid]);
@@ -120,7 +132,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, ui, conn, i
     const el = scrollRef.current;
     const prevHeight = el?.scrollHeight ?? 0;
     try {
-      const page = await backend.listMessages(chatMid, cursor);
+      const page = kind === "square" ? await backend.listSquareMessages(chatMid, cursor) : await backend.listMessages(chatMid, cursor);
       stickBottomRef.current = false;
       setMessages((prev) => {
         const seen = new Set((prev ?? []).map((m) => m.id));
@@ -251,9 +263,15 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, ui, conn, i
         <Avatar name={title} pictureUrl={chat?.pictureUrl ?? avatarOf(chatMid)} size={36} />
         <div class="room-title">
           <span class="room-name">{title}</span>
+          {subtitle && <span class="room-sub">{subtitle}</span>}
           {chat?.memberCount != null && chat.type !== "user" && <span class="room-sub">{chat.memberCount}人</span>}
-          {chat?.type === "group" && <span class="room-sub">{tt("chat.group.msg.e2ee.guide", "Letter Sealingが適用されています").replace("\n", "")}</span>}
+          {kind === "talk" && chat?.type === "group" && <span class="room-sub">{tt("chat.group.msg.e2ee.guide", "Letter Sealingが適用されています").replace("\n", "")}</span>}
         </div>
+        {onOpenNotes && (
+          <button type="button" class="btn btn-ghost btn-small room-notes-btn" onClick={onOpenNotes}>
+            📝 ノート
+          </button>
+        )}
       </header>
 
       <div
@@ -297,7 +315,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, ui, conn, i
               <div class={`msg-row ${own ? "own" : "other"}`}>
                 {!own && <Avatar name={nameOf(m.fromMid)} pictureUrl={avatarOf(m.fromMid)} size={36} />}
                 <div class="msg-col">
-                  {!own && chat?.type !== "user" && <div class="msg-sender">{nameOf(m.fromMid)}</div>}
+                  {!own && (kind === "square" || chat?.type !== "user") && <div class="msg-sender">{nameOf(m.fromMid)}</div>}
                   <div class="msg-line">
                     {own && (
                       <span class="msg-meta">

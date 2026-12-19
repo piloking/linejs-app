@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import {
+  noteEditPath,
+  noteNewPath,
+  notePath,
+  notesPath,
+  parseHash,
+  squareChatPath,
+  squarePath,
+  squaresPath,
+} from "../src/ui/router";
+
+describe("router: Square routes", () => {
+  it("parses #/squares -> Square -> SquareChat", () => {
+    expect(parseHash(squaresPath())).toMatchObject({ tab: "squares" });
+    expect(parseHash(squaresPath()).squareMid).toBeUndefined();
+    expect(parseHash(squarePath("s-hobby"))).toMatchObject({
+      tab: "squares",
+      squareMid: "s-hobby",
+    });
+    expect(parseHash(squareChatPath("s-hobby", "m-hobby-talk"))).toMatchObject({
+      tab: "squares",
+      squareMid: "s-hobby",
+      squareChatMid: "m-hobby-talk",
+    });
+  });
+});
+
+describe("router: note routes", () => {
+  it("parses list/new/detail/edit for group and square scopes", () => {
+    const group = { kind: "group" as const, chatMid: "c-group-dev" };
+    expect(parseHash(notesPath(group))).toMatchObject({
+      tab: "notes",
+      noteScope: group,
+      noteView: "list",
+    });
+    expect(parseHash(noteNewPath(group))).toMatchObject({ tab: "notes", noteView: "new" });
+    expect(parseHash(notePath(group, "note-1"))).toMatchObject({
+      tab: "notes",
+      noteView: "detail",
+      notePostId: "note-1",
+    });
+    expect(parseHash(noteEditPath(group, "note-1"))).toMatchObject({
+      tab: "notes",
+      noteView: "edit",
+      notePostId: "note-1",
+    });
+
+    const square = { kind: "square" as const, chatMid: "m-hobby-talk" };
+    expect(parseHash(notesPath(square))).toMatchObject({
+      tab: "notes",
+      noteScope: square,
+      noteView: "list",
+    });
+  });
+
+  it("rejects unknown note kinds and keeps existing routes intact", () => {
+    expect(parseHash("#/notes/user/u-aoi").tab).toBe("chats");
+    expect(parseHash("#/chats/c-group-dev")).toMatchObject({ tab: "chats", chatMid: "c-group-dev" });
+    expect(parseHash("#/settings/connection")).toMatchObject({
+      tab: "settings",
+      settingsTab: "connection",
+    });
+    expect(parseHash("")).toMatchObject({ tab: "chats" });
+  });
+});

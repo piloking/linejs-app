@@ -15,5 +15,5 @@ export default defineConfig({
     { find: /^@evex-dev\/linejs-types$/, replacement: `${linejsTypes}/line_types.ts` },
     { find: /^@evex-dev\/linejs-types\/thrift$/, replacement: `${linejsTypes}/thrift.ts` },
   ]},
-  test: { include: ["tests/**/*.test.ts", "src/**/*.test.ts"] },
+  test: { include: ["tests/**/*.test.ts", "tests/**/*.test.tsx", "src/**/*.test.ts"] },
 });

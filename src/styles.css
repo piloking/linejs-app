@@ -248,3 +248,31 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
   .settings-nav h1 { width: 100%; }
   .settings-nav-connection { margin-top: 0; border-top: none; }
 }
+
+/* Square / Notes (linejs-app additions) */
+.room-title { flex: 1; }
+.room-notes-btn { flex: none; }
+.notes-page { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--bg-sub); }
+.notes-header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--bg); border-bottom: 1px solid var(--border); }
+.notes-body { flex: 1; overflow-y: auto; padding: 18px; min-height: 0; }
+.note-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; max-width: 960px; margin: 0 auto; }
+.note-card { display: flex; flex-direction: column; gap: 8px; text-align: left; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+.note-card:hover { border-color: var(--green); }
+.note-card-title { font-weight: 700; font-size: 15px; }
+.note-card-body { color: var(--muted); line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+.note-card-meta { color: var(--muted); font-size: 12px; }
+.note-detail, .note-form { max-width: 760px; margin: 0 auto; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 22px; }
+.note-title { margin: 0 0 12px; font-size: 20px; }
+.note-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.note-body-text { white-space: pre-wrap; word-break: break-word; line-height: 1.7; margin: 16px 0; }
+.note-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 14px; }
+.note-liked { border-color: var(--green); color: var(--green-dark); font-weight: 700; }
+.note-delete { color: var(--danger); }
+.note-comments { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 16px; }
+.note-comments h3 { margin: 0 0 12px; font-size: 15px; }
+.note-comment { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.note-comment-main { flex: 1; min-width: 0; }
+.note-comment-text { white-space: pre-wrap; word-break: break-word; line-height: 1.55; margin-top: 3px; }
+.note-comment-form { display: flex; gap: 8px; margin-top: 14px; }
+.note-comment-form input { flex: 1; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); min-width: 0; }
+.note-comment-form input:focus { outline: 2px solid var(--green); outline-offset: -1px; }

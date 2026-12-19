@@ -12,6 +12,10 @@ import {
   type LoginEvents,
   type MessageDto,
   type MessagePage,
+  type NoteCommentDto,
+  type NoteDto,
+  type NoteInput,
+  type NoteScope,
   type ProfileDto,
   type SendOptions,
   type SessionState,
@@ -113,6 +117,9 @@ export class MockBackend implements LineBackend {
   private squareChats: SquareChatDto[];
   private squareMembers = new Map<string, UserDto[]>();
   private squareMessages = new Map<string, MessageDto[]>();
+  /** Notes keyed by `${scope.kind}:${scope.chatMid}`; comments by postId. */
+  private notes = new Map<string, NoteDto[]>();
+  private noteComments = new Map<string, NoteCommentDto[]>();
 
   constructor(settings: ConnectionSettings = DEFAULT_SETTINGS, options: MockBackendOptions = {}) {
     this.settings = { ...settings };
@@ -198,34 +205,104 @@ export class MockBackend implements LineBackend {
     for (const chat of this.chats) this.refreshChatSummary(chat.mid);
 
     this.squares = [
-      { mid: "sq-hobby", name: "趣味の広場（モック）", memberCount: 128 },
-      { mid: "sq-dev", name: "開発コミュニティ（モック）", memberCount: 512 },
+      { mid: "s-hobby", name: "趣味の広場（モック）", memberCount: 128 },
+      { mid: "s-dev", name: "開発コミュニティ（モック）", memberCount: 512 },
     ];
     this.squareChats = [
-      { mid: "sqc-hobby-talk", squareMid: "sq-hobby", name: "雑談", unreadCount: 5 },
-      { mid: "sqc-hobby-photo", squareMid: "sq-hobby", name: "写真共有", unreadCount: 0 },
-      { mid: "sqc-dev-qa", squareMid: "sq-dev", name: "質問部屋", unreadCount: 2 },
+      { mid: "m-hobby-talk", squareMid: "s-hobby", name: "雑談", unreadCount: 2 },
+      { mid: "m-hobby-photo", squareMid: "s-hobby", name: "写真共有", unreadCount: 0 },
+      { mid: "t-dev-qa", squareMid: "s-dev", name: "質問部屋", unreadCount: 2 },
     ];
     const byMid = (mid: string) => FRIENDS.find((f) => f.mid === mid)!;
-    this.squareMembers.set("sqc-hobby-talk", [byMid("u-aoi"), byMid("u-sho"), byMid("u-yui")]);
-    this.squareMembers.set("sqc-hobby-photo", [byMid("u-misaki"), byMid("u-rin")]);
-    this.squareMembers.set("sqc-dev-qa", [byMid("u-ken"), byMid("u-daisuke"), byMid("u-yuma")]);
+    const selfUser: UserDto = { mid: SELF.mid, displayName: SELF.displayName, isFriend: false };
+    this.squareMembers.set("m-hobby-talk", [selfUser, byMid("u-aoi"), byMid("u-sho"), byMid("u-yui")]);
+    this.squareMembers.set("m-hobby-photo", [selfUser, byMid("u-misaki"), byMid("u-rin")]);
+    this.squareMembers.set("t-dev-qa", [selfUser, byMid("u-ken"), byMid("u-daisuke"), byMid("u-yuma")]);
     const seedSquare = (chatMid: string, list: SeedMessage[]) => {
       this.squareMessages.set(chatMid, list.map((s) => this.makeMessage(chatMid, s, now)));
       this.refreshSquareSummary(chatMid);
     };
-    seedSquare("sqc-hobby-talk", [
+    seedSquare("m-hobby-talk", [
       { fromMid: "u-sho", text: "週末の予定は？", minutesAgo: 120 },
-      { fromMid: "u-aoi", text: "山に登る予定です", minutesAgo: 110 },
+      { fromMid: SELF.mid, text: "近くの山に行こうかと", minutesAgo: 115, readByCount: 2 },
+      { fromMid: "u-aoi", text: "山に登る予定です", minutesAgo: 110, reactions: [{ mid: "u-yui", reaction: "👍" }] },
+      { fromMid: "u-yui", text: "天気も良さそうですね", minutesAgo: 25 },
     ]);
-    seedSquare("sqc-hobby-photo", [
+    seedSquare("m-hobby-photo", [
       { fromMid: "u-misaki", kind: "image", minutesAgo: 900 },
       { fromMid: "u-rin", text: "きれい！", minutesAgo: 890 },
     ]);
-    seedSquare("sqc-dev-qa", [
+    seedSquare("t-dev-qa", [
       { fromMid: "u-ken", text: "ビルドが通らない件、誰か分かりますか？", minutesAgo: 200 },
       { fromMid: "u-daisuke", text: "キャッシュを消すと直ることがあります", minutesAgo: 190 },
+      { fromMid: "u-yuma", text: "ありがとう、直りました", minutesAgo: 180 },
     ]);
+
+    // --- Note seed: one group (開発チーム) + one Square chat (雑談), plus a
+    // second group note authored by self so edit/delete are exercisable.
+    const seedNote = (
+      scope: NoteScope,
+      note: Omit<NoteDto, "postId" | "chatMid" | "commentCount"> & { comments: Omit<NoteCommentDto, "commentId" | "postId">[] },
+    ) => {
+      const postId = this.nextId("note");
+      const { comments, ...rest } = note;
+      const dto: NoteDto = { ...rest, postId, chatMid: scope.chatMid, commentCount: comments.length };
+      const key = noteScopeKey(scope);
+      this.notes.set(key, [...(this.notes.get(key) ?? []), dto]);
+      this.noteComments.set(
+        postId,
+        comments.map((c) => ({ ...c, commentId: this.nextId("comment"), postId })),
+      );
+    };
+    const nameOf = (mid: string) =>
+      mid === SELF.mid ? SELF.displayName : (FRIENDS.find((f) => f.mid === mid)?.displayName ?? mid);
+    seedNote(
+      { kind: "group", chatMid: "c-group-dev" },
+      {
+        title: "明日のレビューの議題",
+        body: "1. リリース日程の確認\n2. 未解決の不具合の棚卸し\n3. 次スプリントの担当決め",
+        authorMid: "u-misaki",
+        authorName: nameOf("u-misaki"),
+        createdAt: now - 26 * 60 * 60_000,
+        updatedAt: now - 26 * 60 * 60_000,
+        likeCount: 2,
+        likedByMe: false,
+        comments: [
+          { authorMid: "u-ken", authorName: nameOf("u-ken"), text: "資料は共有ドライブに上げました", createdAt: now - 25 * 60 * 60_000 },
+        ],
+      },
+    );
+    seedNote(
+      { kind: "group", chatMid: "c-group-dev" },
+      {
+        title: "自分のメモ（モック）",
+        body: "これは自分が書いたノートのサンプルです。編集・削除できます。",
+        authorMid: SELF.mid,
+        authorName: SELF.displayName,
+        createdAt: now - 3 * 60 * 60_000,
+        updatedAt: now - 3 * 60 * 60_000,
+        likeCount: 1,
+        likedByMe: true,
+        comments: [],
+      },
+    );
+    seedNote(
+      { kind: "square", chatMid: "m-hobby-talk" },
+      {
+        title: "週末登山の持ち物リスト",
+        body: "水 1L、雨具、ヘッドライト、行動食。集合は駅前に8時です。",
+        authorMid: "u-aoi",
+        authorName: nameOf("u-aoi"),
+        createdAt: now - 5 * 60 * 60_000,
+        updatedAt: now - 4 * 60 * 60_000,
+        likeCount: 3,
+        likedByMe: false,
+        comments: [
+          { authorMid: "u-sho", authorName: nameOf("u-sho"), text: "参加します！", createdAt: now - 4 * 60 * 60_000 },
+          { authorMid: "u-yui", authorName: nameOf("u-yui"), text: "私も行きます", createdAt: now - 3 * 60 * 60_000 },
+        ],
+      },
+    );
   }
 
   // ---- settings / session -------------------------------------------------
@@ -292,7 +369,7 @@ export class MockBackend implements LineBackend {
 
   async listMessages(chatMid: string, cursor?: string): Promise<MessagePage> {
     this.requireReady();
-    const all = this.messages.get(chatMid);
+    const all = this.messages.get(chatMid) ?? this.squareMessages.get(chatMid);
     if (!all) throw new Error(`chat not found: ${chatMid} (mock)`);
     return this.page(all, cursor);
   }
@@ -300,6 +377,7 @@ export class MockBackend implements LineBackend {
   async sendText(chatMid: string, text: string, options?: SendOptions): Promise<MessageDto> {
     this.requireReady();
     if (!text.trim()) throw new Error("空のメッセージは送信できません (mock)");
+    if (this.squareMessages.has(chatMid)) return this.sendSquareText(chatMid, text, options);
     const chat = this.requireChat(chatMid);
     const message: MessageDto = {
       id: this.nextId("m"),
@@ -319,6 +397,20 @@ export class MockBackend implements LineBackend {
 
   async sendSticker(chatMid: string, packageId: string, stickerId: string): Promise<MessageDto> {
     this.requireReady();
+    if (this.squareMessages.has(chatMid)) {
+      const message: MessageDto = {
+        id: this.nextId("m"),
+        chatMid,
+        fromMid: SELF.mid,
+        kind: "sticker",
+        createdAt: this.nowFn(),
+        e2eeState: "plain",
+        sticker: { packageId, stickerId, imageUrl: stickerUrl(stickerId) },
+        readByCount: 0,
+      };
+      this.appendSquareMessage(chatMid, message);
+      return clone(message);
+    }
     const chat = this.requireChat(chatMid);
     const message: MessageDto = {
       id: this.nextId("m"),
@@ -337,6 +429,14 @@ export class MockBackend implements LineBackend {
 
   async markRead(chatMid: string, _messageId: string): Promise<void> {
     this.requireReady();
+    const squareChat = this.squareChats.find((c) => c.mid === chatMid);
+    if (squareChat) {
+      if (squareChat.unreadCount !== 0) {
+        squareChat.unreadCount = 0;
+        this.emit({ type: "chat-updated", chatMid });
+      }
+      return;
+    }
     const chat = this.requireChat(chatMid);
     if (chat.unreadCount !== 0) {
       chat.unreadCount = 0;
@@ -366,7 +466,8 @@ export class MockBackend implements LineBackend {
     delete message.text;
     delete message.sticker;
     delete message.media;
-    this.refreshChatSummary(chatMid);
+    if (this.squareMessages.has(chatMid)) this.refreshSquareSummary(chatMid);
+    else this.refreshChatSummary(chatMid);
     this.emit({ type: "message-updated", message: clone(message) });
     this.emit({ type: "chat-updated", chatMid });
   }
@@ -397,7 +498,7 @@ export class MockBackend implements LineBackend {
     return this.page(all, cursor);
   }
 
-  async sendSquareText(squareChatMid: string, text: string): Promise<MessageDto> {
+  async sendSquareText(squareChatMid: string, text: string, options?: SendOptions): Promise<MessageDto> {
     this.requireReady();
     if (!text.trim()) throw new Error("空のメッセージは送信できません (mock)");
     const all = this.squareMessages.get(squareChatMid);
@@ -410,12 +511,11 @@ export class MockBackend implements LineBackend {
       text,
       createdAt: this.nowFn(),
       e2eeState: "plain",
+      readByCount: 0,
+      ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
     };
-    all.push(message);
-    this.refreshSquareSummary(squareChatMid);
-    this.emit({ type: "message", message: clone(message) });
-    this.emit({ type: "chat-updated", chatMid: squareChatMid });
-    const members = this.squareMembers.get(squareChatMid) ?? [];
+    this.appendSquareMessage(squareChatMid, message);
+    const members = (this.squareMembers.get(squareChatMid) ?? []).filter((m) => m.mid !== SELF.mid);
     if (members.length > 0) {
       const fromMid = members[this.replySeq % members.length].mid;
       this.schedule(() => {
@@ -438,6 +538,134 @@ export class MockBackend implements LineBackend {
       }, this.opts.replyDelayMs);
     }
     return clone(message);
+  }
+
+
+  // ---- Notes --------------------------------------------------------------
+
+  async listNotes(scope: NoteScope): Promise<NoteDto[]> {
+    this.requireReady();
+    this.requireNoteScope(scope);
+    return clone(
+      [...(this.notes.get(noteScopeKey(scope)) ?? [])].sort(
+        (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
+      ),
+    );
+  }
+
+  async getNote(scope: NoteScope, postId: string): Promise<NoteDto> {
+    this.requireReady();
+    return clone(this.requireNote(scope, postId));
+  }
+
+  async createNote(scope: NoteScope, input: NoteInput): Promise<NoteDto> {
+    this.requireReady();
+    this.requireNoteScope(scope);
+    const { title, body } = validateNoteInput(input);
+    const now = this.nowFn();
+    const note: NoteDto = {
+      postId: this.nextId("note"),
+      chatMid: scope.chatMid,
+      title,
+      body,
+      authorMid: SELF.mid,
+      authorName: SELF.displayName,
+      createdAt: now,
+      updatedAt: now,
+      likeCount: 0,
+      likedByMe: false,
+      commentCount: 0,
+    };
+    const key = noteScopeKey(scope);
+    this.notes.set(key, [...(this.notes.get(key) ?? []), note]);
+    this.noteComments.set(note.postId, []);
+    return clone(note);
+  }
+
+  async updateNote(scope: NoteScope, postId: string, input: NoteInput): Promise<NoteDto> {
+    this.requireReady();
+    const note = this.requireNote(scope, postId);
+    if (note.authorMid !== SELF.mid) throw new Error("自分のノート以外は編集できません (mock)");
+    const { title, body } = validateNoteInput(input);
+    note.title = title;
+    note.body = body;
+    note.updatedAt = this.nowFn();
+    return clone(note);
+  }
+
+  async deleteNote(scope: NoteScope, postId: string): Promise<void> {
+    this.requireReady();
+    const note = this.requireNote(scope, postId);
+    if (note.authorMid !== SELF.mid) throw new Error("自分のノート以外は削除できません (mock)");
+    const key = noteScopeKey(scope);
+    this.notes.set(key, (this.notes.get(key) ?? []).filter((n) => n.postId !== postId));
+    this.noteComments.delete(postId);
+  }
+
+  async listNoteComments(scope: NoteScope, postId: string): Promise<NoteCommentDto[]> {
+    this.requireReady();
+    this.requireNote(scope, postId);
+    return clone(
+      [...(this.noteComments.get(postId) ?? [])].sort((a, b) => a.createdAt - b.createdAt),
+    );
+  }
+
+  async createNoteComment(scope: NoteScope, postId: string, text: string): Promise<NoteCommentDto> {
+    this.requireReady();
+    const note = this.requireNote(scope, postId);
+    const body = text.trim();
+    if (!body) throw new Error("コメントを入力してください (mock)");
+    const comment: NoteCommentDto = {
+      commentId: this.nextId("comment"),
+      postId,
+      authorMid: SELF.mid,
+      authorName: SELF.displayName,
+      text: body,
+      createdAt: this.nowFn(),
+    };
+    this.noteComments.set(postId, [...(this.noteComments.get(postId) ?? []), comment]);
+    note.commentCount = this.noteComments.get(postId)!.length;
+    return clone(comment);
+  }
+
+  async likeNote(scope: NoteScope, postId: string): Promise<NoteDto> {
+    this.requireReady();
+    const note = this.requireNote(scope, postId);
+    if (!note.likedByMe) {
+      note.likedByMe = true;
+      note.likeCount += 1;
+    }
+    return clone(note);
+  }
+
+  async unlikeNote(scope: NoteScope, postId: string): Promise<NoteDto> {
+    this.requireReady();
+    const note = this.requireNote(scope, postId);
+    if (note.likedByMe) {
+      note.likedByMe = false;
+      note.likeCount = Math.max(0, note.likeCount - 1);
+    }
+    return clone(note);
+  }
+
+  private requireNoteScope(scope: NoteScope): void {
+    if (scope.kind === "square") {
+      if (!this.squareChats.some((c) => c.mid === scope.chatMid)) {
+        throw new Error(`square chat not found: ${scope.chatMid} (mock)`);
+      }
+      return;
+    }
+    const chat = this.chats.find((c) => c.mid === scope.chatMid);
+    if (!chat || chat.type === "user") {
+      throw new Error(`group chat not found: ${scope.chatMid} (mock)`);
+    }
+  }
+
+  private requireNote(scope: NoteScope, postId: string): NoteDto {
+    this.requireNoteScope(scope);
+    const note = (this.notes.get(noteScopeKey(scope)) ?? []).find((n) => n.postId === postId);
+    if (!note) throw new Error(`note not found: ${postId} (mock)`);
+    return note;
   }
 
   // ---- OBS media ----------------------------------------------------------
@@ -466,7 +694,8 @@ export class MockBackend implements LineBackend {
 
   async uploadMedia(chatMid: string, file: File): Promise<MessageDto> {
     this.requireReady();
-    const chat = this.requireChat(chatMid);
+    const isSquare = this.squareMessages.has(chatMid);
+    const chat = isSquare ? undefined : this.requireChat(chatMid);
     const { obsMode, obsProxyUrl } = this.settings;
     if (obsMode === "disabled") throw obsDisabledError();
     if (obsMode === "proxy") {
@@ -489,12 +718,15 @@ export class MockBackend implements LineBackend {
       fromMid: SELF.mid,
       kind,
       createdAt: this.nowFn(),
-      e2eeState: chat.type === "user" ? "decrypted" : "plain",
+      e2eeState: chat?.type === "user" ? "decrypted" : "plain",
       media: { fileName: file.name, size: file.size },
       readByCount: 0,
     };
-    this.appendMessage(chatMid, message);
-    this.scheduleReply(chatMid, message.id);
+    if (isSquare) this.appendSquareMessage(chatMid, message);
+    else {
+      this.appendMessage(chatMid, message);
+      this.scheduleReply(chatMid, message.id);
+    }
     return clone(message);
   }
 
@@ -549,6 +781,15 @@ export class MockBackend implements LineBackend {
       messages: clone(all.slice(start, end)),
       ...(start > 0 ? { nextCursor: String(start) } : {}),
     };
+  }
+
+  private appendSquareMessage(squareChatMid: string, message: MessageDto): void {
+    const all = this.squareMessages.get(squareChatMid);
+    if (!all) throw new Error(`square chat not found: ${squareChatMid} (mock)`);
+    all.push(message);
+    this.refreshSquareSummary(squareChatMid);
+    this.emit({ type: "message", message: clone(message) });
+    this.emit({ type: "chat-updated", chatMid: squareChatMid });
   }
 
   private appendMessage(chatMid: string, message: MessageDto): void {
@@ -683,7 +924,9 @@ export class MockBackend implements LineBackend {
   }
 
   private requireMessage(chatMid: string, messageId: string): MessageDto {
-    const message = this.messages.get(chatMid)?.find((m) => m.id === messageId);
+    const message =
+      this.messages.get(chatMid)?.find((m) => m.id === messageId) ??
+      this.squareMessages.get(chatMid)?.find((m) => m.id === messageId);
     if (!message) throw new Error(`message not found: ${messageId} (mock)`);
     return message;
   }
@@ -738,4 +981,16 @@ function requireProxyBase(obsProxyUrl: string): string {
     throw new Error("OBS proxy URL が未設定です: 設定で自分の OBS proxy URL を入力してください");
   }
   return base;
+}
+
+function noteScopeKey(scope: NoteScope): string {
+  return `${scope.kind}:${scope.chatMid}`;
+}
+
+function validateNoteInput(input: NoteInput): NoteInput {
+  const title = input.title.trim();
+  const body = input.body.trim();
+  if (!title) throw new Error("ノートのタイトルを入力してください (mock)");
+  if (!body) throw new Error("ノートの本文を入力してください (mock)");
+  return { title, body };
 }

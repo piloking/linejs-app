@@ -9,13 +9,49 @@ Chrome拡張版も同じUI/adapterを共通化する。
 
 ## 構成
 
-- `src/ui/`, `src/app.tsx` — Preact UI（3タブ `/friends` `/chats` `/addFriend` × トークルーム、設定6タブ+接続設定）
+- `src/ui/`, `src/app.tsx` — Preact UI（タブ `/friends` `/chats` `/squares` `/addFriend` × トークルーム、設定6タブ+接続設定、ノート `/notes/:kind/:chatMid`）
 - `src/backend/types.ts` — LineBackend adapter契約（DTO+イベント）
 - `src/backend/linejs/` — LinejsBackend（linejs browser build化、Node依存shim、E2EEはlinejs担当）
 - `src/backend/mock.ts` — MockBackend（UI開発・表示確認用）
-- `src/bookmarklet-entry.ts`, `bookmarklet/` — ブックマークレットloader
+- `src/bookmarklet-entry.ts`, `bookmarklet/` — ブックマークレットloader（scriptタグ生成・base64url data形式）
+- `site/`, `docs/`, `scripts/build-pages.mjs` — GitHub Pages配信（`https://piloking.github.io/linejs-app/` 想定、mainの`docs/`）
 - `extension/`, `scripts/build-extension.mjs` — MV3拡張版
 - `public/i18n/` — 公式拡張の言語パック12言語（流用、ja/en組込・他lazy load）
+
+## Square / ノート（linejs-app独自追加）
+
+公式Chrome拡張にはSquareもノートも無い。以下はlinejs-app独自の追加。
+
+- Square: タブ `#/squares` → Square一覧 → SquareChat一覧 →
+  トークルーム（履歴・テキスト送信・既読・リアクション・送信取消・
+  スタンプ。既存TalkRoomを再利用し、SquareChatのメンバー名で送信者表示）。
+  adapterは既存の `listSquares` / `listSquareChats` / `listSquareMembers` /
+  `listSquareMessages` / `sendSquareText` を使い、汎用の
+  `sendText` / `markRead` / `react` / `unsend` はsquareChatMid
+  （m/t始まり）でSquare分岐する。
+- ノート: グループトークルームとSquareChatのヘッダ「📝 ノート」から
+  `#/notes/group/:chatMid` / `#/notes/square/:squareChatMid` へ。
+  一覧→閲覧→作成/編集/削除（自分のノートのみ）、コメント、いいね。
+  adapter契約は `listNotes(scope)` / `getNote` / `createNote` /
+  `updateNote` / `deleteNote` / `listNoteComments` / `createNoteComment` /
+  `likeNote` / `unlikeNote`（scope = `{kind:"group"|"square", chatMid}`、
+  DTOは `NoteDto` / `NoteCommentDto`）。
+- LinejsBackendのノート実装（`src/backend/linejs/note.ts`）: linejs本体の
+  voom helperはClient前提でBaseClientでは直接使えないため、同じ方式を
+  adapter内で実装。`base.channel.issueChannelToken({channelId})` で
+  token取得（NOTE=1655599932 / SQUARE_NOTE=1657618623、キャッシュ）、
+  `X-Line-ChannelToken` ヘッダ、prefix グループ=`/ext/note/nt`・
+  Square=`/sn`、endpoint `{prefix}/api/v57/post/{list,get,create,update,delete}.json`、
+  `comment/{getList,create}.json`、`like/{create,cancel}.json`。
+  listは `?chatMid=`、get/comment listは `?postId=`、createはPOST
+  `{chatMid,title,body}`、updateは `{postId,title,body}`、deleteは
+  `{postId}`、comment createは `{postId,text}`、like系は `{postId}`。
+  応答は `{code,message,result:{posts|post|comments}}`。
+- ノートの接続先hostは設定endpointに追従する（既定）。legy-mock-proxy
+  （`http://127.0.0.1:PORT`）でも、proxy経由のlegy-jpホストでも同じ経路で
+  通る。実サーバーでは `gw.line.naver.jp` が正のはずだが、**実サーバー・
+  実アカウントでは未検証**（開発では一切接続していない）。応答DTOの
+  フィールド名も契約形を正としつつ別名を許容する緩い正規化にしてある。
 
 linejsは隣のcheckout `../linejs` を読むだけ（変更しない）。
 mock serverは別プロジェクト `~/workspace/legy-mock-proxy/`
@@ -27,7 +63,8 @@ mock serverは別プロジェクト `~/workspace/legy-mock-proxy/`
 npm install
 npm run dev            # 開発サーバー（?backend=mock でMockBackend強制）
 npm run build          # 型チェック + dist/
-npm run build:bookmarklet   # dist-bookmarklet/linejs-app-0.1.0.js（単体IIFE）
+npm run build:bookmarklet   # dist-bookmarklet/linejs-app-<version>.js（単体IIFE）
+npm run build:pages         # 上記 + docs/ へPagesサイト（index/loader/bundle）出力
 npm run build:extension     # dist-extension/（manifest検証付き）
 npm test               # 単体テスト（legy-mock無しでも通る）
 ```
@@ -46,6 +83,26 @@ endpoint=`http://127.0.0.1:8917`、legyMode=`never` にしてから
 ブックマークレット（`bookmarklet/loader.txt`、bundle URL要差し替え）を実行。
 QRログインはモックが自動承認する（PIN 123456）。
 emailログインは `mock@example.invalid` / `mock-password`。
+
+### ブックマークレット配信（GitHub Pages想定）
+
+詳細は `bookmarklet/README.md`。要点:
+
+- loaderはscriptタグ生成方式（classic script、no-cors）なので
+  **配信側にCORSヘッダは不要**。HTTPS必須、起動ページにCSPが無いことが前提、
+  SRIはCORS無しでは使えない。主出力はbase64url data形式
+  （平文版は `make-loader.mjs --plain`、副次形式）。
+- 配信は `https://piloking.github.io/linejs-app/linejs-app-<version>.js`
+  を想定。方式はmainブランチ `docs/` へのビルド出力
+  （`npm run build:pages`）+ Pages source `main` / `/docs`。
+  Actionsを使わないのは、ビルドに隣のprivate linejs checkoutが要り
+  既定 `GITHUB_TOKEN` では読めないため。
+- **Pages有効化は後日ユーザーが行う**（未有効化、repoはprivate維持）。
+  手順: Settings → Pages → Source: Deploy from a branch、
+  Branch: main / /docs。private repoでプラン不足の場合はpublic化せず
+  選択肢を検討する（`bookmarklet/README.md` 参照）。
+- Pagesは通常 `Access-Control-Allow-Origin: *` を返すが、
+  scriptタグ方式なので依存しない。
 
 ### Chrome拡張版
 
@@ -75,8 +132,10 @@ chrome://extensions の「パッケージ化されていない拡張機能を読
   （有効tokenなしではgf/encと同一の404）。ホストは設定で変更可能。
 - push listenはfetch streaming依存。Safari等では再接続ループの可能性
   （polling fallback未実装）。
-- Square UI、友だち追加の実検索、メディアアップロードUI、画像ビューアは未実装
-  （adapter側Squareは実装済み）。
+- 友だち追加の実検索、メディアアップロードUI、画像ビューアは未実装。
+- Square / ノートは実サーバー未検証（上記）。Square履歴は
+  `fetchSquareChatEvents` のBACKWARD走査で、実サーバーでの
+  ページング挙動も未確認。
 - LTSM sandboxはしない。E2EEはlinejsバックエンド担当。
-- ブックマークレットbundleの配信先は未定（loaderのURLはplaceholder、
-  配信側にCORSヘッダが必要）。
+- ブックマークレットbundleの配信はGitHub Pages想定で構成済みだが、
+  Pages有効化は後日ユーザーが行う（未有効化のため実配信URLは未確認）。

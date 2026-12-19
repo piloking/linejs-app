@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockBackend } from "../src/backend/mock";
-import { DEFAULT_SETTINGS, type BackendEvent, type ConnectionSettings } from "../src/backend/types";
+import { DEFAULT_SETTINGS, type BackendEvent, type ConnectionSettings, type NoteScope } from "../src/backend/types";
 
 const FAST = {
   qrPinDelayMs: 5,
@@ -250,6 +250,154 @@ describe("MockBackend Square", () => {
     expect(sent.chatMid).toBe(target.mid);
     await replyPromise;
     await expect(b.listSquareMessages("no-such")).rejects.toThrow(/not found/);
+  });
+
+  it("seed: m/t squareChat mids, members incl. self, unread/last-message summaries", async () => {
+    const b = make();
+    await loginQr(b);
+    const squares = await b.listSquares();
+    const squareChats = await b.listSquareChats();
+    expect(squares.every((sq) => sq.mid.startsWith("s"))).toBe(true);
+    expect(squareChats.every((c) => c.mid.startsWith("m") || c.mid.startsWith("t"))).toBe(true);
+    for (const chat of squareChats) {
+      expect(squares.some((sq) => sq.mid === chat.squareMid)).toBe(true);
+      expect(chat.lastMessageText).toBeTruthy();
+      expect(chat.lastMessageAt).toBeGreaterThan(0);
+      const members = await b.listSquareMembers(chat.mid);
+      expect(members.some((m) => m.mid === "u-self")).toBe(true);
+      // Every seeded sender resolves to a member name.
+      const page = await b.listSquareMessages(chat.mid);
+      for (const m of page.messages) {
+        expect(members.some((member) => member.mid === m.fromMid)).toBe(true);
+      }
+      expect(chat.lastMessageText).toBe(page.messages.at(-1)?.text ?? chat.lastMessageText);
+    }
+    expect(squareChats.find((c) => c.name === "雑談")?.unreadCount).toBe(2);
+  });
+
+  it("generic TalkRoom methods branch to Square (list/send/markRead/react/unsend/sticker)", async () => {
+    const b = make();
+    await loginQr(b);
+    const target = (await b.listSquareChats()).find((c) => c.name === "雑談")!;
+
+    const page = await b.listMessages(target.mid);
+    expect(page.messages.length).toBeGreaterThan(0);
+    expect(page.messages.every((m) => m.chatMid === target.mid)).toBe(true);
+
+    const sent = await b.sendText(target.mid, "汎用sendTextから");
+    expect(sent.chatMid).toBe(target.mid);
+    expect((await b.listSquareMessages(target.mid)).messages.some((m) => m.id === sent.id)).toBe(true);
+
+    const sticker = await b.sendSticker(target.mid, "1", "7");
+    expect(sticker.kind).toBe("sticker");
+
+    await b.react(target.mid, page.messages[0].id, "❤️");
+    const reacted = (await b.listSquareMessages(target.mid)).messages.find(
+      (m) => m.id === page.messages[0].id,
+    )!;
+    expect(reacted.reactions).toContainEqual({ mid: "u-self", reaction: "❤️" });
+
+    await b.unsend(target.mid, sent.id);
+    const unsent = (await b.listSquareMessages(target.mid)).messages.find((m) => m.id === sent.id)!;
+    expect(unsent.unsent).toBe(true);
+
+    expect((await b.listSquareChats()).find((c) => c.mid === target.mid)?.unreadCount).toBeGreaterThan(0);
+    await b.markRead(target.mid, sticker.id);
+    expect((await b.listSquareChats()).find((c) => c.mid === target.mid)?.unreadCount).toBe(0);
+  });
+});
+
+describe("MockBackend notes", () => {
+  const groupScope: NoteScope = { kind: "group", chatMid: "c-group-dev" };
+
+  it("seed notes exist for a group and a Square chat, with comments/likes", async () => {
+    const b = make();
+    await loginQr(b);
+    const groupNotes = await b.listNotes(groupScope);
+    expect(groupNotes.length).toBeGreaterThanOrEqual(2);
+    expect(groupNotes.every((n) => n.chatMid === "c-group-dev" && n.title && n.authorName)).toBe(true);
+    const withComments = groupNotes.find((n) => n.commentCount > 0)!;
+    const comments = await b.listNoteComments(groupScope, withComments.postId);
+    expect(comments).toHaveLength(withComments.commentCount);
+    expect(comments[0].authorName).toBeTruthy();
+
+    const squareChat = (await b.listSquareChats()).find((c) => c.name === "雑談")!;
+    const squareScope: NoteScope = { kind: "square", chatMid: squareChat.mid };
+    const squareNotes = await b.listNotes(squareScope);
+    expect(squareNotes.length).toBeGreaterThanOrEqual(1);
+    expect(squareNotes[0].chatMid).toBe(squareChat.mid);
+    expect(squareNotes[0].likeCount).toBeGreaterThan(0);
+    expect((await b.listNoteComments(squareScope, squareNotes[0].postId)).length).toBe(
+      squareNotes[0].commentCount,
+    );
+    // Scopes are isolated: a group postId is not visible from the Square scope.
+    await expect(b.getNote(squareScope, groupNotes[0].postId)).rejects.toThrow(/not found/);
+    await expect(b.listNotes({ kind: "group", chatMid: "c-aoi" })).rejects.toThrow(/not found/);
+    await expect(b.listNotes({ kind: "square", chatMid: "m-nope" })).rejects.toThrow(/not found/);
+  });
+
+  it("note CRUD + comment + like/unlike (group)", async () => {
+    const b = make();
+    await loginQr(b);
+    await expect(b.createNote(groupScope, { title: " ", body: "x" })).rejects.toThrow();
+    await expect(b.createNote(groupScope, { title: "x", body: " " })).rejects.toThrow();
+
+    const created = await b.createNote(groupScope, { title: "新しいノート", body: "本文です" });
+    expect(created.authorMid).toBe("u-self");
+    expect(created.likeCount).toBe(0);
+    expect(created.likedByMe).toBe(false);
+    expect((await b.listNotes(groupScope)).some((n) => n.postId === created.postId)).toBe(true);
+    expect(await b.getNote(groupScope, created.postId)).toEqual(created);
+
+    const updated = await b.updateNote(groupScope, created.postId, {
+      title: "更新したノート",
+      body: "更新した本文",
+    });
+    expect(updated.title).toBe("更新したノート");
+    expect(updated.updatedAt).toBeGreaterThanOrEqual(created.updatedAt);
+
+    const comment = await b.createNoteComment(groupScope, created.postId, "コメントです");
+    expect(comment.authorMid).toBe("u-self");
+    expect(await b.listNoteComments(groupScope, created.postId)).toEqual([comment]);
+    expect((await b.getNote(groupScope, created.postId)).commentCount).toBe(1);
+    await expect(b.createNoteComment(groupScope, created.postId, "  ")).rejects.toThrow();
+
+    const liked = await b.likeNote(groupScope, created.postId);
+    expect(liked).toMatchObject({ likedByMe: true, likeCount: 1 });
+    // Idempotent: liking again does not double-count.
+    expect((await b.likeNote(groupScope, created.postId)).likeCount).toBe(1);
+    const unliked = await b.unlikeNote(groupScope, created.postId);
+    expect(unliked).toMatchObject({ likedByMe: false, likeCount: 0 });
+    expect((await b.unlikeNote(groupScope, created.postId)).likeCount).toBe(0);
+
+    await b.deleteNote(groupScope, created.postId);
+    await expect(b.getNote(groupScope, created.postId)).rejects.toThrow(/not found/);
+    expect((await b.listNotes(groupScope)).some((n) => n.postId === created.postId)).toBe(false);
+  });
+
+  it("note CRUD in a Square scope; other authors' notes are read-only", async () => {
+    const b = make();
+    await loginQr(b);
+    const squareChat = (await b.listSquareChats()).find((c) => c.name === "雑談")!;
+    const scope: NoteScope = { kind: "square", chatMid: squareChat.mid };
+
+    const created = await b.createNote(scope, { title: "Squareのノート", body: "本文" });
+    expect(created.chatMid).toBe(squareChat.mid);
+    await b.createNoteComment(scope, created.postId, "いいね");
+    expect((await b.likeNote(scope, created.postId)).likeCount).toBe(1);
+    await b.deleteNote(scope, created.postId);
+    await expect(b.getNote(scope, created.postId)).rejects.toThrow(/not found/);
+
+    const others = (await b.listNotes(scope)).find((n) => n.authorMid !== "u-self")!;
+    await expect(
+      b.updateNote(scope, others.postId, { title: "書き換え", body: "x" }),
+    ).rejects.toThrow();
+    await expect(b.deleteNote(scope, others.postId)).rejects.toThrow();
+    // But commenting / liking someone else's note works.
+    await b.createNoteComment(scope, others.postId, "参加します");
+    const liked = await b.likeNote(scope, others.postId);
+    expect(liked.likedByMe).toBe(true);
+    expect(liked.likeCount).toBe(others.likeCount + 1);
   });
 });
 

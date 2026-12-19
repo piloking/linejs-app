@@ -90,6 +90,38 @@ export interface MessagePage {
 export interface SquareDto { mid: string; name: string; pictureUrl?: string; memberCount?: number }
 export interface SquareChatDto { mid: string; squareMid: string; name: string; unreadCount: number; lastMessageText?: string; lastMessageAt?: number }
 
+/** Note (ノート) scope: a group chat, or a Square chat. */
+export interface NoteScope {
+  kind: "group" | "square";
+  /** Group chatMid for kind="group", squareChatMid for kind="square". */
+  chatMid: string;
+}
+
+export interface NoteDto {
+  postId: string;
+  chatMid: string;
+  title: string;
+  body: string;
+  authorMid: string;
+  authorName: string;
+  createdAt: number;
+  updatedAt: number;
+  likeCount: number;
+  likedByMe: boolean;
+  commentCount: number;
+}
+
+export interface NoteCommentDto {
+  commentId: string;
+  postId: string;
+  authorMid: string;
+  authorName: string;
+  text: string;
+  createdAt: number;
+}
+
+export interface NoteInput { title: string; body: string }
+
 export type SessionState =
   | { status: "logged-out" }
   | { status: "logging-in" }
@@ -132,6 +164,17 @@ export interface LineBackend {
   listSquareMembers(squareChatMid: string): Promise<UserDto[]>;
   listSquareMessages(squareChatMid: string, cursor?: string): Promise<MessagePage>;
   sendSquareText(squareChatMid: string, text: string): Promise<MessageDto>;
+  // Notes (group / Square). Real-server wire format is unverified; see
+  // src/backend/linejs/note.ts and README.
+  listNotes(scope: NoteScope): Promise<NoteDto[]>;
+  getNote(scope: NoteScope, postId: string): Promise<NoteDto>;
+  createNote(scope: NoteScope, input: NoteInput): Promise<NoteDto>;
+  updateNote(scope: NoteScope, postId: string, input: NoteInput): Promise<NoteDto>;
+  deleteNote(scope: NoteScope, postId: string): Promise<void>;
+  listNoteComments(scope: NoteScope, postId: string): Promise<NoteCommentDto[]>;
+  createNoteComment(scope: NoteScope, postId: string, text: string): Promise<NoteCommentDto>;
+  likeNote(scope: NoteScope, postId: string): Promise<NoteDto>;
+  unlikeNote(scope: NoteScope, postId: string): Promise<NoteDto>;
   downloadMedia(message: MessageDto): Promise<Blob>;
   uploadMedia(chatMid: string, file: File): Promise<MessageDto>;
   subscribe(handler: (event: BackendEvent) => void): () => void;

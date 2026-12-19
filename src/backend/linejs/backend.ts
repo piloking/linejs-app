@@ -20,6 +20,10 @@ import type {
   LoginEvents,
   MessageDto,
   MessagePage,
+  NoteCommentDto,
+  NoteDto,
+  NoteInput,
+  NoteScope,
   ProfileDto,
   SendOptions,
   SessionState,
@@ -42,6 +46,7 @@ import {
   toNumber,
 } from "./dto";
 import { createLineFetch, ObsDisabledError, resolveEndpoint } from "./fetch";
+import { NoteApi } from "./note";
 import { BrowserStorage } from "./storage";
 
 const AUTH_TOKEN_KEY = "authToken";
@@ -80,6 +85,7 @@ export class LinejsBackend implements LineBackend {
   /** squareMid -> own squareMemberMid; squareChatMid -> squareMid. */
   #selfSquareMember = new Map<string, string>();
   #squareOfChat = new Map<string, string>();
+  #noteApi: NoteApi | null = null;
 
   constructor(settings: ConnectionSettings) {
     this.#settings = settings;
@@ -186,6 +192,7 @@ export class LinejsBackend implements LineBackend {
       prev.obsMode !== settings.obsMode ||
       prev.obsProxyUrl !== settings.obsProxyUrl;
     this.#settings = settings;
+    if (transportChanged) this.#noteApi?.clearTokens();
     if (!transportChanged || !this.#base) return;
     // Endpoint/device/legy/OBS-fetch are constructor-time in linejs, so the
     // client is rebuilt and listen is re-established on the new transport.
@@ -204,6 +211,7 @@ export class LinejsBackend implements LineBackend {
   }
 
   dispose(): void {
+    this.#noteApi?.clearTokens();
     this.#stopListen();
     this.#generation++;
     this.#handlers.clear();
@@ -316,6 +324,7 @@ export class LinejsBackend implements LineBackend {
   }
 
   async logout(): Promise<void> {
+    this.#noteApi?.clearTokens();
     this.#stopListen();
     this.#generation++;
     // Drop tokens; keep certs/E2EE keys so the next login on this device
@@ -801,6 +810,65 @@ export class LinejsBackend implements LineBackend {
     const raw = res.createdSquareMessage?.message;
     if (!raw) throw new Error("送信応答にメッセージが含まれていません");
     return this.#sentToDto(squareChatMid, raw, { text });
+  }
+
+
+  // ----------------------------------------------------------------- notes ---
+
+  #notes(): NoteApi {
+    this.#requireReady();
+    if (!this.#noteApi) {
+      this.#noteApi = new NoteApi({
+        settings: () => this.#settings,
+        issueChannelToken: async (channelId) => {
+          const base = this.#requireReady();
+          const res = await base.channel.issueChannelToken({ channelId });
+          return (res as { token?: string })?.token ?? "";
+        },
+        fetchFn: (url, init) => this.#requireReady().fetch(url, init),
+        profileMid: () => this.#base?.profile?.mid ?? "",
+        profileName: () => this.#base?.profile?.displayName ?? "",
+        systemType: () => this.#ensureClient().request.systemType,
+        userAgent: () => this.#ensureClient().request.userAgent,
+      });
+    }
+    return this.#noteApi;
+  }
+
+  async listNotes(scope: NoteScope): Promise<NoteDto[]> {
+    return this.#notes().listNotes(scope);
+  }
+
+  async getNote(scope: NoteScope, postId: string): Promise<NoteDto> {
+    return this.#notes().getNote(scope, postId);
+  }
+
+  async createNote(scope: NoteScope, input: NoteInput): Promise<NoteDto> {
+    return this.#notes().createNote(scope, input);
+  }
+
+  async updateNote(scope: NoteScope, postId: string, input: NoteInput): Promise<NoteDto> {
+    return this.#notes().updateNote(scope, postId, input);
+  }
+
+  async deleteNote(scope: NoteScope, postId: string): Promise<void> {
+    return this.#notes().deleteNote(scope, postId);
+  }
+
+  async listNoteComments(scope: NoteScope, postId: string): Promise<NoteCommentDto[]> {
+    return this.#notes().listNoteComments(scope, postId);
+  }
+
+  async createNoteComment(scope: NoteScope, postId: string, text: string): Promise<NoteCommentDto> {
+    return this.#notes().createNoteComment(scope, postId, text);
+  }
+
+  async likeNote(scope: NoteScope, postId: string): Promise<NoteDto> {
+    return this.#notes().likeNote(scope, postId);
+  }
+
+  async unlikeNote(scope: NoteScope, postId: string): Promise<NoteDto> {
+    return this.#notes().unlikeNote(scope, postId);
   }
 
   // ----------------------------------------------------------------- media ---
