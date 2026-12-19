@@ -1,16 +1,23 @@
-/* linejs-app UI styles — original implementation, green-accented. */
+/* linejs-app UI styles. Design tokens (colors / radii / font stack)
+   referenced from the official LINE Chrome extension's main.css
+   (ext/static/css/main.0e756bd5.css): text #1f1f1f, muted #949494,
+   border #dfdfdf/#efefef, green #06c755 / #07b53b, own-bubble
+   #c3f69d, danger #ff3a44, radius 5px base. Values only — no CSS
+   copied wholesale. Dark theme / custom themes override the vars. */
 :root {
   --green: #06c755;
-  --green-dark: #05a648;
+  --green-dark: #07b53b;
   --bg: #ffffff;
-  --bg-sub: #f5f6f7;
+  --bg-sub: #f5f5f5;
   --bg-room: #8fb8d8;
-  --text: #1c1e21;
-  --muted: #767b82;
-  --border: #e3e6e8;
+  --text: #1f1f1f;
+  --muted: #949494;
+  --border: #dfdfdf;
   --bubble-other: #ffffff;
-  --bubble-own: #a8e063;
-  --danger: #e03131;
+  --bubble-own: #c3f69d;
+  --danger: #ff3a44;
+  --radius: 5px;
+  --radius-lg: 12px;
   --warning-bg: #fff4e0;
   --warning-border: #f0b429;
   --error-bg: #ffecec;
@@ -36,7 +43,7 @@
 html, body, #root { height: 100%; }
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Segoe UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", helvetica, "Hiragino Sans", arial, "MS PGothic", sans-serif;
   color: var(--text);
   background: var(--bg);
   font-size: 14px;
@@ -389,3 +396,93 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
   .ext-toasts { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
   .login-page { padding: 24px 12px; }
 }
+
+/* Official-asset icons (src/ui/icons.tsx) */
+.ui-icon { display: inline-block; vertical-align: middle; flex: none; }
+.rail-icon { display: inline-flex; align-items: center; justify-content: center; }
+.rail-tab .ui-icon { width: 24px; height: 24px; }
+.pin-mark { display: inline-flex; color: var(--muted); margin-right: 4px; }
+.login-logo { display: flex; justify-content: center; margin-bottom: 8px; color: var(--green); }
+.login-logo .ui-icon { width: 96px; height: 35px; }
+.empty-state .ui-icon, .error-box .ui-icon { width: 40px; height: 40px; color: var(--muted); display: block; margin: 0 auto 8px; }
+
+/* Virtual list spacers */
+.virtual-spacer { position: relative; width: 100%; }
+.virtual-window { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
+.virtual-item { overflow: hidden; }
+.list-scroll .virtual-item > .list-row { width: 100%; }
+
+/* Talk list sort switch */
+.sort-switch { display: flex; gap: 4px; padding: 0 16px 10px; }
+.sort-switch button {
+  padding: 5px 12px; border-radius: 999px; font-size: 13px; color: var(--muted);
+  border: 1px solid var(--border); background: var(--bg); min-height: 32px;
+}
+.sort-switch button.active { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
+
+/* Mentions / LINE emoji / Flex */
+.mention { color: var(--green-dark); font-weight: 600; cursor: pointer; border-radius: 3px; padding: 0 1px; }
+.mention:hover { text-decoration: underline; }
+.mention-self { background: rgba(6, 199, 85, 0.18); }
+.bubble-own .mention { color: #047a35; }
+.line-emoji-img { width: 22px; height: 22px; vertical-align: -5px; }
+.flex-message-host { min-width: 220px; max-width: 320px; }
+.flex-message-el { display: block; }
+.bubble-flex { padding: 4px; background: transparent; box-shadow: none; }
+.flex-fallback { color: var(--muted); }
+
+/* History loading */
+.load-older { text-align: center; padding: 6px 0; }
+.history-end { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0; }
+.history-error { text-align: center; padding: 6px 0; color: var(--danger); font-size: 13px; }
+
+/* Mention completion */
+.mention-complete {
+  background: var(--bg); border-top: 1px solid var(--border);
+  max-height: 180px; overflow-y: auto; padding: 4px 8px;
+}
+.mention-complete button {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 8px; border-radius: var(--radius); min-height: 44px;
+}
+.mention-complete button:hover, .mention-complete button.active { background: var(--active-bg); }
+
+/* Sticker / emoji picker (package tabs) */
+.picker { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; max-height: 300px; }
+.picker-tabs { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 2px; }
+.picker-tabs button {
+  flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13px;
+  color: var(--muted); border: 1px solid var(--border); min-height: 36px;
+}
+.picker-tabs button.active { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
+.picker-search {
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-sub); width: 100%;
+}
+.picker-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  gap: 6px; overflow-y: auto; min-height: 0;
+}
+.picker-grid-sticker { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); }
+.picker-empty { grid-column: 1 / -1; text-align: center; padding: 16px 0; font-size: 13px; }
+.sticker-cell-wrap { position: relative; display: block; }
+.sticker-cell { width: 100%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: var(--radius-lg); }
+.sticker-cell:hover { background: var(--active-bg); }
+.sticker-cell img { max-width: 100%; max-height: 100%; }
+.sticker-fav {
+  position: absolute; top: 2px; right: 2px; width: 28px; height: 28px;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--muted); opacity: 0.55; border-radius: 999px; background: var(--bg);
+}
+.sticker-fav.active { color: var(--danger); opacity: 1; }
+.emoji-cell { font-size: 24px; min-height: 44px; border-radius: var(--radius-lg); }
+.emoji-cell:hover { background: var(--active-bg); }
+.line-emoji-cell img { width: 32px; height: 32px; }
+.picker-add { display: flex; gap: 8px; }
+.picker-add input {
+  flex: 1; padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--bg);
+}
+.composer-btn .ui-icon { width: 24px; height: 24px; }
+.msg-menu-btn .ui-icon { width: 18px; height: 18px; }
+.room-back .ui-icon { width: 22px; height: 22px; }

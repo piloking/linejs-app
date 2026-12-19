@@ -3,6 +3,7 @@
     "@noble/ciphers": "^2.2.0",
     "@noble/hashes": "^2.0.0",
     "buffer": "^6.0.3",
+    "line-flex-message-preview": "^0.2.0",
     "preact": "^10.27.0",
     "qrcode": "^1.5.4"
   },
@@ -30,5 +31,5 @@
     "build:crx": "npm run build:extension && node scripts/build-crx.mjs"
   },
   "type": "module",
-  "version": "0.1.1"
+  "version": "0.2.0"
 }

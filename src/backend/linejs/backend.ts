@@ -11,7 +11,9 @@
 // decryption failures surface as MessageDto.e2eeState.
 
 import { BaseClient, continueRequest, type Device } from "@evex-dev/linejs/base";
+import { ShopService } from "@evex-dev/linejs/service";
 import type * as LINETypes from "@evex-dev/linejs-types";
+import { compareChatsByUnread } from "../types";
 import type {
   BackendEvent,
   ChatDto,
@@ -29,9 +31,11 @@ import type {
   SessionState,
   SquareChatDto,
   SquareDto,
+  StickerPackageDto,
   UserDto,
 } from "../types";
 import {
+  buildDecorationMetadata,
   chatTypeOf,
   contactToUserDto,
   contactV3ToUserDto,
@@ -39,14 +43,19 @@ import {
   messageToDto,
   pictureUrl,
   profileToDto,
-  squareChatToDto,
   squareMemberToUserDto,
-  squareToDto,
   stickerImageUrl,
   toNumber,
 } from "./dto";
 import { createLineFetch, ObsDisabledError, resolveEndpoint } from "./fetch";
 import { NoteApi } from "./note";
+import {
+  applySquareEvent,
+  createSquareSyncState,
+  restoreSquareSync,
+  serializeSquareSync,
+  type SquareSyncState,
+} from "./square-sync";
 import { BrowserStorage } from "./storage";
 
 const AUTH_TOKEN_KEY = "authToken";
@@ -84,9 +93,14 @@ export class LinejsBackend implements LineBackend {
   #seenEventMessages = new Set<string>();
   /** Square read receipts already emitted (push + polling may both deliver). */
   #seenSquareReads = new Set<string>();
-  /** squareMid -> own squareMemberMid; squareChatMid -> squareMid. */
-  #selfSquareMember = new Map<string, string>();
-  #squareOfChat = new Map<string, string>();
+  /**
+   * Joined Squares/SquareChats reconstructed from fetchMyEvents
+   * (getJoinedSquareChats does not work on the real server).
+   * See square-sync.ts.
+   */
+  #squareSync: SquareSyncState = createSquareSyncState();
+  #squareSyncInFlight: Promise<void> | null = null;
+  #squareSyncOwnerMid = "";
   #noteApi: NoteApi | null = null;
 
   constructor(settings: ConnectionSettings) {
@@ -337,6 +351,8 @@ export class LinejsBackend implements LineBackend {
       this.#storage.delete("expire"),
     ]);
     this.#base = null;
+    this.#squareSync = createSquareSyncState();
+    this.#squareSyncOwnerMid = "";
     this.#seenEventMessages.clear();
     this.#setSession({ status: "logged-out" });
     this.#emit({ type: "connection", connected: false });
@@ -371,20 +387,25 @@ export class LinejsBackend implements LineBackend {
   async #toDto(chatMid: string, raw: LINETypes.Message): Promise<MessageDto> {
     const base = this.#ensureClient();
     const encrypted = Boolean(raw.chunks?.length || raw.contentMetadata?.e2eeVersion);
+    const squareMid = this.#squareSync.chats.get(chatMid)?.squareMid;
+    const selfMids = [
+      this.#base?.profile?.mid ?? "",
+      ...(squareMid ? [this.#squareSync.selfMember.get(squareMid) ?? ""] : []),
+    ].filter(Boolean);
     let dto: MessageDto;
     if (!encrypted) {
-      dto = messageToDto(raw, { chatMid, e2eeState: "plain" });
+      dto = messageToDto(raw, { chatMid, e2eeState: "plain", selfMids });
     } else {
       try {
         const decrypted = await base.e2ee.decryptE2EEMessage({
           ...raw,
           contentMetadata: { ...raw.contentMetadata },
         });
-        dto = messageToDto(decrypted, { chatMid, e2eeState: "decrypted" });
+        dto = messageToDto(decrypted, { chatMid, e2eeState: "decrypted", selfMids });
       } catch (error) {
         const name = (error as { name?: string })?.name ?? "";
         const noKey = name === "NoE2EEKey" || /NoE2EEKey|key.*absent|keychain is empty/i.test(errorMessage(error));
-        dto = messageToDto(raw, { chatMid, e2eeState: noKey ? "no-key" : "failed" });
+        dto = messageToDto(raw, { chatMid, e2eeState: noKey ? "no-key" : "failed", selfMids });
         // Never surface ciphertext-derived text on failure.
         delete dto.text;
       }
@@ -399,8 +420,8 @@ export class LinejsBackend implements LineBackend {
     if (!isSquareChatMid(chatMid)) return dto;
     const profileMid = this.#base?.profile?.mid;
     if (!profileMid || dto.fromMid === profileMid) return dto;
-    const squareMid = this.#squareOfChat.get(chatMid);
-    const selfMember = squareMid ? this.#selfSquareMember.get(squareMid) : undefined;
+    const squareMid = this.#squareSync.chats.get(chatMid)?.squareMid;
+    const selfMember = squareMid ? this.#squareSync.selfMember.get(squareMid) : undefined;
     if (selfMember && dto.fromMid === selfMember) return { ...dto, fromMid: profileMid };
     return dto;
   }
@@ -529,7 +550,7 @@ export class LinejsBackend implements LineBackend {
     }
 
     const deduped = [...new Map(chats.map((c) => [c.mid, c])).values()];
-    deduped.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
+    deduped.sort(compareChatsByUnread);
     return deduped;
   }
 
@@ -625,10 +646,12 @@ export class LinejsBackend implements LineBackend {
   async sendText(chatMid: string, text: string, options?: SendOptions): Promise<MessageDto> {
     const base = this.#requireReady();
     if (!text.trim()) throw new Error("空のメッセージは送信できません");
-    if (isSquareChatMid(chatMid)) return this.sendSquareText(chatMid, text);
+    if (isSquareChatMid(chatMid)) return this.sendSquareText(chatMid, text, options);
+    const contentMetadata = buildDecorationMetadata(text, options?.mentions, options?.lineEmojis);
     const sent = await base.talk.sendMessage({
       to: chatMid,
       text,
+      ...(Object.keys(contentMetadata).length ? { contentMetadata } : {}),
       relatedMessageId: options?.replyToId,
       // e2ee left undefined: linejs retries encrypted when the chat requires it.
     });
@@ -759,44 +782,164 @@ export class LinejsBackend implements LineBackend {
   // --------------------------------------------------------------- squares ---
 
   async listSquares(): Promise<SquareDto[]> {
-    const base = this.#requireReady();
-    const joined = await continueRequest({
-      handler: (arg: { limit: number; continuationToken?: string }) =>
-        base.square.getJoinedSquares(arg),
-      arg: { limit: 100 },
-    });
-    for (const [squareMid, member] of Object.entries(joined.members ?? {}) as [string, LINETypes.SquareMember][]) {
-      if (member?.squareMemberMid) this.#selfSquareMember.set(squareMid, member.squareMemberMid);
-    }
-    return (joined.squares ?? []).map((raw: LINETypes.Square) =>
-      squareToDto(raw, joined.statuses?.[raw.mid]?.memberCount),
-    );
+    this.#requireReady();
+    await this.#ensureSquareSync();
+    return [...this.#squareSync.squares.values()].map((sq) => ({ ...sq }));
   }
 
   async listSquareChats(): Promise<SquareChatDto[]> {
+    this.#requireReady();
+    await this.#ensureSquareSync();
+    const out = [...this.#squareSync.chats.values()].map((chat) => ({ ...chat }));
+    out.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
+    return out;
+  }
+
+  #squareSyncStorageKey(): string {
+    const mid = this.#base?.profile?.mid ?? "";
+    return `squareSync:${mid}`;
+  }
+
+  #persistSquareSync(): void {
+    if (!this.#squareSync.bootstrapped) return;
+    void this.#storage
+      .set(this.#squareSyncStorageKey(), serializeSquareSync(this.#squareSync) as never)
+      .catch(() => {});
+  }
+
+  /**
+   * Bootstrap (or resume) the fetchMyEvents Square sync exactly once.
+   * Token-less fetchMyEvents returns create events for everything
+   * joined; a persisted state resumes from its syncToken and folds
+   * only what arrived since. Events folded here are not emitted as
+   * new messages -- the poll loop emits from then on.
+   */
+  #ensureSquareSync(): Promise<void> {
+    if (this.#squareSync.bootstrapped) return Promise.resolve();
+    if (this.#squareSyncInFlight) return this.#squareSyncInFlight;
     const base = this.#requireReady();
-    const out: SquareChatDto[] = [];
-    let continuationToken: string | undefined;
-    for (let page = 0; page < 10; page++) {
-      const res = await base.square.getJoinedSquareChats({
-        request: { limit: 100, continuationToken: continuationToken as string },
-      });
-      for (const raw of res.chats ?? []) {
-        this.#squareOfChat.set(raw.squareChatMid, raw.squareMid);
-        const status = res.statuses?.[raw.squareChatMid];
-        let last: MessageDto | undefined;
-        if (status?.lastMessage?.message) {
-          last = await this.#toDto(raw.squareChatMid, status.lastMessage.message).catch(
-            () => undefined,
-          );
-        }
-        out.push(squareChatToDto(raw, status, last));
+    const generation = this.#generation;
+    const run = (async () => {
+      const ownerMid = base.profile?.mid ?? "";
+      if (this.#squareSyncOwnerMid !== ownerMid) {
+        this.#squareSync = createSquareSyncState();
+        this.#squareSyncOwnerMid = ownerMid;
       }
+      const persisted = restoreSquareSync(
+        await this.#storage.get(this.#squareSyncStorageKey()).catch(() => undefined),
+      );
+      if (persisted?.syncToken) {
+        this.#squareSync = persisted;
+        try {
+          await this.#drainSquareEvents(base, generation, false);
+          this.#squareSync.bootstrapped = true;
+          this.#persistSquareSync();
+          return;
+        } catch {
+          // Stale/invalid cursor: fall through to a full bootstrap.
+          this.#squareSync = createSquareSyncState();
+        }
+      }
+      await this.#drainSquareEvents(base, generation, false);
+      this.#squareSync.bootstrapped = true;
+      this.#persistSquareSync();
+    })();
+    this.#squareSyncInFlight = run.finally(() => {
+      if (this.#squareSyncInFlight === run) this.#squareSyncInFlight = null;
+    });
+    return this.#squareSyncInFlight;
+  }
+
+  /**
+   * Drain fetchMyEvents pages from the state's cursor (undefined =
+   * bootstrap) until no continuationToken remains. With emit=true
+   * each event also goes through #onSquareEvent (message/read
+   * backend events); folding happens exactly once either way.
+   */
+  async #drainSquareEvents(
+    base: BaseClient,
+    generation: number,
+    emit: boolean,
+  ): Promise<void> {
+    let continuationToken: string | undefined;
+    for (let page = 0; page < 100; page++) {
+      const res = await base.square.fetchMyEvents({
+        syncToken: this.#squareSync.syncToken,
+        continuationToken,
+        limit: 200,
+      });
+      if (generation !== this.#generation) return;
+      for (const event of res.events ?? []) {
+        if (emit) await this.#onSquareEvent(event);
+        else applySquareEvent(this.#squareSync, event);
+      }
+      if (res.syncToken) this.#squareSync.syncToken = res.syncToken;
       continuationToken = res.continuationToken || undefined;
       if (!continuationToken) break;
     }
-    out.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
-    return out;
+  }
+
+  /**
+   * Owned sticker/emoji packages via the shop service
+   * (getOwnedProductSummaries + getProductByVersion). The shop wire
+   * shapes are partially obfuscated in linejs-types and unverified
+   * against the real server, so parsing is defensive and any failure
+   * yields an empty list (picker falls back to recent/favorites and
+   * manual package-id entry).
+   */
+  async listStickerPackages(): Promise<StickerPackageDto[]> {
+    const base = this.#requireReady();
+    try {
+      // BaseClient does not expose the shop service; instantiate it
+      // directly (same request client / auth as talk/square).
+      const shop = new ShopService(base) as unknown as {
+        getOwnedProductSummaries: (arg: unknown) => Promise<unknown>;
+        getProductByVersion: (arg: unknown) => Promise<unknown>;
+      };
+      const summaries = await shop.getOwnedProductSummaries({
+        shopId: "sticker",
+        offset: 0,
+        limit: 100,
+        locale: { language: "ja", country: "JP" },
+      }) as Record<string, unknown>;
+      // The result struct (YN0_Ob1_N0) is not in linejs-types' thrift
+      // def, so fields may arrive numeric-keyed: productList=1, and in
+      // ProductSummary id=1, name=11, latestVersion=21.
+      const list = (summaries.productList ?? summaries[1] ?? []) as Record<string, unknown>[];
+      const out: StickerPackageDto[] = [];
+      for (const summary of Array.isArray(list) ? list : []) {
+        const packageId = String(summary.id ?? summary[1] ?? "");
+        if (!packageId) continue;
+        const summaryName = summary.name ?? summary[11];
+        const latestVersion = summary.latestVersion ?? summary[21] ?? 1;
+        let stickerIds: string[] = [];
+        let emoji = false;
+        try {
+          const product = await shop.getProductByVersion({
+            shopId: "sticker",
+            productId: packageId,
+            productVersion: latestVersion,
+            locale: { language: "ja", country: "JP" },
+          });
+          stickerIds = extractStickerIds(product);
+          emoji = hasSticonIds(product);
+        } catch { /* summary-only package */ }
+        out.push({
+          packageId,
+          name: String(summaryName ?? packageId),
+          ...(emoji ? { emoji: true } : {}),
+          stickers: stickerIds.map((stickerId) => ({
+            stickerId,
+            imageUrl: emoji
+              ? `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${packageId}/android/${stickerId}.png`
+              : stickerImageUrl(stickerId),
+          })),
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
   }
 
   async listSquareMembers(squareChatMid: string): Promise<UserDto[]> {
@@ -836,10 +979,20 @@ export class LinejsBackend implements LineBackend {
     return { messages: dtos, nextCursor };
   }
 
-  async sendSquareText(squareChatMid: string, text: string): Promise<MessageDto> {
+  async sendSquareText(
+    squareChatMid: string,
+    text: string,
+    options?: SendOptions,
+  ): Promise<MessageDto> {
     const base = this.#requireReady();
     if (!text.trim()) throw new Error("空のメッセージは送信できません");
-    const res = await base.square.sendMessage({ squareChatMid, text });
+    const contentMetadata = buildDecorationMetadata(text, options?.mentions, options?.lineEmojis);
+    const res = await base.square.sendMessage({
+      squareChatMid,
+      text,
+      ...(Object.keys(contentMetadata).length ? { contentMetadata } : {}),
+      ...(options?.replyToId ? { relatedMessageId: options.replyToId } : {}),
+    });
     const raw = res.createdSquareMessage?.message;
     if (!raw) throw new Error("送信応答にメッセージが含まれていません");
     return this.#sentToDto(squareChatMid, raw, { text });
@@ -1057,35 +1210,25 @@ export class LinejsBackend implements LineBackend {
    * syncToken so backlog is not replayed as new events.
    */
   async #squarePollLoop(base: BaseClient, generation: number): Promise<void> {
-    let syncToken: string | undefined;
-    let continuationToken: string | undefined;
-    let baseline = true;
+    // One fetchMyEvents consumer for both list reconstruction and
+    // message/read delivery: bootstrap/resume first (fold only, no
+    // backlog replay), then poll incrementally and emit.
+    try {
+      await this.#ensureSquareSync();
+    } catch {
+      // listSquares/listSquareChats surface the error; polling retries
+      // below once the sync can bootstrap.
+    }
     while (generation === this.#generation && this.#listening) {
       try {
-        const res = await base.square.fetchMyEvents({
-          syncToken,
-          continuationToken,
-          limit: 100,
-        });
-        syncToken = res.syncToken;
-        continuationToken = res.continuationToken || undefined;
-        if (!baseline) {
-          for (const event of res.events ?? []) {
-            if (generation !== this.#generation || !this.#listening) return;
-            try {
-              await this.#onSquareEvent(event);
-            } catch {
-              // One bad event must not kill polling.
-            }
-          }
-        }
-        baseline = false;
+        if (!this.#squareSync.bootstrapped) await this.#ensureSquareSync();
+        await this.#drainSquareEvents(base, generation, true);
+        this.#persistSquareSync();
       } catch {
-        // Transient (offline / not ready yet): retry after a longer wait.
         await new Promise((r) => setTimeout(r, 10000));
         continue;
       }
-      await new Promise((r) => setTimeout(r, continuationToken ? 0 : 3000));
+      await new Promise((r) => setTimeout(r, 3000));
     }
   }
 
@@ -1150,6 +1293,8 @@ export class LinejsBackend implements LineBackend {
   }
 
   async #onSquareEvent(event: LINETypes.SquareEvent): Promise<void> {
+    // Keep joined-list state current (rename/leave/delete/status...).
+    applySquareEvent(this.#squareSync, event);
     const type = String(event.type);
     const payload = event.payload ?? ({} as LINETypes.SquareEvent["payload"]);
     if (type === "RECEIVE_MESSAGE" || type === "SEND_MESSAGE" || type === "NOTIFICATION_MESSAGE" || type === "29" || type === "0" || type === "1") {
@@ -1182,8 +1327,8 @@ export class LinejsBackend implements LineBackend {
       const read = payload.notifiedMarkAsRead;
       const chatMid = read?.squareChatMid;
       if (chatMid) {
-        const squareMid = this.#squareOfChat.get(chatMid);
-        const selfMember = squareMid ? this.#selfSquareMember.get(squareMid) : undefined;
+        const squareMid = this.#squareSync.chats.get(chatMid)?.squareMid;
+        const selfMember = squareMid ? this.#squareSync.selfMember.get(squareMid) : undefined;
         const dedupeKey = `${chatMid}:${read?.messageId ?? ""}:${read?.sMemberMid ?? ""}:${toNumber(event.createdTime) ?? ""}`;
         if (this.#seenSquareReads.has(dedupeKey)) return;
         this.#seenSquareReads.add(dedupeKey);
@@ -1285,4 +1430,58 @@ const OPERATION_TYPE_BY_NUMBER: Record<number, string> = {
 
 function operationTypeName(type: LINETypes.Operation["type"]): string {
   return typeof type === "number" ? (OPERATION_TYPE_BY_NUMBER[type] ?? String(type)) : String(type);
+}
+
+/** Recursively collect sticker ids from a shop Product object. */
+function extractStickerIds(product: unknown): string[] {
+  const ids: string[] = [];
+  const seen = new Set<unknown>();
+  const walk = (value: unknown): void => {
+    if (!value || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+    const obj = value as Record<string, unknown>;
+    if (Array.isArray(obj.stickerIdRanges)) {
+      for (const range of obj.stickerIdRanges as { start?: unknown; size?: unknown }[]) {
+        const start = Number(range.start);
+        const size = Number(range.size);
+        if (Number.isFinite(start) && Number.isFinite(size)) {
+          for (let i = 0; i < Math.min(size, 200); i++) ids.push(String(start + i));
+        }
+      }
+    }
+    if (Array.isArray(obj.sticonIds)) {
+      for (const id of obj.sticonIds) ids.push(String(id));
+    }
+    // Numeric-keyed StickerIdRange {1: start, 2: size} when the shop
+    // result struct is missing from the thrift def.
+    const keys = Object.keys(obj);
+    if (keys.length === 2 && keys.includes("1") && keys.includes("2")) {
+      const start = Number(obj[1]);
+      const size = Number(obj[2]);
+      if (start > 0 && size > 0 && size <= 200) {
+        for (let i = 0; i < size; i++) ids.push(String(start + i));
+      }
+    }
+    // Numeric-keyed sticon id list {1: ["1", "2", ...]} (mock shop and
+    // possibly the real SticonProperty shape, which is obfuscated).
+    if (Array.isArray(obj[1]) && obj[1].length && obj[1].every((v) => typeof v === "string" && /^\d+$/.test(v))) {
+      for (const id of obj[1] as string[]) ids.push(id);
+    }
+    for (const child of Object.values(obj)) walk(child);
+  };
+  walk(product);
+  return [...new Set(ids)];
+}
+
+function hasSticonIds(product: unknown): boolean {
+  const seen = new Set<unknown>();
+  const walk = (value: unknown): boolean => {
+    if (!value || typeof value !== "object" || seen.has(value)) return false;
+    seen.add(value);
+    const obj = value as Record<string, unknown>;
+    if (Array.isArray(obj.sticonIds) && obj.sticonIds.length) return true;
+    if (Array.isArray(obj[1]) && obj[1].length && obj[1].every((v) => typeof v === "string" && /^\d+$/.test(v))) return true;
+    return Object.values(obj).some(walk);
+  };
+  return walk(product);
 }

@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { tt } from "./format";
+import { Icon } from "./icons";
 
 export function Avatar({ name, pictureUrl, size = 44 }: { name: string; pictureUrl?: string; size?: number }) {
   const [broken, setBroken] = useState(false);
@@ -27,7 +28,7 @@ export function Avatar({ name, pictureUrl, size = 44 }: { name: string; pictureU
 export function SearchBox({ value, onInput, placeholder }: { value: string; onInput: (v: string) => void; placeholder: string }) {
   return (
     <div class="search-box">
-      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
+      <Icon name="search" size={16} />
       <input
         type="search"
         value={value}
@@ -35,7 +36,7 @@ export function SearchBox({ value, onInput, placeholder }: { value: string; onIn
         onInput={(e) => onInput((e.currentTarget as HTMLInputElement).value)}
       />
       {value && (
-        <button type="button" class="search-clear" aria-label="クリア" onClick={() => onInput("")}>×</button>
+        <button type="button" class="search-clear" aria-label="クリア" onClick={() => onInput("")}><Icon name="close" size={14} /></button>
       )}
     </div>
   );
@@ -56,12 +57,18 @@ export function Spinner({ label }: { label?: string }) {
 }
 
 export function EmptyState({ text }: { text: string }) {
-  return <div class="empty-state">{text}</div>;
+  return (
+    <div class="empty-state">
+      <Icon name="mediaDefault" />
+      {text}
+    </div>
+  );
 }
 
 export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div class="error-box" role="alert">
+      <Icon name="errorItem" />
       <p>{message}</p>
       {onRetry && <button type="button" class="btn btn-ghost" onClick={onRetry}>再試行</button>}
     </div>
@@ -70,10 +77,9 @@ export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () =
 
 export function LockIcon({ title }: { title: string }) {
   return (
-    <svg class="lock-icon" viewBox="0 0 24 24" width="12" height="12" role="img" aria-label={title}>
-      <title>{title}</title>
-      <path fill="currentColor" d="M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zm-6 9a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm3.1-9H8.9V6a3.1 3.1 0 0 1 6.2 0v2z"/>
-    </svg>
+    <span class="lock-icon" role="img" aria-label={title} title={title}>
+      <Icon name="lock" size={12} />
+    </span>
   );
 }
 

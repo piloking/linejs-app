@@ -5,6 +5,7 @@ import { setLocale } from "./i18n";
 import { chatPath, navigate, notesPath, squareChatPath, useRoute, type MainTab } from "./ui/router";
 import { Login } from "./ui/Login";
 import { AddFriend, ChatsList, FriendsList } from "./ui/Lists";
+import { Icon, type IconName } from "./ui/icons";
 import { TalkRoom, type IncomingEvent } from "./ui/TalkRoom";
 import { SquareRoom, SquaresList } from "./ui/Square";
 import { NotesPage } from "./ui/Notes";
@@ -396,7 +397,7 @@ export function App({ backend }: { backend: LineBackend }) {
       return (
         <div class="app-shell" data-theme={ui.theme} data-locale-tick={localeTick}>
           <div class="settings-standalone">
-            <button type="button" class="btn btn-ghost" onClick={() => navigate("#/chats")}>← ログインに戻る</button>
+            <button type="button" class="btn btn-ghost" onClick={() => navigate("#/chats")}><Icon name="back" size={16} /> ログインに戻る</button>
             {settingsEl}
           </div>
           {extOverlay}
@@ -454,13 +455,13 @@ export function App({ backend }: { backend: LineBackend }) {
     navigate(squareChat ? squareChatPath(squareChat.squareMid, squareChat.mid) : "#/squares");
   };
 
-  const allTabs: { id: MainTab; label: string; icon: string; badge?: number }[] = [
-    { id: "friends", label: tt("menu.menubar.view.friend", "友だち"), icon: "👤" },
-    { id: "chats", label: tt("menu.menubar.view.chat", "トーク"), icon: "💬", badge: chatUnreadTotal },
+  const allTabs: { id: MainTab; label: string; icon: IconName; badge?: number }[] = [
+    { id: "friends", label: tt("menu.menubar.view.friend", "友だち"), icon: "friends" },
+    { id: "chats", label: tt("menu.menubar.view.chat", "トーク"), icon: "chats", badge: chatUnreadTotal },
     // Square is a linejs-app addition (not in the official extension).
-    { id: "squares", label: "Square", icon: "🏠", badge: squareUnreadTotal },
-    { id: "addFriend", label: tt("menu.menubar.friend.addFriend", "友だち追加"), icon: "➕" },
-    { id: "settings", label: tt("chat.menu.settings", "設定"), icon: "⚙" },
+    { id: "squares", label: "Square", icon: "squares", badge: squareUnreadTotal },
+    { id: "addFriend", label: tt("menu.menubar.friend.addFriend", "友だち追加"), icon: "addFriend" },
+    { id: "settings", label: tt("chat.menu.settings", "設定"), icon: "settings" },
   ];
   // Extension tab-manager: settings can never be hidden.
   const tabs = allTabs.filter((t) => t.id === "settings" || !hiddenTabs.has(t.id));
@@ -476,7 +477,7 @@ export function App({ backend }: { backend: LineBackend }) {
             aria-current={activeTab === t.id ? "page" : undefined}
             onClick={() => navigate(`#/${t.id}`)}
           >
-            <span class="rail-icon" aria-hidden="true">{t.icon}</span>
+            <span class="rail-icon" aria-hidden="true"><Icon name={t.icon} size={24} /></span>
             <span class="rail-label">{t.label}</span>
             {t.badge ? <UnreadBadge count={t.badge} /> : null}
           </button>

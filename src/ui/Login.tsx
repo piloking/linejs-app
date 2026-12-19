@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import QRCode from "qrcode";
 import type { LineBackend, SessionState } from "../backend/types";
 import { errText, tt } from "./format";
+import { Icon } from "./icons";
 import { Spinner } from "./components";
 
 type LoginTab = "qr" | "password" | "token";
@@ -89,7 +90,7 @@ export function Login({ backend, initialError, onLoggedIn, onOpenSettings }: Pro
   return (
     <main class="login-page">
       <div class="login-card">
-        <div class="login-logo" aria-hidden="true">LINE</div>
+        <div class="login-logo" aria-hidden="true"><Icon name="logo" size={35} /></div>
         <p class="login-sub">linejs バックエンド ({backend.kind})</p>
 
         <div class="login-tabs" role="tablist">
@@ -116,7 +117,7 @@ export function Login({ backend, initialError, onLoggedIn, onOpenSettings }: Pro
             <p class="login-note">{tt("login.qrLogin.desc.howto", "スマートフォン版LINEでQRコードをスキャンしてください。")}</p>
             {pinBlock}
             <button type="button" class="btn btn-primary btn-block" disabled={busy} onClick={startQr}>
-              {qrUrl ? tt("login.simpleLogin.btn.updateQrCode", "QRコードを更新") : tt("login.qrLogin.title", "QRコードログイン")}
+              <Icon name={qrUrl ? "qrRefresh" : "qrLine"} size={18} /> {qrUrl ? tt("login.simpleLogin.btn.updateQrCode", "QRコードを更新") : tt("login.qrLogin.title", "QRコードログイン")}
             </button>
           </section>
         )}
@@ -150,7 +151,7 @@ export function Login({ backend, initialError, onLoggedIn, onOpenSettings }: Pro
         )}
 
         <button type="button" class="btn btn-ghost btn-block" onClick={onOpenSettings}>
-          {tt("chat.menu.settings", "設定")}（接続設定）
+          <Icon name="settings" size={16} /> {tt("chat.menu.settings", "設定")}（接続設定）
         </button>
       </div>
     </main>

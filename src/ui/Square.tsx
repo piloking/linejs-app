@@ -16,6 +16,7 @@ import type { UiSettings } from "../state/settings";
 import { Avatar, EmptyState, ErrorBox, SearchBox, Spinner, UnreadBadge } from "./components";
 import { formatListTime } from "./format";
 import { notesPath, navigate, squareChatPath, squarePath, squaresPath } from "./router";
+import { Icon } from "./icons";
 import { TalkRoom, type IncomingEvent } from "./TalkRoom";
 import type { ExtensionHost } from "../extensions/host";
 
@@ -57,7 +58,7 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
         {squareMid ? (
           <>
             <button type="button" class="btn btn-ghost btn-small" onClick={() => navigate(squaresPath())}>
-              ← Square一覧
+              <Icon name="back" size={16} /> Square一覧
             </button>
             <h1>{selected?.name ?? "Square"}</h1>
             {selected?.memberCount != null && <div class="list-row-sub">メンバー {selected.memberCount}人</div>}

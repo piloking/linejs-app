@@ -4,6 +4,7 @@
 // backend). All data is fictional and deterministic apart from timestamps
 // (relative to construction time) and the login PIN.
 import {
+  compareChatsByUnread,
   DEFAULT_SETTINGS,
   type BackendEvent,
   type ChatDto,
@@ -21,8 +22,10 @@ import {
   type SessionState,
   type SquareChatDto,
   type SquareDto,
+  type StickerPackageDto,
   type UserDto,
 } from "./types";
+import { buildDecorationMetadata, textDecorations } from "./linejs/dto";
 
 export interface MockBackendOptions {
   /** Delay before the QR login PIN is shown. Default 1200ms. */
@@ -42,6 +45,10 @@ export interface MockBackendOptions {
   now?: () => number;
   /** fetch override (tests / OBS proxy checks). */
   fetchFn?: typeof fetch;
+  /** Extra history messages seeded into the first chat (virtual list checks). */
+  bulkHistory?: number;
+  /** Extra chats seeded (virtual list checks). */
+  bulkChats?: number;
 }
 
 const SELF: ProfileDto = {
@@ -91,13 +98,38 @@ interface SeedMessage {
   stickerId?: string;
   reactions?: MessageDto["reactions"];
   readByCount?: number;
+  decorations?: MessageDto["decorations"];
+  flex?: MessageDto["flex"];
 }
+
+const flexBubble = (title: string, body: string, buttonLabel: string, uri: string) => ({
+  type: "bubble",
+  body: {
+    type: "box",
+    layout: "vertical",
+    contents: [
+      { type: "text", text: title, weight: "bold", size: "lg" },
+      { type: "text", text: body, wrap: true, margin: "md" },
+    ],
+  },
+  footer: {
+    type: "box",
+    layout: "vertical",
+    contents: [
+      {
+        type: "button",
+        style: "primary",
+        action: { type: "uri", label: buttonLabel, uri },
+      },
+    ],
+  },
+});
 
 export class MockBackend implements LineBackend {
   readonly kind = "mock" as const;
 
   private settings: ConnectionSettings;
-  private readonly opts: Required<Omit<MockBackendOptions, "now" | "fetchFn">>;
+  private readonly opts: Required<Omit<MockBackendOptions, "now" | "fetchFn" | "bulkHistory" | "bulkChats">>;
   private readonly nowFn: () => number;
   private readonly fetchFn: typeof fetch;
 
@@ -190,6 +222,74 @@ export class MockBackend implements LineBackend {
       { fromMid: "u-rin", text: "ありがとうございます！", minutesAgo: 45, e2eeState: "no-key" },
       { fromMid: "u-ken", text: "では明日よろしくお願いします", minutesAgo: 40 },
       { fromMid: "u-misaki", kind: "sticker", stickerId: "2", minutesAgo: 38 },
+      {
+        fromMid: "u-ken",
+        text: "@自分（モック） レビュー資料の確認お願いします",
+        minutesAgo: 30,
+        decorations: [
+          { text: "@自分（モック）", mention: { mid: SELF.mid, self: true } },
+          { text: " レビュー資料の確認お願いします" },
+        ],
+      },
+      {
+        fromMid: "u-aoi",
+        text: "ありがとう (emoji) また明日",
+        minutesAgo: 28,
+        decorations: [
+          { text: "ありがとう " },
+          {
+            text: "(emoji)",
+            emoji: {
+              productId: "mock-emoji-1",
+              sticonId: "1",
+              url: "https://stickershop.line-scdn.net/sticonshop/v1/sticon/mock-emoji-1/android/1.png",
+            },
+          },
+          { text: " また明日" },
+        ],
+      },
+      {
+        fromMid: "u-sho",
+        kind: "flex",
+        text: "モックFlexのお知らせ",
+        minutesAgo: 26,
+        flex: {
+          altText: "モックFlexのお知らせ",
+          contents: flexBubble("お知らせ", "Flex Message の表示確認用バブルです。", "開く", "https://example.com/"),
+        },
+      },
+      {
+        fromMid: "u-rin",
+        kind: "flex",
+        text: "カルーセルFlex",
+        minutesAgo: 24,
+        flex: {
+          altText: "カルーセルFlex",
+          contents: {
+            type: "carousel",
+            contents: [
+              flexBubble("カード1", "カルーセル1枚目", "詳細", "https://example.com/1"),
+              flexBubble("カード2", "カルーセル2枚目", "詳細", "https://example.com/2"),
+            ],
+          },
+        },
+      },
+      {
+        // Malicious flex: script-ish text and a javascript: URI must not run.
+        fromMid: "u-daisuke",
+        kind: "flex",
+        text: "悪意あるFlex（モック）",
+        minutesAgo: 22,
+        flex: {
+          altText: "悪意あるFlex（モック）",
+          contents: flexBubble(
+            "<script>window.__flexXss=1</script>",
+            "<img src=x onerror=window.__flexXss=2>",
+            "押すな",
+            "javascript:window.__flexXss=3",
+          ),
+        },
+      },
     ]);
     seed("c-group-family", [
       { fromMid: "u-yui", text: "週末帰るね", minutesAgo: 4320 },
@@ -203,6 +303,48 @@ export class MockBackend implements LineBackend {
       { fromMid: SELF.mid, text: "そこにしよう", minutesAgo: 580, readByCount: 2 },
     ]);
     for (const chat of this.chats) this.refreshChatSummary(chat.mid);
+
+    // Bulk data for virtual-list verification (opt-in via options).
+    const bulkHistory = options.bulkHistory ?? 0;
+    if (bulkHistory > 0) {
+      const target = this.messages.get("c-aoi")!;
+      const bulk: MessageDto[] = [];
+      for (let i = 0; i < bulkHistory; i++) {
+        bulk.push({
+          id: this.nextId("m"),
+          chatMid: "c-aoi",
+          fromMid: i % 2 ? SELF.mid : "u-aoi",
+          kind: "text",
+          text: `履歴メッセージ ${i + 1}` + (i % 7 === 0 ? "\n複数行の履歴です。折り返し確認用の長いテキストを入れています。" : ""),
+          createdAt: now - (bulkHistory - i + 200) * 60_000,
+          e2eeState: "decrypted",
+        });
+      }
+      this.messages.set("c-aoi", [...bulk, ...target]);
+      this.refreshChatSummary("c-aoi");
+    }
+    const bulkChats = options.bulkChats ?? 0;
+    for (let i = 0; i < bulkChats; i++) {
+      const mid = `c-bulk-${i}`;
+      this.chats.push({
+        mid,
+        type: "user",
+        name: `一括チャット ${i + 1}`,
+        unreadCount: i % 5,
+        lastMessageText: `一括メッセージ ${i + 1}`,
+        lastMessageAt: now - i * 60_000,
+      });
+      this.messages.set(mid, [{
+        id: this.nextId("m"),
+        chatMid: mid,
+        fromMid: "u-aoi",
+        kind: "text",
+        text: `一括メッセージ ${i + 1}`,
+        createdAt: now - i * 60_000,
+        e2eeState: "plain",
+      }]);
+      this.chatPeers.set(mid, ["u-aoi"]);
+    }
 
     this.squares = [
       { mid: "s-hobby", name: "趣味の広場（モック）", memberCount: 128 },
@@ -363,7 +505,7 @@ export class MockBackend implements LineBackend {
   async listChats(): Promise<ChatDto[]> {
     this.requireReady();
     return clone(
-      [...this.chats].sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0)),
+      [...this.chats].sort(compareChatsByUnread),
     );
   }
 
@@ -401,6 +543,12 @@ export class MockBackend implements LineBackend {
       readByCount: 0,
       ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
     };
+    const decorations = textDecorations(
+      text,
+      buildDecorationMetadata(text, options?.mentions, options?.lineEmojis),
+      [SELF.mid],
+    );
+    if (decorations) message.decorations = decorations;
     this.appendMessage(chatMid, message);
     this.scheduleReply(chatMid, message.id);
     return clone(message);
@@ -496,6 +644,28 @@ export class MockBackend implements LineBackend {
     return clone(this.squareChats);
   }
 
+  async listStickerPackages(): Promise<StickerPackageDto[]> {
+    this.requireReady();
+    const stickers = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        stickerId: String(from + i),
+        imageUrl: stickerUrl(String(from + i)),
+      }));
+    return clone([
+      { packageId: "1", name: "モックスタンプ1", stickers: stickers(1, 8) },
+      { packageId: "2", name: "モックスタンプ2", stickers: stickers(9, 8) },
+      {
+        packageId: "mock-emoji-1",
+        name: "モックLINE絵文字",
+        emoji: true,
+        stickers: Array.from({ length: 8 }, (_, i) => ({
+          stickerId: String(i + 1),
+          imageUrl: `https://stickershop.line-scdn.net/sticonshop/v1/sticon/mock-emoji-1/android/${i + 1}.png`,
+        })),
+      },
+    ]);
+  }
+
   async listSquareMembers(squareChatMid: string): Promise<UserDto[]> {
     this.requireReady();
     const members = this.squareMembers.get(squareChatMid);
@@ -526,6 +696,12 @@ export class MockBackend implements LineBackend {
       readByCount: 0,
       ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
     };
+    const decorations = textDecorations(
+      text,
+      buildDecorationMetadata(text, options?.mentions, options?.lineEmojis),
+      [SELF.mid],
+    );
+    if (decorations) message.decorations = decorations;
     this.appendSquareMessage(squareChatMid, message);
     this.scheduleSquareReply(squareChatMid, message.id);
     return clone(message);
@@ -800,6 +976,8 @@ export class MockBackend implements LineBackend {
     if (kind === "image") {
       message.media = { fileName: "mock-image.svg", size: IMAGE_PLACEHOLDER.length, previewUrl: IMAGE_PLACEHOLDER };
     }
+    if (seed.decorations) message.decorations = clone(seed.decorations);
+    if (seed.flex) message.flex = clone(seed.flex);
     if (seed.reactions) message.reactions = clone(seed.reactions);
     if (seed.readByCount !== undefined) message.readByCount = seed.readByCount;
     return message;

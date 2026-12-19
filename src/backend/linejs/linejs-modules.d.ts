@@ -15,6 +15,10 @@ declare module "@evex-dev/linejs/base" {
   } from "../../../linejs/packages/linejs/base/mod.ts";
 }
 
+declare module "@evex-dev/linejs/service" {
+  export { ShopService } from "../../../linejs/packages/linejs/base/service/mod.ts";
+}
+
 declare module "@evex-dev/linejs/storage" {
   export { BaseStorage } from "../../../linejs/packages/linejs/base/storage/mod.ts";
   export type { Storage } from "../../../linejs/packages/linejs/base/storage/mod.ts";

@@ -140,10 +140,84 @@ CRXのインストール: Chromeはストア外CRXの通常インストールを
 | obsProxyUrl | （空） | 自分で建てたproxyのみ。認証headerがproxy運営者に見える |
 | backendKind | linejs | linejs/mock |
 
+## 2026-12-20 追加（v0.2.0）
+
+- **Square一覧は fetchMyEvents ベース**: 実サーバーで
+  `getJoinedSquareChats()` が機能しない（ユーザー実測）ため、
+  `getJoinedSquares` / `getJoinedSquareChats` は両方とも廃止し
+  （fallbackも無し）、token無し `fetchMyEvents` のbootstrap drain
+  （`NOTIFIED_CREATE_SQUARE_MEMBER` / `NOTIFIED_CREATE_SQUARE_CHAT_MEMBER`
+  等を畳み込む。linejs本体の `Client.fetchJoinedSquareChats` も同じ方式）
+  + syncToken永続化 + 3秒poll統合（`src/backend/linejs/square-sync.ts`）で
+  参加中Square/SquareChat一覧を再構成する。**実サーバーのイベント種別・
+  payload形状は未検証**（mock相手のみ確認。mockのrequestLogで
+  getJoined* を呼ばないことをQAで確認済み）。
+- **Talk一覧ソート切替**: 未読順（既定、未読数降順→ピン留め→最終更新降順）/
+  最終更新順 / 未読のみ。一覧画面で切替、localStorageに永続化。
+  Square一覧は対象外。
+- **仮想リスト**: メッセージ一覧・トークリスト・友だちリストは
+  可視範囲+overscanのみDOM描画（高さ推定+ResizeObserver実測、
+  prepend時のスクロール位置維持、最下部追従）。QA計測:
+  チャット300件超でDOM行16、メッセージ3000件超でDOM項目31。
+- **履歴遡り**: 上スクロールで自動追加読み込み（Talk:
+  `getPreviousMessagesV2WithRequest`、Square:
+  `fetchSquareChatEvents` BACKWARD）。重複排除・終端表示・
+  失敗時リトライ付き。**実サーバーの取得可能範囲・件数制限は未検証**。
+- **メンション/replacee**: `contentMetadata` の MENTION / REPLACE を
+  linejs `getTextDecorations` と同じ意味論で解釈（E2EE復号後・Square含む）。
+  自分宛メンション強調、タップで名前表示、LINE絵文字は画像置換。
+  送信側は `@` 入力補完（メンバー候補）+ MENTION metadata生成。
+- **Flex Message**: 既存ライブラリ `line-flex-message-preview`
+  （npm、MIT、v0.2.0、runtime依存なし）を採用。比較: PamornT/flex2html
+  （MIT、npm未登録、2024-04更新停止、未エスケープXSS既知）、flex-render
+  （npm、MIT、v1.0.0）。採用理由は `<flex-message>` カスタム要素の
+  shadow DOM隔離、送信者JSONをmarkup/CSSにそのまま書かない設計、
+  アクションをイベント通知のみで辿らない点。`message` プロパティで渡し
+  innerHTMLに送信者データを入れない。uriアクションはhttp/httpsのみ
+  新規タブ（noopener/noreferrer）、message/postback等は送信しない。
+  描画不可時はaltText表示。悪意あるflex（script/onerror/javascript: URI）
+  が実行されないことをQA・テストで確認。
+- **スタンプ/絵文字拡充**: パッケージ単位タブ、最近使った、お気に入り、
+  パッケージID指定追加。所有パッケージはshop service
+  （`getOwnedProductSummaries` + `getProductByVersion`、`/TSHOP4`）で
+  best-effort取得し、失敗時は空一覧+上記手段にフォールバック。
+  **実サーバーでの所有パッケージ取得可否・wire形状は未検証**
+  （linejs-typesのthrift defに結果構造体が無く数値fidで届く前提の
+  防御的パース）。Unicode絵文字はカテゴリ・検索・最近使った。
+  LINE絵文字（sticon）は `(emoji)` プレースホルダ+REPLACE metadataで送信。
+  画像は従来通りimgタグ直接読み込み（referrerpolicy=no-referrer）。
+- **公式UI資産の流用**（出所: 抽出済み公式LINE Chrome拡張
+  `~/workspace/line-chrome-ext-analysis/ext/`）:
+  - アイコンSVG: バンドル `static/js/main.js` 内laiconアイコンセットから
+    パスデータ抽出（友だち=LarUsers、トーク=LarChat、Square=LabsLineOpenchat、
+    友だち追加=LarUserPlus、設定=LarGear、ノート=LarNote、絵文字=LarSmile、
+    送信=LarPaperPlane、検索=LarSearch、ピン=LarPin、戻る=LarChevronLeft、
+    メニュー=LarEllipsisHorizontal、閉じる=LarTimes、鍵=LarLock、
+    ハート=LarHeart、コメント=LarChatLines）。`src/ui/icons.tsx` に
+    currentColor化して収録（テーマ・ダーク追従）。
+  - `static/media/` のSVG: icon_select_sticker（スタンプ）、icon_mute、
+    icon_verified_badge、icon_qr_line / icon_qr_refresh（ログイン）、
+    icon_media_default（空状態）、icon_error_chatlist_item（エラー・E2EE警告）、
+    icon_send_file、icon_capture、icon_reaction_more、icon_logo（ログイン）、
+    icon_line、add_profile / group_profile、icon_chat_ellipsis_plus、
+    icon_new_chatlist_item、icon_pin（バッジ用）。
+  - デザイントークン: `static/css/main.0e756bd5.css` から色・角丸・
+    フォントスタックの値を参照（text #1f1f1f、muted #949494、
+    border #dfdfdf、green #06c755/#07b53b、自分バブル #c3f69d、
+    danger #ff3a44、radius 5px）。CSS丸ごと複製はしていない。
+  - 流用しなかったもの: notification.wav（通知音は現状の通知UIに
+    音を付ける仕様が無く、自動再生制約もあるため見送り）、
+    icon_button_1001〜1006.png（リアクション用PNG、現行リアクションUIは
+    絵文字表示で代替）、textarea-ex-webfont.woff2（絵文字フォント、
+    サイズ増に見合わない）、line_logo_*_on/off.png（SVGロゴで代替）、
+    icon_1001〜1006_32x32.svg（用途不明の汎用アイコン）、
+    animation/effect/gif/video等の未使用機能系アイコン。
+  - バンドル影響: bookmarklet bundle 1,888KB（gzip 478KB）。
+    アイコン収録（icons.tsx約25KB）+ Flexライブラリが主な増加分。
+
 ## 既知の制限
 
 - OBSは既定無効（諦める）。独自proxy設定時のみ有効。共有proxyは既定にしない。
-- スタンプはimgタグ直接読み込み。所有スタンプ一覧APIは未接続（サンプル8件）。
 - 実アカウント未検証。全RPCはlegy-mock-proxy相手の確認のみ。
 - `legy-jp.line-apps.com/enc` がLEGY暗号化POSTを受理するかは未確定
   （有効tokenなしではgf/encと同一の404）。ホストは設定で変更可能。

@@ -26,6 +26,7 @@ const KIND_TO_CONTENT_TYPE: Record<MessageDto["kind"], LINETypes.ContentType> = 
   file: "FILE",
   location: "LOCATION",
   system: "CHATEVENT",
+  flex: "FLEX",
   unknown: "NONE",
 };
 
@@ -55,6 +56,39 @@ export function toLineMessage(dto: MessageDto): LINETypes.Message {
     contentMetadata.STKID = dto.sticker.stickerId;
     contentMetadata.STKPKGID = dto.sticker.packageId;
     if (dto.sticker.animationUrl) contentMetadata.STKOPT = "A";
+  }
+  if (dto.flex) {
+    contentMetadata.ALT_TEXT = dto.flex.altText;
+    if (dto.flex.contents !== undefined) {
+      contentMetadata.FLEX_JSON = JSON.stringify(dto.flex.contents);
+    }
+  }
+  if (dto.decorations?.length && dto.text) {
+    // Rebuild MENTION / REPLACE metadata from decoration runs.
+    const mentionees: { S: string; E: string; M?: string; A?: string }[] = [];
+    const resources: Record<string, unknown>[] = [];
+    let cursor = 0;
+    for (const run of dto.decorations) {
+      const start = dto.text.indexOf(run.text, cursor);
+      if (start < 0) continue;
+      const end = start + run.text.length;
+      if (run.mention) {
+        mentionees.push(
+          run.mention.mid
+            ? { S: String(start), E: String(end), M: run.mention.mid }
+            : { S: String(start), E: String(end), A: "1" },
+        );
+      }
+      if (run.emoji) {
+        resources.push({
+          S: start, E: end, productId: run.emoji.productId,
+          sticonId: run.emoji.sticonId, version: 1, resourceType: "STATIC",
+        });
+      }
+      cursor = end;
+    }
+    if (mentionees.length) contentMetadata.MENTION = JSON.stringify({ MENTIONEES: mentionees });
+    if (resources.length) contentMetadata.REPLACE = JSON.stringify({ sticon: { resources } });
   }
   if (dto.media?.fileName) contentMetadata.FILE_NAME = dto.media.fileName;
   if (dto.media?.size !== undefined) contentMetadata.FILE_SIZE = String(dto.media.size);

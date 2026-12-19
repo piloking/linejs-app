@@ -10,6 +10,7 @@ export default defineConfig({
   resolve: { alias: [
     { find: /^@evex-dev\/linejs$/, replacement: `${linejsRoot}/client/mod.ts` },
     { find: /^@evex-dev\/linejs\/base$/, replacement: `${linejsRoot}/base/mod.ts` },
+    { find: /^@evex-dev\/linejs\/service$/, replacement: `${linejsRoot}/base/service/mod.ts` },
     { find: /^@evex-dev\/linejs\/storage$/, replacement: `${linejsRoot}/base/storage/mod.ts` },
     { find: /^@evex-dev\/linejs\/thrift$/, replacement: `${linejsRoot}/base/thrift/mod.ts` },
     { find: /^@evex-dev\/linejs-types$/, replacement: `${linejsTypes}/line_types.ts` },

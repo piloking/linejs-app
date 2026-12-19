@@ -63,7 +63,15 @@ export interface ChatDto {
 
 export type MessageKind =
   | "text" | "sticker" | "image" | "video" | "audio" | "file"
-  | "location" | "contact" | "call" | "system" | "unknown";
+  | "location" | "contact" | "call" | "system" | "flex" | "unknown";
+
+/** One run of message text after MENTION / REPLACE interpretation. */
+export interface TextDecoration {
+  text: string;
+  mention?: { mid?: string; all?: boolean; self?: boolean };
+  /** LINE emoji (sticon) replacing this text run. */
+  emoji?: { productId: string; sticonId: string; url: string };
+}
 
 export interface MessageDto {
   id: string;
@@ -80,6 +88,10 @@ export interface MessageDto {
   replyToId?: string;
   readByCount?: number;
   unsent?: boolean;
+  /** Mention / LINE-emoji runs; present only when metadata had them. */
+  decorations?: TextDecoration[];
+  /** Flex Message payload (contentType FLEX); contents is sender JSON. */
+  flex?: { altText: string; contents: unknown };
 }
 
 export interface MessagePage {
@@ -87,10 +99,47 @@ export interface MessagePage {
   nextCursor?: string;
 }
 
+/**
+ * Talk chat list order: unread count descending first, then pinned,
+ * then last message time descending (the previous order within equal
+ * unread counts). Square lists do not use this.
+ */
+export function compareChatsByUnread(a: ChatDto, b: ChatDto): number {
+  return (
+    b.unreadCount - a.unreadCount ||
+    Number(b.pinned ?? false) - Number(a.pinned ?? false) ||
+    (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0)
+  );
+}
+
+/** Talk list sort modes (UI switchable, persisted; default "unread"). */
+export type ChatSortMode = "unread" | "recent" | "unreadOnly";
+
+export function compareChatsByRecent(a: ChatDto, b: ChatDto): number {
+  return (
+    Number(b.pinned ?? false) - Number(a.pinned ?? false) ||
+    (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0)
+  );
+}
+
+export function applyChatSort(chats: ChatDto[], mode: ChatSortMode): ChatDto[] {
+  if (mode === "recent") return [...chats].sort(compareChatsByRecent);
+  if (mode === "unreadOnly") return chats.filter((c) => c.unreadCount > 0).sort(compareChatsByUnread);
+  return [...chats].sort(compareChatsByUnread);
+}
+
 export interface SquareDto { mid: string; name: string; pictureUrl?: string; memberCount?: number }
 export interface SquareChatDto { mid: string; squareMid: string; name: string; unreadCount: number; lastMessageText?: string; lastMessageAt?: number }
 
 /** Note (ノート) scope: a group chat, or a Square chat. */
+export interface StickerPackageDto {
+  packageId: string;
+  name: string;
+  /** LINE emoji (sticon) package instead of a sticker package. */
+  emoji?: boolean;
+  stickers: { stickerId: string; imageUrl: string; animationUrl?: string }[];
+}
+
 export interface NoteScope {
   kind: "group" | "square";
   /** Group chatMid for kind="group", squareChatMid for kind="square". */
@@ -147,7 +196,13 @@ export type BackendEvent =
   | { type: "session"; state: SessionState }
   | { type: "connection"; connected: boolean };
 
-export interface SendOptions { replyToId?: string }
+export interface SendOptions {
+  replyToId?: string;
+  /** Mentions to embed: each "@name" occurrence in text is matched in order. */
+  mentions?: { mid: string; name: string }[];
+  /** LINE emoji to embed: each "(emoji)" placeholder in text is matched in order. */
+  lineEmojis?: { productId: string; sticonId: string }[];
+}
 
 export interface LineBackend {
   readonly kind: "linejs" | "mock";
@@ -172,7 +227,9 @@ export interface LineBackend {
   listSquareChats(): Promise<SquareChatDto[]>;
   listSquareMembers(squareChatMid: string): Promise<UserDto[]>;
   listSquareMessages(squareChatMid: string, cursor?: string): Promise<MessagePage>;
-  sendSquareText(squareChatMid: string, text: string): Promise<MessageDto>;
+  sendSquareText(squareChatMid: string, text: string, options?: SendOptions): Promise<MessageDto>;
+  /** Owned sticker/emoji packages (best effort; may be empty). */
+  listStickerPackages(): Promise<StickerPackageDto[]>;
   // Notes (group / Square). Real-server wire format is unverified; see
   // src/backend/linejs/note.ts and README.
   listNotes(scope: NoteScope): Promise<NoteDto[]>;

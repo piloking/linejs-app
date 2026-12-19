@@ -9,8 +9,15 @@ import "./styles.css";
 async function createBackend(): Promise<LineBackend> {
   const settings = loadSettings();
   // ?backend=mock forces MockBackend (display check without legy-mock-proxy).
-  const forced = new URLSearchParams(location.search).get("backend");
-  if (forced === "mock" || settings.backendKind === "mock") return new MockBackend(settings);
+  const params = new URLSearchParams(location.search);
+  const forced = params.get("backend");
+  if (forced === "mock" || settings.backendKind === "mock") {
+    // ?bulkHistory=3000&bulkChats=300 seeds large data (virtual list QA).
+    return new MockBackend(settings, {
+      bulkHistory: Number(params.get("bulkHistory") ?? 0) || 0,
+      bulkChats: Number(params.get("bulkChats") ?? 0) || 0,
+    });
+  }
   const { LinejsBackend } = await import("./backend/linejs/index");
   return new LinejsBackend(settings);
 }

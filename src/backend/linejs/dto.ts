@@ -10,6 +10,7 @@ import type {
   ProfileDto,
   SquareChatDto,
   SquareDto,
+  TextDecoration,
   UserDto,
 } from "../types";
 
@@ -72,6 +73,7 @@ const CONTENT_KIND: Record<string, MessageKind> = {
   CONTACT: "contact",
   FILE: "file",
   LOCATION: "location",
+  FLEX: "flex",
   CHATEVENT: "system",
   POSTNOTIFICATION: "system",
   PRESENCE: "system",
@@ -88,6 +90,7 @@ const CONTENT_KIND_BY_NUMBER: Record<number, MessageKind> = {
   14: "file",
   15: "location",
   16: "system",
+  22: "flex",
   18: "system",
 };
 
@@ -128,6 +131,113 @@ export interface MessageDtoOptions {
   chatMid: string;
   e2eeState: MessageDto["e2eeState"];
   unsent?: boolean;
+  /** Own mids (profile + squareMemberMid) for self-mention marking. */
+  selfMids?: string[];
+}
+
+/**
+ * Interpret contentMetadata MENTION / REPLACE the way linejs'
+ * TalkMessage.getTextDecorations() does, but defensively: malformed
+ * JSON, out-of-range or overlapping spans are dropped instead of
+ * throwing, so one bad message cannot break the room.
+ */
+export function textDecorations(
+  text: string,
+  metadata: Record<string, string>,
+  selfMids: string[] = [],
+): TextDecoration[] | undefined {
+  interface Span { start: number; end: number; deco: Omit<TextDecoration, "text"> }
+  const spans: Span[] = [];
+  try {
+    const mention = metadata.MENTION ? JSON.parse(metadata.MENTION) : undefined;
+    for (const e of mention?.MENTIONEES ?? []) {
+      const start = parseInt(e.S, 10);
+      const end = parseInt(e.E, 10);
+      if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+      spans.push({
+        start,
+        end,
+        deco: {
+          mention: e.M
+            ? { mid: String(e.M), self: selfMids.includes(String(e.M)) }
+            : { all: Boolean(e.A), self: Boolean(e.A) },
+        },
+      });
+    }
+  } catch { /* malformed MENTION: plain text */ }
+  try {
+    const replace = metadata.REPLACE ? JSON.parse(metadata.REPLACE) : undefined;
+    for (const e of replace?.sticon?.resources ?? []) {
+      if (typeof e.S !== "number" || typeof e.E !== "number" || !e.productId || !e.sticonId) continue;
+      spans.push({
+        start: e.S,
+        end: e.E,
+        deco: {
+          emoji: {
+            productId: String(e.productId),
+            sticonId: String(e.sticonId),
+            url: `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${e.productId}/android/${e.sticonId}.png`,
+          },
+        },
+      });
+    }
+  } catch { /* malformed REPLACE: plain text */ }
+  if (!spans.length) return undefined;
+  spans.sort((a, b) => a.start - b.start || a.end - b.end);
+  const out: TextDecoration[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start < cursor || span.start < 0 || span.end > text.length || span.end <= span.start) continue;
+    if (span.start > cursor) out.push({ text: text.slice(cursor, span.start) });
+    out.push({ text: text.slice(span.start, span.end), ...span.deco });
+    cursor = span.end;
+  }
+  if (!out.length) return undefined;
+  if (cursor < text.length) out.push({ text: text.slice(cursor) });
+  return out;
+}
+
+/** Build MENTION / REPLACE contentMetadata for sending (linejs format). */
+export function buildDecorationMetadata(
+  text: string,
+  mentions: { mid: string; name: string }[] = [],
+  lineEmojis: { productId: string; sticonId: string }[] = [],
+): Record<string, string> {
+  const metadata: Record<string, string> = {};
+  if (mentions.length) {
+    const mentionees: { S: string; E: string; M: string }[] = [];
+    let searchFrom = 0;
+    for (const mention of mentions) {
+      const token = `@${mention.name}`;
+      const start = text.indexOf(token, searchFrom);
+      if (start < 0) continue;
+      mentionees.push({ S: String(start), E: String(start + token.length), M: mention.mid });
+      searchFrom = start + token.length;
+    }
+    if (mentionees.length) metadata.MENTION = JSON.stringify({ MENTIONEES: mentionees });
+  }
+  if (lineEmojis.length) {
+    const resources: Record<string, unknown>[] = [];
+    let searchFrom = 0;
+    for (const emoji of lineEmojis) {
+      const start = text.indexOf("(emoji)", searchFrom);
+      if (start < 0) break;
+      resources.push({
+        S: start,
+        E: start + "(emoji)".length,
+        productId: emoji.productId,
+        sticonId: emoji.sticonId,
+        version: 1,
+        resourceType: "STATIC",
+      });
+      searchFrom = start + "(emoji)".length;
+    }
+    if (resources.length) {
+      metadata.REPLACE = JSON.stringify({ sticon: { resources } });
+      metadata.STICON_OWNERSHIP = JSON.stringify([...new Set(lineEmojis.map((e) => e.productId))]);
+    }
+  }
+  return metadata;
 }
 
 export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions): MessageDto {
@@ -173,6 +283,23 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
     dto.replyToId = String(raw.relatedMessageId);
   }
   if (typeof raw.readCount === "number") dto.readByCount = raw.readCount;
+  if (kind === "text" && raw.text) {
+    dto.decorations = textDecorations(raw.text, metadata, options.selfMids ?? []);
+    if (!dto.decorations) delete dto.decorations;
+  }
+  if (kind === "flex") {
+    // FlexMeta: FLEX_JSON / ALT_TEXT / FLEX_VER in contentMetadata.
+    // FLEX_JSON may arrive as a JSON string (thrift map) or an object.
+    let contents: unknown;
+    const flexJson = (metadata as Record<string, unknown>).FLEX_JSON;
+    try {
+      contents = typeof flexJson === "string" ? JSON.parse(flexJson) : flexJson;
+    } catch {
+      contents = undefined;
+    }
+    dto.flex = { altText: metadata.ALT_TEXT ?? raw.text ?? "", contents };
+    if (!dto.text && dto.flex.altText) dto.text = dto.flex.altText;
+  }
   if (Array.isArray(raw.reactions) && raw.reactions.length) {
     dto.reactions = raw.reactions.map((reaction: LINETypes.Reaction) => {
       const rawType = reaction.reactionType as unknown;

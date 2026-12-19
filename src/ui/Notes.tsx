@@ -3,6 +3,7 @@
 // Routes: #/notes/:kind/:chatMid[/new|/:postId[/edit]] (see router.ts).
 import { useCallback, useEffect, useState } from "preact/hooks";
 import type { LineBackend, NoteCommentDto, NoteDto, NoteScope, ProfileDto } from "../backend/types";
+import { Icon } from "./icons";
 import { Avatar, EmptyState, ErrorBox, Spinner } from "./components";
 import { errText, formatDateLabel, formatTime } from "./format";
 import { navigate, noteEditPath, noteNewPath, notePath, notesPath } from "./router";
@@ -128,10 +129,10 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
   const header = (backLabel: string, back: () => void) => (
     <header class="notes-header">
       <button type="button" class="btn btn-ghost" onClick={back} aria-label="戻る">
-        ← {backLabel}
+        <Icon name="back" size={16} /> {backLabel}
       </button>
       <div class="room-title">
-        <span class="room-name">📝 ノート</span>
+        <span class="room-name"><Icon name="note" size={18} /> ノート</span>
         {title && <span class="room-sub">{title}</span>}
       </div>
       {view === "list" && (
@@ -219,9 +220,9 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                   disabled={busy}
                   onClick={toggleLike}
                 >
-                  {note.likedByMe ? "❤️" : "🤍"} いいね {note.likeCount}
+                  <Icon name="heart" size={14} /> いいね {note.likeCount}
                 </button>
-                <span class="muted">💬 コメント {note.commentCount}</span>
+                <span class="muted"><Icon name="comment" size={14} /> コメント {note.commentCount}</span>
                 {own && postId && (
                   <>
                     <button type="button" class="btn btn-ghost btn-small" onClick={() => navigate(noteEditPath(scope, postId))}>
@@ -295,7 +296,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
               <span class="note-card-title">{item.title}</span>
               <span class="note-card-body">{item.body}</span>
               <span class="note-card-meta">
-                {item.authorName} ・ {formatWhen(item.updatedAt)} ・ {item.likedByMe ? "❤️" : "🤍"} {item.likeCount} ・ 💬 {item.commentCount}
+                {item.authorName} ・ {formatWhen(item.updatedAt)} ・ <Icon name="heart" size={12} /> {item.likeCount} ・ <Icon name="comment" size={12} /> {item.commentCount}
               </span>
             </button>
           ))}

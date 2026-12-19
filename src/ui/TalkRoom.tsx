@@ -8,6 +8,10 @@ import type { ExtensionHost } from "../extensions/host";
 import { renderMarkdown } from "../extensions/markdown";
 import { toLineMessage, toSquareMessage } from "../extensions/normalize";
 import type { RenderMessageResult } from "../extensions/types";
+import { Picker } from "./Picker";
+import { FlexMessageView } from "./FlexMessage";
+import { Icon } from "./icons";
+import { useVirtualList } from "./virtual";
 
 export interface IncomingEvent { seq: number; event: BackendEvent }
 
@@ -36,14 +40,7 @@ interface Props {
 }
 
 const REACTIONS = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
-const EMOJIS = ["😀","😁","😂","🤣","😊","😍","😘","😎","🤔","😅","😭","😱","🥺","😴","🤗","👍","👎","👏","🙏","💪","❤️","💔","🔥","✨","🎉","🎂","🍺","🍜","☕","🌸","🐶","🐱","👀","💦","💤","✅","❌","❓","❗","💯"];
-// Sample stickers (package 1). Images load directly via <img>; failures fall back to the label.
-const SAMPLE_STICKERS = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({
-  packageId: "1",
-  stickerId: String(n),
-  label: `スタンプ${n}`,
-  imageUrl: `https://stickershop.line-scdn.net/stickershop/v1/sticker/${n}/android/sticker.png`,
-}));
+
 
 const KIND_LABEL: Record<string, string> = {
   image: "画像", video: "動画", audio: "音声", file: "ファイル",
@@ -61,7 +58,10 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [replyTo, setReplyTo] = useState<MessageDto | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [historyError, setHistoryError] = useState("");
+  const [selectedMentions, setSelectedMentions] = useState<{ mid: string; name: string }[]>([]);
+  const [pendingLineEmojis, setPendingLineEmojis] = useState<{ productId: string; sticonId: string }[]>([]);
+  const [cursorPos, setCursorPos] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const stickBottomRef = useRef(true);
   const lastSeqRef = useRef(incoming[incoming.length - 1]?.seq ?? 0);
@@ -139,17 +139,10 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     }
   }, [incoming, chatMid, backend, onRead, profile.mid, markReadThroughHooks]);
 
-  // Keep pinned to the bottom unless the user scrolled up.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el && stickBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [messages]);
-
-  const loadOlder = async () => {
+  const loadOlder = useCallback(async () => {
     if (!cursor || loadingOlder) return;
     setLoadingOlder(true);
-    const el = scrollRef.current;
-    const prevHeight = el?.scrollHeight ?? 0;
+    setHistoryError("");
     try {
       const page = kind === "square" ? await backend.listSquareMessages(chatMid, cursor) : await backend.listMessages(chatMid, cursor);
       stickBottomRef.current = false;
@@ -158,18 +151,44 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         return [...page.messages.filter((m) => !seen.has(m.id)), ...(prev ?? [])];
       });
       setCursor(page.nextCursor);
-      requestAnimationFrame(() => { if (el) el.scrollTop += el.scrollHeight - prevHeight; });
     } catch (e) {
-      setNotice(errText(e));
+      setHistoryError(errText(e));
     } finally {
       setLoadingOlder(false);
     }
-  };
+  }, [backend, chatMid, cursor, kind, loadingOlder]);
+  const loadOlderRef = useRef(loadOlder);
+  loadOlderRef.current = loadOlder;
+
+  // Virtualized message list: only the visible window + overscan is in
+  // the DOM. Heights are estimated by kind/text length, then measured.
+  const messageKeys = useMemo(() => (messages ?? []).map((m) => m.id), [messages]);
+  const estimateMessageHeight = useCallback((index: number) => {
+    const m = (messages ?? [])[index];
+    if (!m) return 64;
+    const prev = (messages ?? [])[index - 1];
+    const dateH = !prev || !sameDay(prev.createdAt, m.createdAt) ? 36 : 0;
+    if (m.kind === "system") return dateH + 36;
+    if (m.kind === "sticker") return dateH + 150;
+    if (m.kind === "flex") return dateH + 280;
+    if (["image", "video", "audio", "file"].includes(m.kind)) return dateH + 200;
+    const len = (m.text ?? "").length;
+    const lines = Math.max(1, Math.ceil(len / 28) + (m.text?.split("\n").length ?? 1) - 1);
+    return dateH + 52 + lines * 22 + ((m.reactions?.length ?? 0) > 0 ? 30 : 0);
+  }, [messages]);
+  const virtual = useVirtualList({
+    keys: messageKeys,
+    estimateHeight: estimateMessageHeight,
+    stickBottomRef,
+    onNearTop: () => { void loadOlderRef.current(); },
+    onScrollState: ({ atBottom }) => { stickBottomRef.current = atBottom; },
+  });
 
   const appendOwn = (m: MessageDto) => {
     stickBottomRef.current = true;
     setMessages((prev) => (prev?.some((x) => x.id === m.id) ? prev : [...(prev ?? []), m]));
   };
+
 
   const send = async () => {
     let body = text.trim();
@@ -190,9 +209,22 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         }
         if (verdict.action === "modify" && verdict.text !== undefined) body = verdict.text;
       }
-      const m = await backend.sendText(chatMid, body, replyTo ? { replyToId: replyTo.id } : undefined);
+      const mentions = selectedMentions.filter((mn) => body.includes(`@${mn.name}`));
+      const m = kind === "square"
+        ? await backend.sendSquareText(chatMid, body, {
+            ...(replyTo ? { replyToId: replyTo.id } : {}),
+            ...(mentions.length ? { mentions } : {}),
+            ...(pendingLineEmojis.length ? { lineEmojis: pendingLineEmojis } : {}),
+          })
+        : await backend.sendText(chatMid, body, {
+            ...(replyTo ? { replyToId: replyTo.id } : {}),
+            ...(mentions.length ? { mentions } : {}),
+            ...(pendingLineEmojis.length ? { lineEmojis: pendingLineEmojis } : {}),
+          });
       appendOwn(m);
       setText("");
+      setSelectedMentions([]);
+      setPendingLineEmojis([]);
       setReplyTo(null);
       textareaRef.current?.focus();
     } catch (e) {
@@ -226,6 +258,37 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     const next = text.slice(0, start) + emoji + text.slice(end);
     setText(next);
     requestAnimationFrame(() => { el.focus(); el.setSelectionRange(start + emoji.length, start + emoji.length); });
+  };
+
+  const insertLineEmoji = (productId: string, sticonId: string) => {
+    setPendingLineEmojis((prev) => [...prev, { productId, sticonId }]);
+    insertEmoji("(emoji)");
+  };
+
+  // Mention completion: "@query" immediately before the cursor.
+  const mentionQuery = useMemo(() => {
+    const before = text.slice(0, cursorPos);
+    const match = before.match(/@([^@\s]*)$/);
+    return match ? match[1] : null;
+  }, [text, cursorPos]);
+  const mentionCandidates = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const pool = kind === "square" ? (members ?? []) : friends;
+    const q = mentionQuery.toLowerCase();
+    return pool
+      .filter((u) => u.mid !== profile.mid && u.displayName.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [mentionQuery, kind, members, friends, profile.mid]);
+  const applyMention = (user: UserDto) => {
+    const before = text.slice(0, cursorPos).replace(/@([^@\s]*)$/, `@${user.displayName} `);
+    const next = before + text.slice(cursorPos);
+    setText(next);
+    setSelectedMentions((prev) => [...prev.filter((m) => m.mid !== user.mid), { mid: user.mid, name: user.displayName }]);
+    setCursorPos(before.length);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) { el.focus(); el.setSelectionRange(before.length, before.length); }
+    });
   };
 
   const act = async (fn: () => Promise<void>, failLabel: string) => {
@@ -297,10 +360,13 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     if (m.e2eeState === "failed" || m.e2eeState === "no-key") {
       return (
         <span class="e2ee-warning" role="alert">
-          ⚠ {m.e2eeState === "no-key" ? "復号鍵がなく、このメッセージを表示できません。" : "このメッセージを復号できませんでした。"}
+          <Icon name="errorItem" size={16} /> {m.e2eeState === "no-key" ? "復号鍵がなく、このメッセージを表示できません。" : "このメッセージを復号できませんでした。"}
           {m.text ? <span class="e2ee-raw">{m.text}</span> : null}
         </span>
       );
+    }
+    if (m.kind === "flex" && m.flex) {
+      return <FlexMessageView message={m} onNotice={setNotice} />;
     }
     if (m.kind === "sticker" && m.sticker) {
       return (
@@ -336,6 +402,31 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           </span>
         );
       }
+      if (!deco?.text && m.decorations?.length) {
+        return (
+          <span class="msg-text">
+            {badges}
+            {m.decorations.map((seg, i) => {
+              if (seg.emoji) {
+                return <img key={i} class="line-emoji-img" src={seg.emoji.url} alt={seg.text} loading="lazy" referrerPolicy="no-referrer" />;
+              }
+              if (seg.mention) {
+                return (
+                  <span
+                    key={i}
+                    class={`mention ${seg.mention.self ? "mention-self" : ""}`}
+                    role="button"
+                    tabIndex={0}
+                    title={seg.mention.all ? "全員へのメンション" : nameOf(seg.mention.mid ?? "")}
+                    onClick={() => setNotice(seg.mention?.all ? "@All（全員）" : nameOf(seg.mention?.mid ?? ""))}
+                  >{seg.text}</span>
+                );
+              }
+              return <span key={i}>{seg.text}</span>;
+            })}
+          </span>
+        );
+      }
       return <span class="msg-text">{badges}{deco?.text ?? m.text}</span>;
     }
     return <span class="msg-text muted">[{KIND_LABEL[m.kind] ?? m.kind}]</span>;
@@ -344,7 +435,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   return (
     <section class="talk-room" aria-label={title} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
       <header class="room-header">
-        <button type="button" class="btn btn-ghost room-back" onClick={onBack} aria-label="戻る">←</button>
+        <button type="button" class="btn btn-ghost room-back" onClick={onBack} aria-label="戻る"><Icon name="back" /></button>
         <Avatar name={title} pictureUrl={chat?.pictureUrl ?? avatarOf(chatMid)} size={36} />
         <div class="room-title">
           <span class="room-name">{title}</span>
@@ -361,19 +452,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         ))}
         {onOpenNotes && (
           <button type="button" class="btn btn-ghost btn-small room-notes-btn" onClick={onOpenNotes}>
-            📝 ノート
+            <Icon name="note" size={16} /> ノート
           </button>
         )}
       </header>
 
-      <div
-        class="room-scroll"
-        ref={scrollRef}
-        onScroll={(e) => {
-          const el = e.currentTarget as HTMLDivElement;
-          stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        }}
-      >
+      <div class="room-scroll" ref={virtual.scrollRef}>
         {error && <ErrorBox message={error} onRetry={() => void load()} />}
         {messages === null && <Spinner />}
         {cursor && (
@@ -383,10 +467,22 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             </button>
           </div>
         )}
+        {historyError && (
+          <div class="history-error" role="alert">
+            履歴を取得できませんでした: {historyError}{" "}
+            <button type="button" class="btn btn-ghost btn-small" onClick={() => void loadOlder()}>再試行</button>
+          </div>
+        )}
+        {!cursor && messages !== null && messages.length > 0 && (
+          <div class="history-end">これ以上前の履歴はありません</div>
+        )}
         {messages !== null && messages.length === 0 && !error && (
           <div class="empty-state">{tt("buddylist.chooseFriend.empty.desc", "トークを始めよう!")}</div>
         )}
-        {(messages ?? []).map((m, i) => {
+        <div class="virtual-spacer" style={{ height: virtual.range.totalHeight }}>
+          <div class="virtual-window" style={{ transform: `translateY(${virtual.range.offsetTop}px)` }}>
+        {(messages ?? []).slice(virtual.range.start, virtual.range.end).map((m, offset) => {
+          const i = virtual.range.start + offset;
           const prev = (messages ?? [])[i - 1];
           const showDate = !prev || !sameDay(prev.createdAt, m.createdAt);
           const own = m.fromMid === profile.mid;
@@ -395,14 +491,14 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           for (const r of m.reactions ?? []) reactionCounts.set(r.reaction, (reactionCounts.get(r.reaction) ?? 0) + 1);
           if (m.kind === "system") {
             return (
-              <div key={m.id}>
+              <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item">
                 {showDate && <div class="date-separator"><span>{formatDateLabel(m.createdAt)}</span></div>}
                 <div class="system-msg"><span>{m.text ?? ""}</span></div>
               </div>
             );
           }
           return (
-            <div key={m.id}>
+            <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item">
               {showDate && <div class="date-separator"><span>{formatDateLabel(m.createdAt)}</span></div>}
               <div class={`msg-row ${own ? "own" : "other"}`}>
                 {!own && <Avatar name={nameOf(m.fromMid)} pictureUrl={avatarOf(m.fromMid)} size={36} />}
@@ -418,7 +514,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                         {m.e2eeState === "decrypted" && <LockIcon title="Letter Sealingで復号済み" />}
                       </span>
                     )}
-                    <div class={`bubble ${own ? "bubble-own" : "bubble-other"} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""}`}>
+                    <div class={`bubble ${own ? "bubble-own" : "bubble-other"} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""} ${m.kind === "flex" && !m.unsent ? "bubble-flex" : ""}`}>
                       {m.replyToId && (
                         <div class="reply-quote">
                           <span class="reply-quote-name">{quoted ? nameOf(quoted.fromMid) : "返信先"}</span>
@@ -439,7 +535,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                       aria-label="メッセージ操作"
                       aria-expanded={menuFor === m.id}
                       onClick={() => setMenuFor(menuFor === m.id ? null : m.id)}
-                    >⋯</button>
+                    ><Icon name="more" /></button>
                   </div>
                   {reactionCounts.size > 0 && (
                     <div class="reactions">
@@ -489,25 +585,29 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             </div>
           );
         })}
+          </div>
+        </div>
       </div>
 
-      {notice && <div class="room-notice" role="alert">{notice}<button type="button" aria-label="閉じる" onClick={() => setNotice("")}>×</button></div>}
+      {notice && <div class="room-notice" role="alert">{notice}<button type="button" aria-label="閉じる" onClick={() => setNotice("")}><Icon name="close" size={16} /></button></div>}
 
-      {picker === "sticker" && (
-        <div class="picker" aria-label={tt("chat.btn.sticker", "スタンプ")}>
-          {SAMPLE_STICKERS.map((s) => (
-            <button key={s.stickerId} type="button" class="sticker-cell" onClick={() => void sendSticker(s.packageId, s.stickerId)}>
-              <img src={s.imageUrl} alt={s.label} loading="lazy" referrerPolicy="no-referrer"
-                onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
-              <span>{s.label}</span>
-            </button>
-          ))}
-        </div>
+      {picker !== "none" && (
+        <Picker
+          backend={backend}
+          mode={picker}
+          onSendSticker={(packageId, stickerId) => void sendSticker(packageId, stickerId)}
+          onInsertEmoji={insertEmoji}
+          onInsertLineEmoji={insertLineEmoji}
+        />
       )}
-      {picker === "emoji" && (
-        <div class="picker picker-emoji" aria-label={tt("chat.btn.emoji", "絵文字")}>
-          {EMOJIS.map((e) => (
-            <button key={e} type="button" class="emoji-cell" onClick={() => insertEmoji(e)}>{e}</button>
+
+      {mentionCandidates.length > 0 && (
+        <div class="mention-complete" role="listbox" aria-label="メンション候補">
+          {mentionCandidates.map((u) => (
+            <button key={u.mid} type="button" role="option" aria-selected="false" onClick={() => applyMention(u)}>
+              <Avatar name={u.displayName} pictureUrl={u.pictureUrl} size={28} />
+              <span>{u.displayName}</span>
+            </button>
           ))}
         </div>
       )}
@@ -515,24 +615,30 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       {replyTo && (
         <div class="reply-banner">
           <span class="reply-banner-text">返信: {nameOf(replyTo.fromMid)}「{replyTo.text ?? `[${KIND_LABEL[replyTo.kind] ?? replyTo.kind}]`}」</span>
-          <button type="button" aria-label="返信をキャンセル" onClick={() => setReplyTo(null)}>×</button>
+          <button type="button" aria-label="返信をキャンセル" onClick={() => setReplyTo(null)}><Icon name="close" size={16} /></button>
         </div>
       )}
 
       <div class="composer">
         <button type="button" class={`btn btn-ghost composer-btn ${picker === "sticker" ? "active" : ""}`}
           aria-label={tt("chat.btn.sticker", "スタンプ")} aria-expanded={picker === "sticker"}
-          onClick={() => setPicker(picker === "sticker" ? "none" : "sticker")}>☺</button>
+          onClick={() => setPicker(picker === "sticker" ? "none" : "sticker")}><Icon name="sticker" /></button>
         <button type="button" class={`btn btn-ghost composer-btn ${picker === "emoji" ? "active" : ""}`}
           aria-label={tt("chat.btn.emoji", "絵文字")} aria-expanded={picker === "emoji"}
-          onClick={() => setPicker(picker === "emoji" ? "none" : "emoji")}>😀</button>
+          onClick={() => setPicker(picker === "emoji" ? "none" : "emoji")}><Icon name="emoji" /></button>
         <textarea
           ref={textareaRef}
           class="composer-input"
           rows={1}
           value={text}
           placeholder={tt("chat.input.placeholder", "メッセージを入力")}
-          onInput={(e) => setText((e.currentTarget as HTMLTextAreaElement).value)}
+          onInput={(e) => {
+            const el = e.currentTarget as HTMLTextAreaElement;
+            setText(el.value);
+            setCursorPos(el.selectionStart ?? el.value.length);
+          }}
+          onClick={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}
+          onKeyUp={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}
           onKeyDown={onKeyDown}
           onFocus={(e) => {
             const el = e.currentTarget as HTMLTextAreaElement;
@@ -540,7 +646,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           }}
         />
         <button type="button" class="btn btn-primary composer-send" disabled={!text.trim() || sending} onClick={() => void send()}>
-          {sending ? "送信中" : "送信"}
+          {sending ? "送信中" : <><Icon name="send" size={16} /> 送信</>}
         </button>
       </div>
       <div class="composer-hint">

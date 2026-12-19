@@ -1,5 +1,7 @@
-import { useMemo, useState } from "preact/hooks";
-import type { ChatDto, ProfileDto, UserDto } from "../backend/types";
+import { useCallback, useMemo, useState } from "preact/hooks";
+import { applyChatSort, type ChatDto, type ChatSortMode, type ProfileDto, type UserDto } from "../backend/types";
+import { useVirtualList } from "./virtual";
+import { Icon } from "./icons";
 import type { ExtensionHost } from "../extensions/host";
 import { Avatar, EmptyState, ErrorBox, SearchBox, Spinner, UnreadBadge, searchPlaceholder } from "./components";
 import { formatListTime, tt } from "./format";
@@ -25,6 +27,9 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
       : friends;
     return [...list].sort((a, b) => a.displayName.localeCompare(b.displayName, "ja"));
   }, [friends, query]);
+  const friendKeys = useMemo(() => filtered.map((f) => f.mid), [filtered]);
+  const estimateFriend = useCallback(() => 72, []);
+  const virtual = useVirtualList({ keys: friendKeys, estimateHeight: estimateFriend });
 
   return (
     <section class="list-pane" aria-label={tt("menu.menubar.view.friend", "友だち")}>
@@ -38,12 +43,14 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
         </span>
       </button>
       <div class="list-section-label">{tt("menu.menubar.view.friend", "友だち")} {friends ? friends.length : ""}</div>
-      <div class="list-scroll">
+      <div class="list-scroll" ref={virtual.scrollRef}>
         {error && <ErrorBox message={error} onRetry={onRetry} />}
         {!friends && !error && <Spinner />}
         {friends && filtered.length === 0 && <EmptyState text={query ? tt("chat.msg.search.result.noResult", "検索結果がありません") : "友だちがいません"} />}
-        {filtered.map((f) => (
-          <div key={f.mid} class={`list-row ${activeMid === f.mid ? "active" : ""}`}>
+        <div class="virtual-spacer" style={{ height: virtual.range.totalHeight }}>
+          <div class="virtual-window" style={{ transform: `translateY(${virtual.range.offsetTop}px)` }}>
+        {filtered.slice(virtual.range.start, virtual.range.end).map((f) => (
+          <div key={f.mid} ref={virtual.measureRef(f.mid)} class={`list-row ${activeMid === f.mid ? "active" : ""}`}>
             <button type="button" class="list-row-button" onClick={() => onOpenChat(f.mid)}>
               <Avatar name={f.displayName} pictureUrl={f.pictureUrl} />
               <span class="list-row-main">
@@ -63,6 +70,8 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
             </button>
           </div>
         ))}
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -76,31 +85,61 @@ interface ChatsProps {
   onOpenChat: (mid: string) => void;
 }
 
+const SORT_MODE_KEY = "linejs-app:chatSortMode";
+export function loadChatSortMode(): ChatSortMode {
+  try {
+    const v = localStorage.getItem(SORT_MODE_KEY);
+    if (v === "unread" || v === "recent" || v === "unreadOnly") return v;
+  } catch { /* ignore */ }
+  return "unread";
+}
+
 export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat }: ChatsProps) {
   const [query, setQuery] = useState("");
+  const [sortMode, setSortMode] = useState<ChatSortMode>(() => loadChatSortMode());
+  const changeSort = (mode: ChatSortMode) => {
+    setSortMode(mode);
+    try { localStorage.setItem(SORT_MODE_KEY, mode); } catch { /* ignore */ }
+  };
   const filtered = useMemo(() => {
     if (!chats) return [];
     const q = query.trim().toLowerCase();
     const list = q
       ? chats.filter((c) => c.name.toLowerCase().includes(q) || (c.lastMessageText ?? "").toLowerCase().includes(q))
       : chats;
-    return [...list].sort((a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false) || (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
-  }, [chats, query]);
+    return applyChatSort(list, sortMode);
+  }, [chats, query, sortMode]);
+  const chatKeys = useMemo(() => filtered.map((c) => c.mid), [filtered]);
+  const estimateChat = useCallback(() => 76, []);
+  const virtual = useVirtualList({ keys: chatKeys, estimateHeight: estimateChat });
 
   return (
     <section class="list-pane" aria-label={tt("menu.menubar.view.chat", "トーク")}>
       <header class="list-header"><h1>{tt("menu.menubar.view.chat", "トーク")}</h1></header>
       <SearchBox value={query} onInput={setQuery} placeholder={tt("chatlist.search.hint.chatList", "トークルーム検索")} />
-      <div class="list-scroll">
+      <div class="sort-switch" role="tablist" aria-label="並び順">
+        {([
+          ["unread", "未読順"],
+          ["recent", "最終更新順"],
+          ["unreadOnly", "未読のみ"],
+        ] as [ChatSortMode, string][]).map(([mode, label]) => (
+          <button key={mode} type="button" role="tab" aria-selected={sortMode === mode}
+            class={sortMode === mode ? "active" : ""} onClick={() => changeSort(mode)}>{label}</button>
+        ))}
+      </div>
+      <div class="list-scroll" ref={virtual.scrollRef}>
         {error && <ErrorBox message={error} onRetry={onRetry} />}
         {!chats && !error && <Spinner />}
-        {chats && filtered.length === 0 && <EmptyState text={query ? tt("chat.msg.search.result.noResult", "検索結果がありません") : "トークがありません"} />}
-        {filtered.map((c) => (
-          <button key={c.mid} type="button" class={`list-row list-row-button chat-row ${activeMid === c.mid ? "active" : ""}`} onClick={() => onOpenChat(c.mid)}>
+        {chats && filtered.length === 0 && <EmptyState text={query ? tt("chat.msg.search.result.noResult", "検索結果がありません") : sortMode === "unreadOnly" ? "未読のトークはありません" : "トークがありません"} />}
+        <div class="virtual-spacer" style={{ height: virtual.range.totalHeight }}>
+          <div class="virtual-window" style={{ transform: `translateY(${virtual.range.offsetTop}px)` }}>
+        {filtered.slice(virtual.range.start, virtual.range.end).map((c) => (
+          <div key={c.mid} ref={virtual.measureRef(c.mid)} class="virtual-item">
+          <button type="button" class={`list-row list-row-button chat-row ${activeMid === c.mid ? "active" : ""}`} onClick={() => onOpenChat(c.mid)}>
             <Avatar name={c.name} pictureUrl={c.pictureUrl} size={52} />
             <span class="list-row-main">
               <span class="list-row-name">
-                {c.pinned && <span class="pin-mark" title="ピン留め">📌</span>}
+                {c.pinned && <span class="pin-mark" title="ピン留め"><Icon name="pin" size={14} /></span>}
                 {c.name}
                 {c.memberCount != null && c.type !== "user" && <span class="member-count">{c.memberCount}</span>}
               </span>
@@ -111,7 +150,10 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat }: Chat
               <UnreadBadge count={c.unreadCount} />
             </span>
           </button>
+          </div>
         ))}
+          </div>
+        </div>
       </div>
     </section>
   );
