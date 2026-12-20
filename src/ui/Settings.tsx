@@ -8,6 +8,7 @@ import { navigate } from "./router";
 import { Avatar } from "./components";
 import { ExtensionsPage } from "./Extensions";
 import { DebugLogPage } from "./DebugLog";
+import { StorageTransferPage } from "./StorageTransfer";
 import type { ExtensionHost } from "../extensions/host";
 import { errText, tt } from "./format";
 import { APP_VERSION } from "../version";
@@ -34,6 +35,7 @@ const NAV: { id: SettingsTab; label: () => string }[] = [
   { id: "connection", label: () => "接続設定" },
   { id: "extensions", label: () => "拡張機能" },
   { id: "debug", label: () => "ログ" },
+  { id: "storage", label: () => "storage" },
 ];
 
 const DEVICES: DeviceKind[] = ["IOSIPAD", "DESKTOPWIN", "DESKTOPMAC", "ANDROIDSECONDARY"];
@@ -235,6 +237,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
 
         {tab === "extensions" && <ExtensionsPage host={extHost} />}
         {tab === "debug" && <DebugLogPage />}
+        {tab === "storage" && <StorageTransferPage backend={backend} />}
 
         {tab === "connection" && (
           <div class="settings-pane setting-group">

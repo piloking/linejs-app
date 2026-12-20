@@ -6,6 +6,8 @@ export type DeviceKind = "IOSIPAD" | "DESKTOPWIN" | "DESKTOPMAC" | "ANDROIDSECON
 export type LegyMode = "auto" | "always" | "never";
 export type LoginV3Mode = "follow" | "on" | "off";
 export type ObsMode = "disabled" | "proxy" | "direct";
+/** storage import: replace = drop all existing keys first, merge = overwrite same keys only. */
+export type StorageImportMode = "replace" | "merge";
 
 /**
  * OBS transfer progress. `loaded`/`total` are bytes when known (upload via
@@ -349,6 +351,18 @@ export interface LineBackend {
   getRawData?(target: RawTarget): Promise<unknown>;
   downloadMedia(message: MessageDto, options?: MediaTransferOptions): Promise<Blob>;
   uploadMedia(chatMid: string, file: File, options?: MediaTransferOptions): Promise<MessageDto>;
+  /**
+   * All persisted storage entries, authToken / refreshToken / E2EE keys
+   * included (設定 > storage export). Credential material: the UI warns
+   * before download and values must never be logged.
+   */
+  exportStorage(): Promise<Record<string, unknown>>;
+  /**
+   * Import storage entries (already format-validated by the UI layer).
+   * Returns the number of imported keys. Caller should reload the app
+   * afterwards so the session is rebuilt from the imported values.
+   */
+  importStorage(entries: Record<string, unknown>, mode: StorageImportMode): Promise<number>;
   subscribe(handler: (event: BackendEvent) => void): () => void;
   dispose(): void;
 }

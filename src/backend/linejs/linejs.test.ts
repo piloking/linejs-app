@@ -30,6 +30,36 @@ describe("BrowserStorage", () => {
     await storage.clear();
     expect(await storage.get("expire")).toBeUndefined();
   });
+
+  it("exports all entries and imports with replace / merge", async () => {
+    const storage = new BrowserStorage();
+    await storage.clear();
+    await storage.set("authToken", "token-value");
+    await storage.set("reqseq", { talk: 3 });
+    await storage.set("stale", "old");
+    expect(await storage.entries()).toEqual({
+      authToken: "token-value",
+      reqseq: { talk: 3 },
+      stale: "old",
+    });
+
+    // merge: same keys overwritten, other existing keys kept.
+    expect(await storage.importEntries({ authToken: "new-token", expire: 99 }, "merge")).toBe(2);
+    expect(await storage.entries()).toEqual({
+      authToken: "new-token",
+      reqseq: { talk: 3 },
+      stale: "old",
+      expire: 99,
+    });
+
+    // replace: everything not in the import is dropped.
+    expect(await storage.importEntries({ authToken: "restored", list: [1, "a", null] }, "replace")).toBe(2);
+    expect(await storage.entries()).toEqual({
+      authToken: "restored",
+      list: [1, "a", null],
+    });
+    await storage.clear();
+  });
 });
 
 describe("fetch rewriting", () => {

@@ -37,6 +37,7 @@ import type {
   SquareChatDto,
   SquareDto,
   StickerPackageDto,
+  StorageImportMode,
   UserDto,
 } from "../types";
 import {
@@ -139,6 +140,17 @@ export class LinejsBackend implements LineBackend {
   }
 
   // ------------------------------------------------------------- plumbing ---
+
+  async exportStorage(): Promise<Record<string, unknown>> {
+    return this.#storage.entries();
+  }
+
+  async importStorage(
+    entries: Record<string, unknown>,
+    mode: StorageImportMode,
+  ): Promise<number> {
+    return this.#storage.importEntries(entries, mode);
+  }
 
   subscribe(handler: (event: BackendEvent) => void): () => void {
     this.#handlers.add(handler);

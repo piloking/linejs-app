@@ -28,9 +28,11 @@ import {
   type SquareChatDto,
   type SquareDto,
   type StickerPackageDto,
+  type StorageImportMode,
   type UserDto,
 } from "./types";
 import { buildDecorationMetadata, textDecorations } from "./linejs/dto";
+import { BrowserStorage } from "./linejs/storage";
 
 export interface MockBackendOptions {
   /** Delay before the QR login PIN is shown. Default 1200ms. */
@@ -139,6 +141,8 @@ export class MockBackend implements LineBackend {
   private readonly fetchFn: typeof fetch;
 
   private session: SessionState = { status: "logged-out" };
+  /** Same BrowserStorage as the real backend, so 設定 > storage works in mock QA. */
+  private readonly storage = new BrowserStorage();
   private handlers = new Set<(event: BackendEvent) => void>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private pendingLoginRejects = new Set<(err: Error) => void>();
@@ -1099,6 +1103,17 @@ export class MockBackend implements LineBackend {
   }
 
   // ---- events / lifecycle -------------------------------------------------
+
+  async exportStorage(): Promise<Record<string, unknown>> {
+    return this.storage.entries();
+  }
+
+  async importStorage(
+    entries: Record<string, unknown>,
+    mode: StorageImportMode,
+  ): Promise<number> {
+    return this.storage.importEntries(entries, mode);
+  }
 
   subscribe(handler: (event: BackendEvent) => void): () => void {
     this.handlers.add(handler);

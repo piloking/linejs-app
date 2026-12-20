@@ -538,6 +538,21 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   権限は削除。バッジ/通知/ダウンロード/sticker cache/LIFF bridgeは
   従来通り。
 
+## 2026-12-21 追加（v0.8.3）
+
+- **storageのJSONエクスポート/インポート**（設定 > storage）:
+  linejsのstorage（IndexedDB直接保存 / localStorageフォールバック）
+  全キーを、authToken・refreshToken・E2EE鍵込みでJSONファイルへ
+  エクスポートし、取り込みもできる。形式は
+  `{format:"linejs-app-storage", version:1, exportedAt, appVersion, entries}`
+  （インポートは素のentriesオブジェクトも可）。両方向とも
+  「認証情報を平文で含む」警告を表示し、確認してから実行する。
+  インポートは形式検証（JSON・format/version・キー/値の形、
+  `__proto__`等は拒否、16MB上限）を通らないファイルを取り込まない。
+  取り込み方法は全置換（既存を全て消してから取り込む、既定・推奨）と
+  上書きマージ（同じキーは上書き、他は残す）から選択。取り込み後は
+  再読み込みで反映。値は画面・ログに出さない。
+
 ## 既知の制限
 
 - OBS: Chrome拡張版は `host_permissions` で直接通信（既定direct）。

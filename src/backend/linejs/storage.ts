@@ -13,6 +13,7 @@
 // plus our own "authToken" entry. Nothing here logs values.
 
 import { BaseStorage, type Storage } from "@evex-dev/linejs/storage";
+import type { StorageImportMode } from "./storage-transfer";
 
 const DB_NAME = "linejs-app";
 const STORE_NAME = "linejs-storage";
@@ -40,6 +41,8 @@ interface KvBackend {
   delete(key: string): Promise<void>;
   clear(): Promise<void>;
   entries(): Promise<[string, Value][]>;
+  /** replace: drop everything first. merge: overwrite same keys only. */
+  importEntries(entries: [string, Value][], mode: StorageImportMode): Promise<void>;
 }
 
 class IndexedDbBackend implements KvBackend {
@@ -113,6 +116,20 @@ class IndexedDbBackend implements KvBackend {
       tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
     });
   }
+
+  async importEntries(entries: [string, Value][], mode: StorageImportMode): Promise<void> {
+    const db = await this.#open();
+    // One transaction: replace (clear + puts) is atomic.
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      if (mode === "replace") store.clear();
+      for (const [key, value] of entries) store.put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+    });
+  }
 }
 
 class LocalStorageBackend implements KvBackend {
@@ -148,6 +165,21 @@ class LocalStorageBackend implements KvBackend {
     }
     return out;
   }
+  async importEntries(entries: [string, Value][], mode: StorageImportMode): Promise<void> {
+    // Snapshot first so a quota error mid-import rolls back instead of
+    // leaving a half-replaced storage (which could lose the authToken).
+    const before = await this.entries();
+    try {
+      if (mode === "replace") await this.clear();
+      for (const [key, value] of entries) await this.set(key, value);
+    } catch (e) {
+      await this.clear().catch(() => {});
+      for (const [key, value] of before) {
+        try { await this.set(key, value); } catch { /* best effort */ }
+      }
+      throw e;
+    }
+  }
 }
 
 class MemoryBackend implements KvBackend {
@@ -166,6 +198,10 @@ class MemoryBackend implements KvBackend {
   }
   async entries(): Promise<[string, Value][]> {
     return [...this.#map.entries()];
+  }
+  async importEntries(entries: [string, Value][], mode: StorageImportMode): Promise<void> {
+    if (mode === "replace") this.#map.clear();
+    for (const [key, value] of entries) this.#map.set(key, value);
   }
 }
 
@@ -240,6 +276,27 @@ export class BrowserStorage extends BaseStorage {
   async clear(): Promise<void> {
     const backend = await this.#resolveBackend();
     await backend.clear();
+  }
+
+  /** All entries (export; includes authToken / E2EE keys — see UI warning). */
+  async entries(): Promise<Record<string, Value>> {
+    const backend = await this.#resolveBackend();
+    return Object.fromEntries(await backend.entries());
+  }
+
+  /**
+   * Import previously exported entries. "replace" drops every existing
+   * key first (restore semantics); "merge" overwrites same keys and
+   * keeps the rest. Returns the number of imported keys.
+   */
+  async importEntries(
+    entries: Record<string, unknown>,
+    mode: StorageImportMode,
+  ): Promise<number> {
+    const backend = await this.#resolveBackend();
+    const list = Object.entries(entries) as [string, Value][];
+    await backend.importEntries(list, mode);
+    return list.length;
   }
 
   async migrate(storage: BaseStorage): Promise<void> {
