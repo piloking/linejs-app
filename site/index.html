@@ -19,21 +19,42 @@
 <h1>linejs-app ブックマークレット</h1>
 <p>LINE Chrome拡張UIのPreact再実装（バックエンドはlinejs）を、
 <code>legy-jp.line-apps.com</code> のHTMLエラーページ上で起動するための
-ブックマークレット配布ページです。バージョン: <strong>__VERSION__</strong></p>
+ブックマークレット配布ページです。現在の最新版:
+<strong>__VERSION__</strong></p>
 
-<h2>登録</h2>
-<p>下のリンクをブックマークバーへドラッグ＆ドロップしてください。</p>
-<p><a class="drag" href="__LOADER_HREF__">linejs-app __VERSION__</a></p>
+<h2>登録（最新版）</h2>
+<p>下のリンクをブックマークバーへドラッグ＆ドロップしてください。
+通常はこれで十分です: クリックのたびに固定URL
+<code>__BUNDLE_URL__</code> の最新版bundleをキャッシュ回避付きで
+読み込むので、更新のたびにブックマークを登録し直す必要は
+ありません（常に最新版が入ります）。</p>
+<p><a class="drag" href="__LOADER_HREF__">linejs-app 最新版</a></p>
 <p class="note">ドラッグできない場合は、下の文字列（通常の
 <code>javascript:</code> URL）をコピーして、ブックマークのURL欄に貼り付けてください。</p>
 <textarea rows="5" readonly onclick="this.select()">__LOADER_HREF__</textarea>
+
+<h2>固定版（切り戻し・固定用）</h2>
+<p>特定のバージョンに固定したい場合や、最新版で問題が出て
+切り戻したい場合は、こちらを使ってください。固定版は
+version付きbundle（現行は <code>__PINNED_BUNDLE_URL__</code>）を
+読み込み、更新されません。</p>
+<p><a class="drag" href="__PINNED_LOADER_HREF__">linejs-app __VERSION__ 固定版</a></p>
+<textarea rows="5" readonly onclick="this.select()">__PINNED_LOADER_HREF__</textarea>
+<details>
+<summary>過去バージョンの固定版一覧</summary>
+<p class="note">各リンクをブックマークバーへドラッグ＆ドロップしてください。</p>
+<ul>
+__PINNED_LOADERS__
+</ul>
+</details>
 
 <h2>使い方</h2>
 <ol>
   <li><code>https://legy-jp.line-apps.com/sn</code> など、起動ホストの
       HTMLエラーページを開く。</li>
   <li>登録したブックマークをクリックするとアプリが起動する
-      （bundle: <code>__BUNDLE_URL__</code>）。</li>
+      （最新版bundle: <code>__BUNDLE_URL__</code>。固定版で登録した
+      場合はそのバージョンのbundle）。</li>
   <li>もう一度クリックすると閉じて元のページに戻る。</li>
 </ol>
 
@@ -61,6 +82,11 @@
 
 <h2>仕組み・注意</h2>
 <ul>
+  <li>最新版loaderは固定名bundle（<code>linejs-app.js</code>）を
+      毎回キャッシュ回避クエリ付きで読み込むため、配信側で
+      そのファイルを差し替えるだけで登録済みブックマークレットに
+      最新版が入る。version付きbundleも残すので、固定版や
+      旧ブックマークレットはそのまま動き続ける。</li>
   <li>loaderはclassic scriptタグを生成してbundleを読み込むため、
       配信側にCORSヘッダは不要（GitHub Pagesは通常
       <code>Access-Control-Allow-Origin: *</code> を返すが、それに依存しない）。</li>

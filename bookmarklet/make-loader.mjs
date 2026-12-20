@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Generate bookmarklet/loader.txt: a one-line `javascript:` URL that loads
-// the hosted, versioned bookmarklet bundle.
+// the hosted bookmarklet bundle. By default it loads the fixed-name
+// latest bundle (linejs-app.js), so a registered bookmarklet always runs
+// the newest release without re-registering; pass a versioned bundle URL
+// (--bundle-url) to pin a specific version.
 //
 // Usage:
 //   node bookmarklet/make-loader.mjs [--bundle-url <url>] [--out <path>]
@@ -20,21 +23,39 @@
 // Output format: plain `javascript:` URL with the readable loader
 // code as-is (returned to the normal form 2026-12-20).
 //
-// Default bundle URL assumes GitHub Pages hosting:
-//   https://piloking.github.io/linejs-app/linejs-app-<version>.js
-// Override with --bundle-url / BUNDLE_URL. Each click cache-busts with a
-// timestamp so the bundle re-executes and its mount() toggles on/off.
-import { readFileSync, writeFileSync } from "node:fs";
+// Default bundle URL assumes GitHub Pages hosting and points at the
+// fixed-name latest bundle:
+//   https://piloking.github.io/linejs-app/linejs-app.js
+// (build-pages.mjs copies each release bundle to that name in addition
+// to the versioned linejs-app-<version>.js, which stays for pinned /
+// rollback bookmarklets.) Override with --bundle-url / BUNDLE_URL, e.g.
+// a versioned URL to pin. Each click cache-busts with a timestamp so
+// the fixed-name URL never serves a stale cached bundle, the bundle
+// re-executes, and its mount() toggles on/off.
+import { writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, "..");
 
 export const PAGES_BASE_URL = "https://piloking.github.io/linejs-app";
 
-export function defaultBundleUrl(version) {
+/** Fixed-name bundle URL that always serves the latest release. */
+export const LATEST_BUNDLE_URL = `${PAGES_BASE_URL}/linejs-app.js`;
+
+/** Versioned (pinned) bundle URL for a specific release. */
+export function versionedBundleUrl(version) {
   return `${PAGES_BASE_URL}/linejs-app-${version}.js`;
+}
+
+/**
+ * Default bundle URL: the fixed-name latest bundle, so the default
+ * loader always picks up the newest release. The version argument is
+ * accepted (and ignored) for callers written against the old
+ * versioned-default signature.
+ */
+export function defaultBundleUrl(_version) {
+  return LATEST_BUNDLE_URL;
 }
 
 /** Loader code (plain, readable). */
@@ -67,20 +88,14 @@ function argValue(name) {
 }
 
 function main() {
-  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
-  const version = pkg.version ?? "0.1.0";
   const bundleUrl =
-    argValue("--bundle-url") ?? process.env.BUNDLE_URL ?? defaultBundleUrl(version);
+    argValue("--bundle-url") ?? process.env.BUNDLE_URL ?? defaultBundleUrl();
   const outPath = resolve(argValue("--out") ?? join(here, "loader.txt"));
 
   if (!/^https:\/\//.test(bundleUrl) && !/^http:\/\/(127\.0\.0\.1|localhost)(:|\/)/.test(bundleUrl)) {
     console.error(`bundle URL must be https:// (or http://127.0.0.1 for local dev): ${bundleUrl}`);
     process.exit(1);
   }
-  if (!bundleUrl.includes(version)) {
-    console.warn(`warning: bundle URL does not contain version ${version}: ${bundleUrl}`);
-  }
-
   const loader = buildLoader(bundleUrl);
   writeFileSync(outPath, loader + "\n");
   console.log(`wrote ${outPath} (plain javascript: form)`);

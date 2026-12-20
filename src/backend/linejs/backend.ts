@@ -60,8 +60,7 @@ import {
   resolveEndpoint,
   type ObsTransferControl,
 } from "./fetch";
-import { NoteApi } from "./note";
-import { EncryptedAccessTokenManager } from "./obs-token";
+import { NoteAdapter } from "./note";
 import {
   applySquareEvent,
   createSquareSyncState,
@@ -119,21 +118,12 @@ export class LinejsBackend implements LineBackend {
   #squareSyncInFlight: Promise<void> | null = null;
   #squareSyncOwnerMid = "";
   /** Talk sync (/SYNC4) polling fallback revision; null = not baselined. */
-  #noteApi: NoteApi | null = null;
+  #noteApi: NoteAdapter | null = null;
   /** Progress/cancel plumbing for the OBS transfer in flight (fetch.ts). */
   #obsControl: ObsTransferControl = createObsTransferControl();
-  /**
-   * OBS encrypted access tokens (obs-token.ts). The acquire callback
-   * reads #base at call time; the RPC itself goes through the same
-   * custom fetch on a non-OBS path, so there is no recursion. Shared
-   * across client rebuilds like #obsControl; cleared on logout,
-   * transport change and dispose. Memory-only, never logged.
-   */
-  #obsTokens = new EncryptedAccessTokenManager(async (featureType) => {
-    const base = this.#base;
-    if (!base?.authToken) throw new Error("ログインしていません");
-    return base.talk.acquireEncryptedAccessToken({ featureType });
-  });
+  // OBS encrypted access tokens live in linejs (base.obs): issuance,
+  // ttl-margin pre-renewal and 401 renew+retry are handled there, so
+  // fetch.ts only does OBS gating/routing/progress.
 
   constructor(settings: ConnectionSettings) {
     this.#settings = settings;
@@ -208,10 +198,7 @@ export class LinejsBackend implements LineBackend {
       device: settings.device as Device,
       endpoint: resolveEndpoint(settings).host,
       storage: this.#storage,
-      fetch: createLineFetch(settings, this.#obsControl, {
-        getToken: (featureType) => this.#obsTokens.get(featureType),
-        renewToken: (featureType) => this.#obsTokens.renew(featureType),
-      }),
+      fetch: createLineFetch(settings, this.#obsControl),
       legy: {
         encrypted: this.#legyEncrypted(),
         endpoint: settings.legyEndpoint.trim() || undefined,
@@ -228,7 +215,7 @@ export class LinejsBackend implements LineBackend {
     base.on("end", () => {
       // NOT_AUTHORIZED_DEVICE: the session is gone server-side.
       if (this.#base === base) {
-        this.#obsTokens.clear();
+        base.obs.clearEncryptedAccessTokens();
         this.#stopListen();
         void this.#storage.delete(AUTH_TOKEN_KEY).catch(() => {});
         this.#setSession({ status: "logged-out" });
@@ -269,7 +256,7 @@ export class LinejsBackend implements LineBackend {
     this.#settings = settings;
     if (transportChanged) {
       this.#noteApi?.clearTokens();
-      this.#obsTokens.clear();
+      this.#base?.obs.clearEncryptedAccessTokens();
     }
     if (!transportChanged || !this.#base) return;
     // Endpoint/device/legy/OBS-fetch are constructor-time in linejs, so the
@@ -290,7 +277,7 @@ export class LinejsBackend implements LineBackend {
 
   dispose(): void {
     this.#noteApi?.clearTokens();
-    this.#obsTokens.clear();
+    this.#base?.obs.clearEncryptedAccessTokens();
     this.#stopListen();
     this.#generation++;
     this.#handlers.clear();
@@ -404,7 +391,7 @@ export class LinejsBackend implements LineBackend {
 
   async logout(): Promise<void> {
     this.#noteApi?.clearTokens();
-    this.#obsTokens.clear();
+    this.#base?.obs.clearEncryptedAccessTokens();
     this.#stopListen();
     this.#generation++;
     // Drop tokens; keep certs/E2EE keys so the next login on this device
@@ -1146,21 +1133,15 @@ export class LinejsBackend implements LineBackend {
 
   // ----------------------------------------------------------------- notes ---
 
-  #notes(): NoteApi {
+  #notes(): NoteAdapter {
     this.#requireReady();
     if (!this.#noteApi) {
-      this.#noteApi = new NoteApi({
-        settings: () => this.#settings,
-        issueChannelToken: async (channelId) => {
-          const base = this.#requireReady();
-          const res = await base.channel.issueChannelToken({ channelId });
-          return (res as { token?: string })?.token ?? "";
-        },
-        fetchFn: (url, init) => this.#requireReady().fetch(url, init),
+      // Wire details are linejs' Timeline note API; this is only the
+      // NoteDto (title+body) adapter over base.timeline.
+      this.#noteApi = new NoteAdapter({
+        timeline: () => this.#requireReady().timeline,
         profileMid: () => this.#base?.profile?.mid ?? "",
         profileName: () => this.#base?.profile?.displayName ?? "",
-        systemType: () => this.#ensureClient().request.systemType,
-        userAgent: () => this.#ensureClient().request.userAgent,
       });
     }
     return this.#noteApi;

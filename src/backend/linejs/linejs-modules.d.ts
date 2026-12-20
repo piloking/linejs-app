@@ -7,11 +7,13 @@
 // ambient modules to expose members.
 
 declare module "@evex-dev/linejs/base" {
-  export { BaseClient, continueRequest } from "../../../vendor/linejs/base/mod.ts";
+  export { BaseClient, continueRequest, Timeline } from "../../../vendor/linejs/base/mod.ts";
   export type {
     ClientInit,
     Device,
     FetchLike,
+    NoteComment,
+    NotePost,
   } from "../../../vendor/linejs/base/mod.ts";
 }
 

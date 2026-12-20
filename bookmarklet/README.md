@@ -30,10 +30,14 @@
 
 ## 配信（GitHub Pages想定）
 
-配信URLは `https://piloking.github.io/linejs-app/` 配下を想定し、
-version付きbundleファイル名（例 `linejs-app-0.1.0.js`）で置く。
-loaderの既定読み込み先もこの想定URL
-（`--bundle-url` / `BUNDLE_URL` で差し替え可能）。
+配信URLは `https://piloking.github.io/linejs-app/` 配下。
+loaderの既定読み込み先は固定名の最新bundle `linejs-app.js`
+（v0.8.5〜。登録済みブックマークレットが再登録なしで常に
+最新版になる。クリックごとのキャッシュ回避クエリ付き）。
+version付きbundle（例 `linejs-app-0.8.5.js`）も置き、配信
+ページで固定版（切り戻し・固定用）も選べる。旧version付き
+参照のブックマークレットもそのまま動く。
+`--bundle-url` / `BUNDLE_URL` で差し替え可能。
 
 方式は **mainブランチの `docs/` へビルド出力をコミットし、Pages sourceを
 `main` / `/docs` にする** 構成。理由: bundleのビルドには隣のlinejs
@@ -49,7 +53,8 @@ npm run build:pages   # build:bookmarklet + docs/ へ index.html / loader.txt / 
 
 - `docs/index.html` — 配信ページ（ブックマークレットのドラッグ登録用
   リンクと使い方。テンプレートは `site/index.html`）
-- `docs/loader.txt` — 通常のjavascript:形式ブックマークレット
+- `docs/loader.txt` — 通常のjavascript:形式ブックマークレット（最新版）
+- `docs/linejs-app.js` — 固定名の最新bundle（既定loaderの読み込み先）
 - `docs/linejs-app-<version>.crx` / `docs/linejs-app-extension-<version>.zip`
   — Chrome拡張版（CRXとその中身のzip。build:crx生成物をbuild:pagesがコピー）
 - `docs/linejs-app-<version>.js` — version付きbundle

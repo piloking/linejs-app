@@ -354,8 +354,12 @@ describe("MockBackend notes", () => {
   it("note CRUD + comment + like/unlike (group)", async () => {
     const b = make();
     await loginQr(b);
-    await expect(b.createNote(groupScope, { title: " ", body: "x" })).rejects.toThrow();
-    await expect(b.createNote(groupScope, { title: "x", body: " " })).rejects.toThrow();
+    // Title/body: at least one is required (group notes have no wire
+    // title field; the adapter encodes title+body into the text).
+    await expect(b.createNote(groupScope, { title: " ", body: " " })).rejects.toThrow();
+    const bodyOnly = await b.createNote(groupScope, { title: "", body: "本文のみ" });
+    expect(bodyOnly.body).toBe("本文のみ");
+    await b.deleteNote(groupScope, bodyOnly.postId);
 
     const created = await b.createNote(groupScope, { title: "新しいノート", body: "本文です" });
     expect(created.authorMid).toBe("u-self");

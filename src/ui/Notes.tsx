@@ -182,7 +182,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                   <button type="button" class="btn btn-outline button-cancel" disabled={busy} onClick={back}>
                     キャンセル
                   </button>
-                  <button type="submit" class="btn btn-primary button-confirm" disabled={busy || !formTitle.trim() || !formBody.trim()}>
+                  <button type="submit" class="btn btn-primary button-confirm" disabled={busy || (!formTitle.trim() && !formBody.trim())}>
                     {busy ? "保存中..." : "保存"}
                   </button>
                 </div>

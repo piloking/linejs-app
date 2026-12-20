@@ -37,22 +37,41 @@ Chrome拡張版も同じUI/adapterを共通化する。
   `updateNote` / `deleteNote` / `listNoteComments` / `createNoteComment` /
   `likeNote` / `unlikeNote`（scope = `{kind:"group"|"square", chatMid}`、
   DTOは `NoteDto` / `NoteCommentDto`）。
-- LinejsBackendのノート実装（`src/backend/linejs/note.ts`）: linejs本体の
-  voom helperはClient前提でBaseClientでは直接使えないため、同じ方式を
-  adapter内で実装。`base.channel.issueChannelToken({channelId})` で
-  token取得（NOTE=1655599932 / SQUARE_NOTE=1657618623、キャッシュ）、
-  `X-Line-ChannelToken` ヘッダ、prefix グループ=`/ext/note/nt`・
-  Square=`/sn`、endpoint `{prefix}/api/v57/post/{list,get,create,update,delete}.json`、
-  `comment/{getList,create}.json`、`like/{create,cancel}.json`。
-  listは `?chatMid=`、get/comment listは `?postId=`、createはPOST
-  `{chatMid,title,body}`、updateは `{postId,title,body}`、deleteは
-  `{postId}`、comment createは `{postId,text}`、like系は `{postId}`。
-  応答は `{code,message,result:{posts|post|comments}}`。
-- ノートの接続先hostは設定endpointに追従する（既定）。legy-mock-proxy
-  （`http://127.0.0.1:PORT`）でも、proxy経由のlegy-jpホストでも同じ経路で
-  通る。実サーバーでは `gw.line.naver.jp` が正のはずだが、**実サーバー・
-  実アカウントでは未検証**（開発では一切接続していない）。応答DTOの
-  フィールド名も契約形を正としつつ別名を許容する緩い正規化にしてある。
+- ノートAPIはlinejs側（`base.timeline` の
+  `listGroupNotes` / `getGroupNote` / `createGroupNote` /
+  `updateGroupNote` / `deleteGroupNote` / `listGroupNoteComments` /
+  `createGroupNoteComment` / `likeGroupNote` / `unlikeGroupNote` と
+  Square版 `listSquareNotes` 等。将来linejs本体へPRできる形で
+  browser-standardブランチに置いた）。app側
+  `src/backend/linejs/note.ts` はNoteDto（title+body）への薄い
+  アダプタのみで、エンドポイント・ヘッダ・body形は持たない。
+  方針: APIは常にlinejs側に置く（fetch.tsのURL組み立て・dto.ts・
+  square-sync.tsはapp固有のため移さない）。
+- グループノートのwire形式はvyline形式が正と実測で確定
+  （2026-12-21、実サーバー単発検証）: HOMEチャンネル
+  `1341209850` の `channelAccessToken`（`issueChannelToken`、
+  失敗時は `approveChannelAndIssueChannelToken` フォールバック、
+  401時は再発行して1回再試行）+ `homeId` +
+  `sourceType=GROUPHOME`（いいね/コメントは `GROUPHOME_END`）+
+  `/ext/note/nt/api/v57/{post,comment,like}/...json` +
+  `postInfo`/`contents` body + Timelineヘッダ一式 + 応答
+  `{code,message,result}` の `{post:{postInfo,contents}}` 入れ子。
+  一覧は実サーバーで code 0 成功、旧形式（NOTE `1655599932` +
+  token + `chatMid`）は code 401 で失敗を確認。作成/編集/削除/
+  いいね/コメントは同じ形式に揃えたが、実サーバーでは一覧以外
+  未検証。author/いいね数/コメント数のフィールド名も未検証
+  （緩い正規化で複数表記を許容）。
+- titleの扱い: グループノートにtitleフィールドは無いため、
+  DTOのtitle+bodyを `contents.text` へ「title＋空行＋body」で
+  統合する（どちらか空ならある方のみ）。読み取りは1行目=title、
+  残り=body（1行のみのノートはbody空）。title/bodyはどちらか
+  一方だけでも保存できる。
+- Squareノートはvylineでも未実装で裏付けが無いため、従来の
+  `/sn` + SQUARE_NOTE `1657618623` + `chatMid` 形式をlinejs側に
+  移しただけで**実サーバー未検証のまま**（channelAccessToken
+  抽出だけグループと共通）。
+- ノートの接続先hostは設定endpointに追従する（既定
+  legy-jp。legy-mock-proxy相手でも同じ経路）。
 
 linejsは `vendor/linejs/` にvendoringしたブラウザ標準化版を使う
 （piloking/linejs `browser-standard` ブランチ、commitは
@@ -99,8 +118,14 @@ emailログインは `mock@example.invalid` / `mock-password`。
   **配信側にCORSヘッダは不要**。HTTPS必須、起動ページにCSPが無いことが前提、
   SRIはCORS無しでは使えない。出力は通常の `javascript:` 形式
   （読めるJSコードそのまま。2026-12-20にbase64url形式から戻した）。
-- 配信は `https://piloking.github.io/linejs-app/linejs-app-<version>.js`
-  を想定。方式はmainブランチ `docs/` へのビルド出力
+- 配信は固定名の最新bundle
+  `https://piloking.github.io/linejs-app/linejs-app.js` が既定
+  （v0.8.5〜）。登録済みブックマークレットは再登録なしで常に
+  最新版が入る（loaderがクリックごとにキャッシュ回避クエリを
+  付ける）。version付きbundle `linejs-app-<version>.js` も
+  docs/に残し、配信ページで固定版（切り戻し・固定用）も選べる。
+  旧version付き参照のブックマークレットもそのまま動く。
+  方式はmainブランチ `docs/` へのビルド出力
   （`npm run build:pages`）+ Pages source `main` / `/docs`。
   Actionsを使わないのは従来の経緯（linejs vendoring後は
   checkout不要になったが、配信方式は維持している）。
@@ -613,6 +638,31 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   表示し、ボタンはタブを開いて遷移する。v0.8.2の
   「アイコンクリックで通常タブ」はPopup経由に変更。
 
+## 2026-12-21 追加（v0.8.5）
+
+- **グループノートをvyline形式に修正し、APIをlinejsへ移設**:
+  実測で旧形式（NOTE+token+chatMid）はcode 401、vyline形式
+  （HOME `1341209850` + channelAccessToken + homeId +
+  sourceType + postInfo/contents + 入れ子応答）が正と確定。
+  一覧・取得・作成・編集・削除・いいね・コメントをlinejs
+  `base.timeline` の型付きメソッドとして実装（approve
+  フォールバック・401再発行込み）。app側はtitle+body DTOへの
+  薄いアダプタのみ。titleは `contents.text` へ統合（上記）。
+  Squareノートもlinejs側へ移したが形式は従来通りで未検証。
+  legy-mock-proxyのノートAPIも実形式に更新（v0.5.4）。
+- **OBS暗号化アクセストークンをlinejsへ移設**: ttl解析・
+  キャッシュ・ttl手前再発行・単一飛行・staleフォールバックと、
+  OBS 401時の再発行+1回再試行をlinejs `base.obs` が担う。
+  linejsのOBS実装自体が暗号化トークンを `x-line-access` に
+  載せる（通常はOBS_GENERAL、`playback.obs` はOBS_VIDEO +
+  `Cookie: la=`、チャンネルトークン経路は `x-line-access` なし）。
+  app側fetch.tsの認証ヘッダ書換えは撤去（ゲーティング等の
+  app固有処理のみ残す）。
+- **ブックマークレットは常に最新版**: loader既定の読み込み先を
+  固定名 `linejs-app.js` に変更し、build:pagesが最新bundleを
+  固定名にも配置。version付きbundleは残し、配信ページで
+  固定版も選べる。既存のversion付きブックマークレットは不変。
+
 ## 既知の制限
 
 - OBS: Chrome拡張版は `host_permissions` で直接通信（既定direct）。
@@ -622,9 +672,14 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   acquireEncryptedAccessToken成功（OBS_GENERAL ttl 604800秒 /
   OBS_VIDEO ttl 3600秒、形式 `<ttl>\x1e<token>`、token長600）、
   OBS object_info probeは暗号化/通常とも200。大容量上限等は未検証。
+  暗号化トークンの発行・ttl手前再発行・401再発行+再試行は
+  linejs `base.obs` 側で完結する（v0.8.5。app側fetch.tsは
+  OBSゲーティング/ルーティング/進捗のみで認証ヘッダを書き換えない）。
 - 実サーバー検証は単発のみ（2026-12-20、IOSIPAD legacy-opaque）:
   getProfile direct成功、fetchMyEvents成功、issueChannelToken
-  NOTE/SQUARE_NOTE成功（token長344、obsTokenなし）。ログイン全般・
+  NOTE/SQUARE_NOTE成功（token長344、obsTokenなし）。2026-12-21:
+  グループノート一覧はvyline形式（HOME+channelAccessToken+homeId）
+  でcode 0、旧形式はcode 401。ログイン全般・
   送受信・E2EE等の実アカウント動作は未検証。
 - LEGY暗号化: legacy-opaqueではgf/enc・legy-jp/encとも404
   （2026-12-20実測）。directが正。暗号化404時は自動でdirectへ
@@ -636,7 +691,9 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   インライン表示・ビューア再生・ダウンロード対応（v0.4.0）。
   E2EEメディアは全体をメモリに載せて暗号化/復号するため、
   巨大ファイルではメモリ使用量が増える。
-- Square / ノートは実サーバー未検証（上記）。Square履歴は
+- Squareノートは実サーバー未検証。グループノートは一覧のみ
+  実測済みで、作成/編集/削除/いいね/コメントとauthor/件数
+  フィールド名は未検証（上記）。Square履歴は
   `fetchSquareChatEvents` のBACKWARD走査で、実サーバーでの
   ページング挙動も未確認。
 - LTSM sandboxはしない。E2EEはlinejsバックエンド担当。

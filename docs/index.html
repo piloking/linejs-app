@@ -19,21 +19,55 @@
 <h1>linejs-app ブックマークレット</h1>
 <p>LINE Chrome拡張UIのPreact再実装（バックエンドはlinejs）を、
 <code>legy-jp.line-apps.com</code> のHTMLエラーページ上で起動するための
-ブックマークレット配布ページです。バージョン: <strong>0.8.4</strong></p>
+ブックマークレット配布ページです。現在の最新版:
+<strong>0.8.5</strong></p>
 
-<h2>登録</h2>
-<p>下のリンクをブックマークバーへドラッグ＆ドロップしてください。</p>
-<p><a class="drag" href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.4.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.4</a></p>
+<h2>登録（最新版）</h2>
+<p>下のリンクをブックマークバーへドラッグ＆ドロップしてください。
+通常はこれで十分です: クリックのたびに固定URL
+<code>https://piloking.github.io/linejs-app/linejs-app.js</code> の最新版bundleをキャッシュ回避付きで
+読み込むので、更新のたびにブックマークを登録し直す必要は
+ありません（常に最新版が入ります）。</p>
+<p><a class="drag" href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 最新版</a></p>
 <p class="note">ドラッグできない場合は、下の文字列（通常の
 <code>javascript:</code> URL）をコピーして、ブックマークのURL欄に貼り付けてください。</p>
-<textarea rows="5" readonly onclick="this.select()">javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.4.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()</textarea>
+<textarea rows="5" readonly onclick="this.select()">javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()</textarea>
+
+<h2>固定版（切り戻し・固定用）</h2>
+<p>特定のバージョンに固定したい場合や、最新版で問題が出て
+切り戻したい場合は、こちらを使ってください。固定版は
+version付きbundle（現行は <code>https://piloking.github.io/linejs-app/linejs-app-0.8.5.js</code>）を
+読み込み、更新されません。</p>
+<p><a class="drag" href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.5.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.5 固定版</a></p>
+<textarea rows="5" readonly onclick="this.select()">javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.5.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()</textarea>
+<details>
+<summary>過去バージョンの固定版一覧</summary>
+<p class="note">各リンクをブックマークバーへドラッグ＆ドロップしてください。</p>
+<ul>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.5.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.5 固定版（現行）</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.8.5.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.4.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.4 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.8.4.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.3.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.3 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.8.3.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.2.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.2 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.8.2.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.1.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.1 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.8.1.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.0.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.0 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.8.0.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.7.0.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.7.0 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.7.0.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.6.0.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.6.0 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.6.0.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.5.0.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.5.0 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.5.0.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.4.0.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.4.0 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.4.0.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.3.0.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.3.0 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.3.0.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.2.0.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.2.0 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.2.0.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.1.1.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.1.1 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.1.1.js</code></li>
+  <li><a href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.1.0.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.1.0 固定版</a> <code>https://piloking.github.io/linejs-app/linejs-app-0.1.0.js</code></li>
+</ul>
+</details>
 
 <h2>使い方</h2>
 <ol>
   <li><code>https://legy-jp.line-apps.com/sn</code> など、起動ホストの
       HTMLエラーページを開く。</li>
   <li>登録したブックマークをクリックするとアプリが起動する
-      （bundle: <code>https://piloking.github.io/linejs-app/linejs-app-0.8.4.js</code>）。</li>
+      （最新版bundle: <code>https://piloking.github.io/linejs-app/linejs-app.js</code>。固定版で登録した
+      場合はそのバージョンのbundle）。</li>
   <li>もう一度クリックすると閉じて元のページに戻る。</li>
 </ol>
 
@@ -43,12 +77,12 @@
 インストール後、拡張アイコンをクリックすると通常タブでアプリが
 開きます（既に開いているタブがあればフォーカスします）。</p>
 <ul>
-  <li><a href="linejs-app-extension-0.8.4.zip" download>linejs-app-extension-0.8.4.zip</a>
+  <li><a href="linejs-app-extension-0.8.5.zip" download>linejs-app-extension-0.8.5.zip</a>
       （推奨。CRXの中身である拡張機能ファイル一式。展開して
       <code>chrome://extensions</code> で開発者モードを有効にし、
       「パッケージ化されていない拡張機能を読み込む」で展開先フォルダを指定。
       manifestの公開鍵により拡張機能IDはCRX版と同一になります）</li>
-  <li><a href="linejs-app-0.8.4.crx" download>linejs-app-0.8.4.crx</a>
+  <li><a href="linejs-app-0.8.5.crx" download>linejs-app-0.8.5.crx</a>
       （CRX3、開発者署名済み。ポリシー配布
       <code>ExtensionInstallForcelist</code>＋
       <a href="updates.xml">updates.xml</a> 用、またはChromium系ブラウザ用）</li>
@@ -61,6 +95,11 @@
 
 <h2>仕組み・注意</h2>
 <ul>
+  <li>最新版loaderは固定名bundle（<code>linejs-app.js</code>）を
+      毎回キャッシュ回避クエリ付きで読み込むため、配信側で
+      そのファイルを差し替えるだけで登録済みブックマークレットに
+      最新版が入る。version付きbundleも残すので、固定版や
+      旧ブックマークレットはそのまま動き続ける。</li>
   <li>loaderはclassic scriptタグを生成してbundleを読み込むため、
       配信側にCORSヘッダは不要（GitHub Pagesは通常
       <code>Access-Control-Allow-Origin: *</code> を返すが、それに依存しない）。</li>

@@ -1392,7 +1392,6 @@ function noteScopeKey(scope: NoteScope): string {
 function validateNoteInput(input: NoteInput): NoteInput {
   const title = input.title.trim();
   const body = input.body.trim();
-  if (!title) throw new Error("ノートのタイトルを入力してください (mock)");
-  if (!body) throw new Error("ノートの本文を入力してください (mock)");
+  if (!title && !body) throw new Error("ノートのタイトルか本文を入力してください (mock)");
   return { title, body };
 }

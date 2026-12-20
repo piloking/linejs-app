@@ -13,13 +13,19 @@
 //
 // Output:
 //   docs/index.html          landing page (drag-to-bookmark link)
-//   docs/loader.txt          plain javascript: bookmarklet
-//   docs/linejs-app-<ver>.js versioned bundle
+//   docs/loader.txt          plain javascript: bookmarklet (latest)
+//   docs/linejs-app.js       fixed-name copy of the latest bundle; the
+//                            default loader points here (cache-busted
+//                            per click) so registered bookmarklets
+//                            always run the newest release
+//   docs/linejs-app-<ver>.js versioned bundle (pinned / rollback use;
+//                            old versions stay so previously
+//                            registered bookmarklets keep working)
 //   docs/linejs-app-<ver>.crx + docs/linejs-app-extension-<ver>.zip
 //     Chrome extension downloads (copied from releases/, built by
 //     `npm run build:crx` first; old versions stay like bundles)
 // Served as https://piloking.github.io/linejs-app/…
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildLoader, defaultBundleUrl } from "../bookmarklet/make-loader.mjs";
@@ -36,7 +42,11 @@ const version = pkg.version ?? "0.1.0";
 const bundleName = `linejs-app-${version}.js`;
 const bundleSrc = join(repoRoot, "dist-bookmarklet", bundleName);
 const outDir = resolve(argValue("--out") ?? join(repoRoot, "docs"));
-const bundleUrl = argValue("--bundle-url") ?? process.env.BUNDLE_URL ?? defaultBundleUrl(version);
+// Default loader target: the fixed-name latest bundle. An explicit
+// --bundle-url / BUNDLE_URL overrides the main loader (and the base the
+// pinned-version loaders are derived from).
+const bundleUrl = argValue("--bundle-url") ?? process.env.BUNDLE_URL ?? defaultBundleUrl();
+const bundleBaseUrl = bundleUrl.replace(/\/[^/]*$/, "");
 
 if (!existsSync(bundleSrc)) {
   console.error(`bundle not found: ${bundleSrc}\nrun \`npm run build:bookmarklet\` first (or \`npm run build:pages\`)`);
@@ -45,6 +55,11 @@ if (!existsSync(bundleSrc)) {
 
 mkdirSync(outDir, { recursive: true });
 copyFileSync(bundleSrc, join(outDir, bundleName));
+// Fixed-name latest bundle: the default loader loads this URL, so each
+// release only has to overwrite it for registered bookmarklets to pick
+// up the new version (the loader cache-busts per click).
+copyFileSync(bundleSrc, join(outDir, "linejs-app.js"));
+console.log("copied linejs-app.js (fixed-name latest bundle)");
 
 // CRX + extension zip downloads. Require them so the landing page
 // never links to missing files: run `npm run build:crx` first.
@@ -76,13 +91,40 @@ const updatesXml = `<?xml version="1.0" encoding="UTF-8"?>
 writeFileSync(join(outDir, "updates.xml"), updatesXml);
 console.log("wrote updates.xml (policy install / self-hosted update)");
 
+// Main loader / loader.txt: always-latest (fixed-name bundle URL).
 const loader = buildLoader(bundleUrl);
 writeFileSync(join(outDir, "loader.txt"), loader + "\n");
 
 const escapeAttr = (s) =>
   s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
+// Pinned loaders: one per versioned bundle present in the output dir
+// (current release just copied above + old ones kept from before), so
+// the landing page can offer rollback / fixed-version bookmarklets.
+// Newest first; numeric compare so 0.10.0 sorts above 0.9.0.
+const pinnedVersions = readdirSync(outDir)
+  .map((name) => /^linejs-app-(\d+)\.(\d+)\.(\d+)\.js$/.exec(name))
+  .filter(Boolean)
+  .map((m) => ({ version: `${m[1]}.${m[2]}.${m[3]}`, parts: m.slice(1).map(Number) }))
+  .sort((a, b) => b.parts[0] - a.parts[0] || b.parts[1] - a.parts[1] || b.parts[2] - a.parts[2])
+  .map((v) => v.version);
+if (!pinnedVersions.includes(version)) pinnedVersions.unshift(version);
+// Same base as the main bundle URL (Pages by default), versioned name.
+const pinnedBundleUrl = (v) => `${bundleBaseUrl}/linejs-app-${v}.js`;
+const pinnedLoadersHtml = pinnedVersions
+  .map((v) => {
+    const url = pinnedBundleUrl(v);
+    const href = escapeAttr(buildLoader(url));
+    const current = v === version ? "（現行）" : "";
+    return `  <li><a href="${href}">linejs-app ${v} 固定版${current}</a> <code>${escapeAttr(url)}</code></li>`;
+  })
+  .join("\n");
+
 const template = readFileSync(join(repoRoot, "site", "index.html"), "utf8");
 const html = template
+  .replaceAll("__PINNED_LOADERS__", pinnedLoadersHtml)
+  .replaceAll("__PINNED_LOADER_HREF__", escapeAttr(buildLoader(pinnedBundleUrl(version))))
+  .replaceAll("__PINNED_BUNDLE_URL__", escapeAttr(pinnedBundleUrl(version)))
   .replaceAll("__VERSION__", version)
   .replaceAll("__BUNDLE_URL__", escapeAttr(bundleUrl))
   .replaceAll("__LOADER_HREF__", escapeAttr(loader));
