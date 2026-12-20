@@ -1,0 +1,121 @@
+import { describe, expect, it } from "vitest";
+import { resolveLink, tokenizeLinks } from "../src/ui/links";
+
+describe("tokenizeLinks", () => {
+  it("splits http/line links and trims Japanese punctuation", () => {
+    const segs = tokenizeLinks(
+      "見て https://example.com/a?b=1。次 line://nv/chat、終わり (https://example.com/x)",
+    );
+    expect(segs.filter((s) => s.href).map((s) => s.href)).toEqual([
+      "https://example.com/a?b=1",
+      "line://nv/chat",
+      "https://example.com/x",
+    ]);
+    expect(segs.map((s) => s.text).join("")).toBe(
+      "見て https://example.com/a?b=1。次 line://nv/chat、終わり (https://example.com/x)",
+    );
+  });
+
+  it("does not linkify dangerous schemes in text", () => {
+    const segs = tokenizeLinks("javascript:alert(1) data:text/html,x");
+    expect(segs.every((s) => !s.href)).toBe(true);
+  });
+});
+
+describe("resolveLink", () => {
+  it("http/https external, dangerous schemes blocked", () => {
+    expect(resolveLink("https://example.com/")).toEqual({
+      kind: "external",
+      href: "https://example.com/",
+    });
+    for (const raw of ["javascript:alert(1)", "data:text/html,x", "vbscript:x", "file:///etc/passwd"]) {
+      expect(resolveLink(raw).kind).toBe("notice");
+    }
+  });
+
+  it("maps main tabs and old forms to routes", () => {
+    expect(resolveLink("line://nv/friend")).toEqual({ kind: "route", path: "#/friends" });
+    expect(resolveLink("line://chat")).toEqual({ kind: "route", path: "#/chats" });
+    expect(resolveLink("line://addFriends")).toEqual({ kind: "route", path: "#/addFriend" });
+    expect(resolveLink("line://nv/more")).toEqual({ kind: "route", path: "#/settings/basic" });
+    expect(resolveLink("line://run/")).toEqual({ kind: "route", path: "#/chats" });
+  });
+
+  it("ti/p mid opens chat, LINE ID prefills addFriend, invite never auto-joins", () => {
+    const mid = `u${"0".repeat(31)}2`;
+    expect(resolveLink(`line://ti/p/${mid}`)).toEqual({
+      kind: "route",
+      path: `#/chats/${mid}`,
+    });
+    const byId = resolveLink("line://ti/p/some.line.id");
+    expect(byId.kind).toBe("route");
+    if (byId.kind === "route") {
+      expect(byId.path).toBe("#/addFriend");
+      expect(byId.prefillLineId).toBe("some.line.id");
+    }
+    expect(resolveLink("line://ti/g/invite-token").kind).toBe("notice");
+    const groupMid = `c${"0".repeat(31)}64`.slice(0, 33);
+    expect(resolveLink(`line://ti/g/${groupMid}`).kind).toBe("route");
+  });
+
+  it("square/group/note routes", () => {
+    expect(resolveLink("line://square/main")).toEqual({ kind: "route", path: "#/squares" });
+    expect(resolveLink("line://square/join?squareMid=x").kind).toBe("notice");
+    const chatMid = `m${"a".repeat(32)}`;
+    expect(resolveLink(`line://square/note?squareChatMid=${chatMid}`)).toEqual({
+      kind: "route",
+      path: `#/notes/square/${chatMid}`,
+    });
+    const groupMid = `c${"b".repeat(32)}`;
+    expect(resolveLink(`line://group/posts?homeId=${groupMid}`)).toEqual({
+      kind: "route",
+      path: `#/notes/group/${groupMid}`,
+    });
+    expect(resolveLink(`line://group/home?homeId=${groupMid}`)).toEqual({
+      kind: "route",
+      path: `#/chats/${groupMid}`,
+    });
+  });
+
+  it("msg/text and share become a draft, never an auto-send", () => {
+    expect(resolveLink("line://msg/text/hello%20world")).toEqual({
+      kind: "draft",
+      text: "hello world",
+    });
+    expect(resolveLink("line://share?text=hi")).toEqual({ kind: "draft", text: "hi" });
+  });
+
+  it("auth/approval/LIFF/pay/call links are never opened", () => {
+    for (const raw of [
+      "line://au/q/secret",
+      "line://allowCh?channelId=1&shouldIssueChannelToken=true",
+      "line://app/1234567890-abcdefgh",
+      "line://pay/transfer",
+      "line://call/dialpad",
+      "line://home/profile",
+      "line://unknownhost/path",
+    ]) {
+      expect(resolveLink(raw).kind, raw).toBe("notice");
+    }
+  });
+
+  it("line.me app links normalize to internal routes", () => {
+    expect(resolveLink("https://line.me/R/nv/chat")).toEqual({
+      kind: "route",
+      path: "#/chats",
+    });
+    expect(resolveLink("https://line.me/S/sticker/12345")).toEqual({
+      kind: "external",
+      href: "https://line.me/S/sticker/12345",
+    });
+    const mid = `u${"0".repeat(31)}2`;
+    expect(resolveLink(`https://line.me/ti/p/${mid}`)).toEqual({
+      kind: "route",
+      path: `#/chats/${mid}`,
+    });
+    expect(resolveLink("line://sticker/detail?id=777")).toEqual({
+      kind: "external",
+      href: "https://line.me/S/sticker/777",
+    });
+  });
+});

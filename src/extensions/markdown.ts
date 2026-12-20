@@ -1,6 +1,7 @@
 // Minimal, safe Markdown subset for the ui.render hook (markdown: true).
 // HTML is escaped first; only the constructs below produce markup, and
-// links are restricted to http(s). No raw HTML passthrough, ever.
+// links are restricted to http(s)/line:// (clicks are intercepted by
+// the host and resolved in ui/links.ts). No raw HTML passthrough, ever.
 
 function escapeHtml(text: string): string {
   return text
@@ -18,7 +19,7 @@ function inline(text: string): string {
     codes.push(code);
     return `\u0000${codes.length - 1}\u0000`;
   });
-  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+  out = out.replace(/\[([^\]]+)\]\(((?:https?:\/\/|line:\/\/)[^\s)]+)\)/g,
     '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
   out = out.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   out = out.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");

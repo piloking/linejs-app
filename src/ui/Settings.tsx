@@ -2,6 +2,7 @@ import { useMemo, useState } from "preact/hooks";
 import type { ConnectionSettings, DeviceKind, LegyMode, LineBackend, LoginV3Mode, ObsMode, ProfileDto } from "../backend/types";
 import { LOCALES } from "../i18n";
 import { effectiveEndpoint, saveSettings, type UiSettings } from "../state/settings";
+import { isExtensionRuntime, requestHostPermissionsFor } from "../state/runtime";
 import type { SettingsTab } from "./router";
 import { navigate } from "./router";
 import { Avatar } from "./components";
@@ -52,10 +53,14 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
     setSavedMsg("");
   };
 
+  const extension = isExtensionRuntime();
+  // The extension build talks to legy/LEGY/push/Square/note/OBS hosts
+  // directly under host_permissions, so launchHost != endpoint is fine
+  // there. The bookmarklet is same-origin only and keeps the warning.
   const corsMismatch = useMemo(() => {
-    if (!draft.endpoint.trim()) return false;
+    if (extension || !draft.endpoint.trim()) return false;
     return hostOf(draft.endpoint) !== hostOf(draft.launchHost);
-  }, [draft.endpoint, draft.launchHost]);
+  }, [draft.endpoint, draft.launchHost, extension]);
 
   const kindChanged = draft.backendKind !== conn.backendKind;
 
@@ -64,10 +69,21 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
     setSaveError("");
     setSavedMsg("");
     try {
+      // Extension: custom endpoint/LEGY/proxy hosts need a host
+      // permission grant (optional_host_permissions) before fetch can
+      // reach them without CORS. Must run in the save click handler.
+      const ungranted = await requestHostPermissionsFor([
+        draft.endpoint,
+        draft.legyEndpoint,
+        draft.obsProxyUrl,
+      ]);
       saveSettings(draft);
       await backend.applySettings(draft);
       onConnChange(draft);
-      setSavedMsg(kindChanged ? "保存しました。バックエンド種別の変更は再読み込み後に反映されます。" : "保存しました。");
+      setSavedMsg(
+        (kindChanged ? "保存しました。バックエンド種別の変更は再読み込み後に反映されます。" : "保存しました。") +
+        (ungranted.length ? ` ただしホスト権限が許可されなかったため ${ungranted.join(", ")} へは接続できません。` : ""),
+      );
     } catch (e) {
       setSaveError(errText(e));
     } finally {
@@ -221,6 +237,11 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
           <div class="settings-pane setting-group">
             <h2>接続設定</h2>
             <p class="muted">現在の有効エンドポイント: <span class="mono">{effectiveEndpoint(draft)}</span></p>
+            <p class="muted">
+              {extension
+                ? "Chrome拡張版: host_permissions により通常RPC・LEGY暗号化（gf/enc）・push・Square・ノート・OBSへ直接通信できます。起動ホストとエンドポイントが異なっても問題ありません。device/loginV3はToken V3系（DESKTOPWIN等）も使えます。"
+                : "ブックマークレット版: 起動ページと同一オリジンのRPCのみ通信できます。LEGY暗号化（gf/enc）やOBS直接通信はCORSでブロックされるため、deviceはIOSIPAD（legacy token）等が前提です。"}
+            </p>
 
             <label class="field">
               <span>launchHost（ブックマークレット起動ホスト）</span>
@@ -265,13 +286,20 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
             </label>
 
             <label class="field">
-              <span>obsMode（メディア取得）</span>
+              <span>obsMode（メディア送受信）</span>
               <select value={draft.obsMode} onChange={(e) => set("obsMode", (e.currentTarget as HTMLSelectElement).value as ObsMode)}>
-                <option value="disabled">disabled（メディア取得なし）</option>
+                <option value="disabled">disabled（メディア送受信なし）</option>
                 <option value="proxy">proxy（自前proxy経由）</option>
-                <option value="direct">direct（直接取得を試みる）</option>
+                <option value="direct" disabled={!isExtensionRuntime()}>
+                  direct（OBSへ直接通信{isExtensionRuntime() ? "、拡張版の既定" : "、Chrome拡張版のみ"}）
+                </option>
               </select>
             </label>
+            <p class="muted">
+              {isExtensionRuntime()
+                ? "Chrome拡張版では host_permissions によりOBSへ直接通信できます（CORS回避）。TalkのE2EEメディアは暗号化した上でアップロードされます。"
+                : "ブックマークレット版ではOBSへの直接通信はCORSでブロックされるため direct は使えません。自前proxyを指定するか、Chrome拡張版を使ってください。"}
+            </p>
             {draft.obsMode === "proxy" && (
               <>
                 <div class="warning-box" role="alert">

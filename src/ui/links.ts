@@ -1,0 +1,294 @@
+// URI link handling for message text and Flex uri actions.
+//
+// Mapping basis: LINE Android 26.18.2 scheme router survey
+// (~/workspace/line-apk-census/LINE-URI.md). line:// hosts that have a
+// linejs-app surface become in-app routes; everything else (auth
+// approval au/*, channel permission allowCh, LIFF app/*, pay, VOOM
+// home/*, call, ...) is reported as unsupported and never opened —
+// in particular a sender-supplied link must not be able to drive a
+// login/channel approval or a payment. http/https opens in a new tab
+// with noopener; javascript:/data:/etc. never open. Flex
+// message/postback actions stay unsent (existing policy).
+
+import { navigate } from "./router";
+
+export type LinkAction =
+  | { kind: "external"; href: string }
+  | { kind: "route"; path: string; notice?: string; prefillLineId?: string }
+  | { kind: "draft"; text: string }
+  | { kind: "notice"; message: string };
+
+export const PENDING_DRAFT_KEY = "linejs-app:pending-draft";
+export const PENDING_LINE_ID_KEY = "linejs-app:pending-line-id";
+
+const MID_RE = /^[ucr][0-9a-f]{32}$/i;
+const SQUARE_CHAT_MID_RE = /^m[0-9a-f]{32}$/i;
+
+const notice = (message: string): LinkAction => ({ kind: "notice", message });
+const unsupported = (what: string): LinkAction =>
+  notice(`このリンク（${what}）はlinejs-appでは未対応です`);
+
+/** Split message text into plain/link segments (http, https, line://). */
+export function tokenizeLinks(
+  text: string,
+): { text: string; href?: string }[] {
+  const re = /(?:https?:\/\/|lineb?:\/\/)[^\s<>"'。、，．・：；！？「」『』【】〈〉《》]+/gi;
+  const out: { text: string; href?: string }[] = [];
+  let last = 0;
+  for (const match of text.matchAll(re)) {
+    let href = match[0];
+    // Trim trailing sentence punctuation (incl. Japanese) and an
+    // unbalanced closing paren/bracket.
+    href = href.replace(/[。、，．・：；！？）」』】〉》]+$/u, "");
+    href = href.replace(/[.,;:!?]+$/, "");
+    while (/[)\]}]$/.test(href)) {
+      const close = href[href.length - 1];
+      const open = close === ")" ? "(" : close === "]" ? "[" : "{";
+      if (href.split(open).length > href.split(close).length) break;
+      href = href.slice(0, -1).replace(/[.,;:!?]+$/, "");
+    }
+    if (!href || href.endsWith("://")) continue;
+    const start = match.index;
+    if (start > last) out.push({ text: text.slice(last, start) });
+    out.push({ text: href, href });
+    last = start + href.length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last) });
+  return out.length ? out : [{ text }];
+}
+
+function resolveLineUri(url: URL): LinkAction {
+  // URL lowercases the host; path segments keep their case.
+  const host = url.hostname.toLowerCase();
+  const segments = url.pathname.split("/").filter(Boolean).map((s) => {
+    try { return decodeURIComponent(s); } catch { return s; }
+  });
+  const [a, b] = segments;
+  const param = (name: string) => url.searchParams.get(name) ?? undefined;
+
+  // Wrapper forms (line://<prefix>/...): msg/, au/, run/, home/, call...
+  switch (host) {
+    case "run":
+      return { kind: "route", path: "#/chats" };
+    case "msg": {
+      if (a === "text") {
+        const text = segments.slice(1).join("/") || param("text") || "";
+        if (text) return { kind: "draft", text };
+      }
+      return unsupported("共有・送信");
+    }
+    case "share": {
+      const text = param("text") ?? param("link");
+      if (text) return { kind: "draft", text };
+      return unsupported("共有");
+    }
+    case "au":
+    case "allowch":
+    case "logincallback":
+    case "botuseagreement":
+      return notice("認証・承認リンクはlinejs-appでは開きません");
+    case "app":
+    case "liff":
+    case "picker":
+      return unsupported("LIFFアプリ");
+    case "pay":
+    case "oapayment":
+    case "wallet":
+    case "linecoin":
+    case "premium":
+    case "fin":
+      return unsupported("決済・ウォレット");
+    case "home":
+    case "hometab":
+    case "globalhome":
+      return unsupported("ホーム/VOOM");
+    case "call":
+    case "calls":
+    case "meeting":
+    case "live":
+      return unsupported("通話・ライブ");
+    case "calendar":
+    case "moa":
+      return unsupported(host === "calendar" ? "カレンダー" : "アルバム");
+    case "ai":
+    case "ai_common":
+    case "ai-friends":
+    case "lineai":
+      return unsupported("LINE AI");
+    case "oa":
+    case "oc":
+    case "lc":
+    case "oamessage":
+      return unsupported("公式アカウント");
+    case "friend":
+      return { kind: "route", path: "#/friends" };
+    case "chat":
+      return { kind: "route", path: "#/chats" };
+    case "more":
+      return { kind: "route", path: "#/settings/basic" };
+    case "addfriend":
+    case "addfriends":
+    case "friendrequests":
+      return { kind: "route", path: "#/addFriend" };
+    case "newchat":
+      return { kind: "route", path: "#/chats" };
+    case "nv": {
+      switch (a) {
+        case "friend": return { kind: "route", path: "#/friends" };
+        case "chat": return { kind: "route", path: "#/chats" };
+        case "addFriends": return { kind: "route", path: "#/addFriend" };
+        case "more": return { kind: "route", path: "#/settings/basic" };
+        case "call": return unsupported("通話");
+        default: return unsupported(`nv/${a ?? ""}`);
+      }
+    }
+    case "ti": {
+      if (a === "p" && b) {
+        if (MID_RE.test(b)) {
+          return { kind: "route", path: `#/chats/${encodeURIComponent(b)}` };
+        }
+        return {
+          kind: "route",
+          path: "#/addFriend",
+          prefillLineId: b,
+          notice: "LINE ID検索は未対応です（IDを入力欄に入れました）",
+        };
+      }
+      if ((a === "g" || a === "g2") && b) {
+        if (MID_RE.test(b)) {
+          return { kind: "route", path: `#/chats/${encodeURIComponent(b)}` };
+        }
+        return notice("グループ招待リンクの受付は未対応です（自動参加はしません）");
+      }
+      return unsupported("友だち追加");
+    }
+    case "square": {
+      const chatMid = param("squareChatMid") ?? param("chatMid");
+      if (a === "note" || a === "post") {
+        if (chatMid && SQUARE_CHAT_MID_RE.test(chatMid)) {
+          const postId = param("postId") ?? param("noteId");
+          return {
+            kind: "route",
+            path: postId
+              ? `#/notes/square/${encodeURIComponent(chatMid)}/${encodeURIComponent(postId)}`
+              : `#/notes/square/${encodeURIComponent(chatMid)}`,
+          };
+        }
+        return { kind: "route", path: "#/squares" };
+      }
+      if (!a || a === "main" || a === "home") {
+        return { kind: "route", path: "#/squares" };
+      }
+      // join / createSquare / livetalk / report / summary: joining a
+      // Square from a sender link must not happen implicitly.
+      return unsupported(`オープンチャット（${a}）`);
+    }
+    case "group": {
+      const homeId = param("homeId") ?? param("groupId") ?? b;
+      if (a === "posts" && homeId && MID_RE.test(homeId)) {
+        return { kind: "route", path: `#/notes/group/${encodeURIComponent(homeId)}` };
+      }
+      if ((a === "home" || a === "member" || !a) && homeId && MID_RE.test(homeId)) {
+        return { kind: "route", path: `#/chats/${encodeURIComponent(homeId)}` };
+      }
+      return unsupported("グループホーム");
+    }
+    case "ch": {
+      const userMid = param("userMid");
+      const homeId = param("homeId");
+      if (userMid && MID_RE.test(userMid)) {
+        return { kind: "route", path: `#/chats/${encodeURIComponent(userMid)}` };
+      }
+      if (homeId && MID_RE.test(homeId)) {
+        return { kind: "route", path: `#/chats/${encodeURIComponent(homeId)}` };
+      }
+      return unsupported("チャネルホーム");
+    }
+    case "sticker":
+    case "shop": {
+      const id = param("id") ?? (a && /^\d+$/.test(a) ? a : b && /^\d+$/.test(b) ? b : undefined);
+      if (id && /^\d+$/.test(id)) {
+        // Official web shop page; user-initiated https navigation.
+        return { kind: "external", href: `https://line.me/S/sticker/${id}` };
+      }
+      return unsupported("スタンプショップ");
+    }
+    case "emoji":
+      return unsupported("絵文字ショップ");
+    default:
+      return unsupported(`line://${host}`);
+  }
+}
+
+/** Resolve a raw URI (message link or Flex uri action) to an action. */
+export function resolveLink(raw: string): LinkAction {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return notice("このリンクは開けません（不正なURL）");
+  }
+  const protocol = url.protocol.toLowerCase();
+  if (protocol === "line:" || protocol === "lineb:") {
+    // Old forms line://friend etc. are hosts already; the router
+    // survey's rewrites (friend->nv/friend ...) are covered by the
+    // host switch in resolveLineUri.
+    return resolveLineUri(url);
+  }
+  if (protocol === "tel:" || protocol === "mailto:" || protocol === "sms:") {
+    return { kind: "external", href: url.href };
+  }
+  if (protocol !== "http:" && protocol !== "https:") {
+    return notice("このリンクは開けません（http/https/line以外）");
+  }
+  // line.me app links normalize to the internal line:// form
+  // (survey: line.me/R/*, /S/sticker/*, /S/shop/*, /ti/p|g|g2/*).
+  if (url.hostname === "line.me") {
+    const segments = url.pathname.split("/").filter(Boolean);
+    if (segments[0] === "R" && segments.length > 1) {
+      return resolveLineUri(new URL(`line://${segments.slice(1).join("/")}${url.search}`));
+    }
+    if (segments[0] === "S" && segments[1] === "sticker" && segments[2]) {
+      return resolveLineUri(new URL(`line://sticker/${segments[2]}`));
+    }
+    if (segments[0] === "S" && segments[1] === "shop") {
+      return resolveLineUri(new URL(`line://shop/${segments.slice(2).join("/")}${url.search}`));
+    }
+    if (segments[0] === "ti" && segments.length > 2) {
+      return resolveLineUri(new URL(`line://ti/${segments.slice(1).join("/")}`));
+    }
+  }
+  return { kind: "external", href: url.href };
+}
+
+/** Execute a resolved link action. */
+export function handleLink(raw: string, onNotice?: (text: string) => void): void {
+  const action = resolveLink(raw);
+  switch (action.kind) {
+    case "external": {
+      if (/^(tel|mailto|sms):/.test(action.href)) {
+        location.href = action.href;
+      } else {
+        window.open(action.href, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+    case "route": {
+      if (action.prefillLineId) {
+        try { sessionStorage.setItem(PENDING_LINE_ID_KEY, action.prefillLineId); } catch { /* ignore */ }
+      }
+      navigate(action.path);
+      if (action.notice) onNotice?.(action.notice);
+      return;
+    }
+    case "draft": {
+      try { sessionStorage.setItem(PENDING_DRAFT_KEY, action.text); } catch { /* ignore */ }
+      navigate("#/chats");
+      onNotice?.("送信テキストを保持しました。トークを開くと入力欄に入ります（送信は手動）");
+      return;
+    }
+    case "notice":
+      onNotice?.(action.message);
+      return;
+  }
+}

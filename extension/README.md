@@ -14,10 +14,18 @@ Chrome の `chrome://extensions` でデベロッパーモードを有効にし�
 ## 構成
 
 - `manifest.json`: MV3。permissions は `storage` / `notifications` /
-  `downloads` / `system.display` のみ。host_permissions は legy 系
-  (`legy` / `legy-jp` / `legy-backup.line-apps.com`)、`gf.line.naver.jp`、
-  OBS (`obs.line-apps.com` / `obs.line-scdn.net`)、
-  `stickershop.line-scdn.net` に限定し、`*://*/*` は使わない。
+  `downloads` / `system.display` のみ。host_permissions は
+  legy系 (`legy` / `legy-jp` / `legy-backup.line-apps.com`:
+  通常RPC・push・Square)、`gf.line.naver.jp`（LEGY暗号化 /enc）、
+  `gw.line.naver.jp`（ノート系）、OBS (`obs.line-apps.com` /
+  `obs.line-scdn.net`: メディア送受信)、
+  `stickershop.line-scdn.net` / `profile.line-scdn.net`（画像CDN）
+  に限定する。これにより拡張版は同一オリジン制約なしに
+  LEGY系・OBSへ直接通信できる（CORS回避）。
+  カスタムendpoint・自前OBS proxy用に
+  `optional_host_permissions: ["https://*/*"]` を宣言するが、
+  既定では未許可で、設定保存時に該当オリジンだけ
+  `chrome.permissions.request` で許可を取得する。
 - `service-worker.js`: backend は持たない。担当は
   - action click で 800x580 の panel window を起動 / 既存を focus
     （`system.display` で中央配置、window id は `storage.session` に保持）

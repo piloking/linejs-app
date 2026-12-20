@@ -5,6 +5,7 @@ import { Icon } from "./icons";
 import type { ExtensionHost } from "../extensions/host";
 import { Avatar, EmptyState, ErrorBox, ProfileModal, SearchBox, Spinner, UnreadBadge, searchPlaceholder, useFavoriteFriends, type ProfileModalUser } from "./components";
 import { formatListTime, tt } from "./format";
+import { PENDING_LINE_ID_KEY } from "./links";
 
 interface FriendsProps {
   profile: ProfileDto;
@@ -182,7 +183,16 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat }: Chat
 }
 
 export function AddFriend() {
-  const [lineId, setLineId] = useState("");
+  // line://ti/p/<LINE ID> hands the ID over via sessionStorage.
+  const [lineId, setLineId] = useState(() => {
+    try {
+      const pending = sessionStorage.getItem(PENDING_LINE_ID_KEY) ?? "";
+      if (pending) sessionStorage.removeItem(PENDING_LINE_ID_KEY);
+      return pending;
+    } catch {
+      return "";
+    }
+  });
   const [searched, setSearched] = useState("");
   return (
     <section class="list-pane add-friend" aria-label={tt("menu.menubar.friend.addFriend", "友だち追加")}>

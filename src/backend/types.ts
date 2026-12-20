@@ -7,6 +7,23 @@ export type LegyMode = "auto" | "always" | "never";
 export type LoginV3Mode = "follow" | "on" | "off";
 export type ObsMode = "disabled" | "proxy" | "direct";
 
+/**
+ * OBS transfer progress. `loaded`/`total` are bytes when known (upload via
+ * XHR progress events, download via response body counting); phases without
+ * byte counts (E2EE encrypt/decrypt, message send after upload) report only
+ * the phase.
+ */
+export interface MediaTransferProgress {
+  phase: "encrypting" | "uploading" | "downloading" | "decrypting" | "sending";
+  loaded?: number;
+  total?: number;
+}
+
+export interface MediaTransferOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: MediaTransferProgress) => void;
+}
+
 export interface ConnectionSettings {
   /** Host whose error page the bookmarklet is launched on. */
   launchHost: string;
@@ -245,8 +262,8 @@ export interface LineBackend {
   createNoteComment(scope: NoteScope, postId: string, text: string): Promise<NoteCommentDto>;
   likeNote(scope: NoteScope, postId: string): Promise<NoteDto>;
   unlikeNote(scope: NoteScope, postId: string): Promise<NoteDto>;
-  downloadMedia(message: MessageDto): Promise<Blob>;
-  uploadMedia(chatMid: string, file: File): Promise<MessageDto>;
+  downloadMedia(message: MessageDto, options?: MediaTransferOptions): Promise<Blob>;
+  uploadMedia(chatMid: string, file: File, options?: MediaTransferOptions): Promise<MessageDto>;
   subscribe(handler: (event: BackendEvent) => void): () => void;
   dispose(): void;
 }

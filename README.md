@@ -135,9 +135,9 @@ CRXのインストール: Chromeはストア外CRXの通常インストールを
 | endpoint | （空=launchHost追従） | `http://127.0.0.1:8917` 形式でlegy-mock指定可 |
 | legyMode | auto | auto/always/never |
 | legyEndpoint | https://gf.line.naver.jp/enc | |
-| device | IOSIPAD | IOSIPAD/DESKTOPWIN/DESKTOPMAC/ANDROIDSECONDARY（CHROMEOSログインはしない） |
+| device | 拡張版DESKTOPWIN / ブックマークレット版IOSIPAD | IOSIPAD/DESKTOPWIN/DESKTOPMAC/ANDROIDSECONDARY（CHROMEOSログインはしない） |
 | loginV3 | follow | follow/on/off |
-| obsMode | disabled | disabled/proxy/direct |
+| obsMode | 拡張版direct / ブックマークレット版disabled | disabled/proxy/direct（directは拡張版のみ） |
 | obsProxyUrl | （空） | 自分で建てたproxyのみ。認証headerがproxy運営者に見える |
 | backendKind | linejs | linejs/mock |
 
@@ -289,15 +289,64 @@ GNB、新着ジャンプ等）で、互換を壊す変更は無いため。
   既存 `qa-features.mjs` / `qa-extensions.mjs` も全pass。
   bundle 1,920KB（gzip 486KB）。
 
+## 2026-12-20 追加（v0.4.0）
+
+minor bumpの理由はOBSメディア送受信と拡張版の直接通信という
+機能追加のため。
+
+- **OBSメディア送受信**: 添付ボタン・ドラッグ&ドロップ・貼り付けから
+  画像/動画/音声/ファイルを送信（確認モーダル、進捗表示、キャンセル）。
+  Talk/Square両対応。画像はインライン自動表示、動画/音声は
+  タップで読み込み再生、メディアビューアでも再生・ダウンロード可能。
+- **OBS E2EE**: Talk 1:1/グループはlinejsの `uploadMediaByE2EE` /
+  `downloadMediaByE2EE` を使用。keyMaterialで暗号化した暗号文
+  （+preview/hash sidecar）だけがOBSへ上がり、keyMaterialはE2EE
+  メッセージのchunks内を流れる。平文はOBSに上がらない
+  （legy-mock-proxy相手に暗号文保存・復号往復をQA確認）。
+  Square/ルームは平文OBS（reqseq / 予約ID方式）。
+- **Chrome拡張版はLEGY系も直接通信**: `host_permissions` で
+  legy/legy-jp/legy-backup、gf（LEGY /enc）、gw（ノート系）、
+  OBS、stickershop/profile CDNへCORSなしで直接fetchする。
+  起動ホストとRPCエンドポイントが異なっても警告は出ない。
+  既定は device=DESKTOPWIN（Token V3）+ legyMode=auto +
+  legyEndpoint=gf/enc + obsMode=direct。カスタムendpoint/proxyは
+  `optional_host_permissions` を設定保存時に
+  `chrome.permissions.request` で許可取得する（既定では未許可）。
+- **URIリンク処理**: メッセージ本文・Flexのuriアクションの
+  http/httpsは新規タブ（noopener）、`line://` はLINE Android
+  26.18.2のスキームルーター調査（line-apk-census/LINE-URI.md）に
+  基づきアプリ内遷移へ変換する（nv/*タブ、ti/pトーク/友だち追加、
+  square/group/ノート、msg/text・shareは入力欄へ事前入力のみで
+  自動送信しない、stickerは公式Webショップ）。認証・承認
+  （au/*・allowCh）、LIFF（app/*）、決済、通話、VOOM等は未対応表示で
+  開かない。javascript:/data:等も開かない。Flexの
+  message/postbackは従来通り送信しない（送信者のFlexが自分として
+  動作するのを防ぐため）。`line.me/R/*`・`/S/sticker/*`・`/ti/*`
+  形式も正規化する。
+- **Talk受信fallback**: LEGY pusher（/PUSH）が届かない環境向けに
+  /SYNC4ポーリングを追加（SquareのfetchMyEvents fallbackと同様）。
+- **ブックマークレット版は従来通り**: 同一オリジンRPC前提、
+  obsMode既定disabled（自前proxyのみ）、device既定IOSIPAD、
+  direct選択不可・CORS警告あり。
+- **実サーバー未検証**: OBSの実仕様（大容量上限、encrypted access
+  token要否、Square reqseqの実挙動）、legy-jp/enc受理、
+  実Chromeでの拡張動作・ホスト権限プロンプト。
+
 ## 既知の制限
 
-- OBSは既定無効（諦める）。独自proxy設定時のみ有効。共有proxyは既定にしない。
+- OBS: Chrome拡張版は `host_permissions` で直接通信（既定direct）。
+  ブックマークレット版はCORS制約のため既定無効、自前proxy設定時のみ有効。
+  共有proxyは既定にしない。実サーバーOBS仕様（大容量上限・
+  encrypted access token要否等）は未検証。
 - 実アカウント未検証。全RPCはlegy-mock-proxy相手の確認のみ。
 - `legy-jp.line-apps.com/enc` がLEGY暗号化POSTを受理するかは未確定
   （有効tokenなしではgf/encと同一の404）。ホストは設定で変更可能。
 - push listenはfetch streaming依存。Safari等では再接続ループの可能性
   （polling fallback未実装）。
-- 友だち追加の実検索、メディアアップロードUIは未実装。メディアビューアはプレビュー/スタンプ表示のみで、OBS無効時は本体取得不可。
+- 友だち追加の実検索は未実装。メディアは添付/D&D/貼り付け送信・
+  インライン表示・ビューア再生・ダウンロード対応（v0.4.0）。
+  E2EEメディアは全体をメモリに載せて暗号化/復号するため、
+  巨大ファイルではメモリ使用量が増える。
 - Square / ノートは実サーバー未検証（上記）。Square履歴は
   `fetchSquareChatEvents` のBACKWARD走査で、実サーバーでの
   ページング挙動も未確認。

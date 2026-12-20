@@ -39,9 +39,11 @@ const ALLOWED_HOST_SUFFIXES = [
   "legy-jp.line-apps.com",
   "legy-backup.line-apps.com",
   "gf.line.naver.jp",
+  "gw.line.naver.jp",
   "obs.line-apps.com",
   "obs.line-scdn.net",
   "stickershop.line-scdn.net",
+  "profile.line-scdn.net",
 ];
 
 function fail(errors) {
@@ -102,6 +104,13 @@ for (const p of REQUIRED_PERMISSIONS) {
 
 const hostPermissions = manifest.host_permissions ?? [];
 if (hostPermissions.length === 0) errors.push("host_permissions is required");
+// optional_host_permissions is only for user-configured endpoints/proxy,
+// requested at runtime via chrome.permissions.request (never default).
+for (const pattern of manifest.optional_host_permissions ?? []) {
+  if (pattern !== "https://*/*") {
+    errors.push(`optional_host_permissions must be exactly https://*/*: ${pattern}`);
+  }
+}
 for (const pattern of hostPermissions) {
   if (pattern === "*://*/*" || pattern.includes("*://")) {
     errors.push(`host_permissions must not use a wildcard scheme: ${pattern}`);

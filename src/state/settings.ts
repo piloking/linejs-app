@@ -1,7 +1,14 @@
 import { DEFAULT_SETTINGS, type ConnectionSettings } from "../backend/types";
+import { isExtensionRuntime } from "./runtime";
 
 const KEY = "linejs-app:settings";
 const UI_KEY = "linejs-app:ui";
+// One-time migration (2026-12-20): OBS direct became the default in the
+// Chrome extension build (host_permissions avoid CORS). Existing extension
+// installs have obsMode:"disabled" stored from when direct was opt-in;
+// flip those to "direct" once. A configured user proxy is kept, and the
+// bookmarklet form is untouched (OBS stays disabled/proxy there).
+const OBS_DIRECT_MIGRATED_KEY = "linejs-app:obs-direct-migrated-v1";
 
 export interface UiSettings {
   locale: string;
@@ -19,7 +26,38 @@ function load<T>(key: string, fallback: T): T {
   } catch { return fallback; }
 }
 
-export const loadSettings = (): ConnectionSettings => load(KEY, DEFAULT_SETTINGS);
+export const loadSettings = (): ConnectionSettings => {
+  const extension = isExtensionRuntime();
+  const defaults: ConnectionSettings = {
+    ...DEFAULT_SETTINGS,
+    // Extension: OBS direct by default. Bookmarklet/web: disabled
+    // (cross-origin OBS fetch is CORS-blocked there).
+    obsMode: extension ? "direct" : "disabled",
+    // Extension has no same-origin constraint: a Token V3 device with
+    // LEGY encryption to gf/enc is usable as-is. The bookmarklet keeps
+    // IOSIPAD (legacy token, direct same-origin RPC) as its default.
+    device: extension ? "DESKTOPWIN" : "IOSIPAD",
+  };
+  const settings = load(KEY, defaults);
+  if (extension) {
+    try {
+      if (!localStorage.getItem(OBS_DIRECT_MIGRATED_KEY)) {
+        localStorage.setItem(OBS_DIRECT_MIGRATED_KEY, "1");
+        if (settings.obsMode === "disabled") {
+          settings.obsMode = "direct";
+          saveSettings(settings);
+        }
+      }
+    } catch { /* storage unavailable: defaults already direct */ }
+  } else if (settings.obsMode === "direct" && !/^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(settings.endpoint.trim())) {
+    // Direct cannot work outside the extension (CORS); do not pretend.
+    // Keep a configured proxy usable, otherwise fall back to disabled.
+    // Exception: a local legy-mock-proxy endpoint, where OBS requests are
+    // rewritten onto the mock origin (development/QA).
+    settings.obsMode = settings.obsProxyUrl.trim() ? "proxy" : "disabled";
+  }
+  return settings;
+};
 export const saveSettings = (s: ConnectionSettings) => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {} };
 export const loadUi = (): UiSettings => load(UI_KEY, DEFAULT_UI);
 export const saveUi = (s: UiSettings) => { try { localStorage.setItem(UI_KEY, JSON.stringify(s)); } catch {} };

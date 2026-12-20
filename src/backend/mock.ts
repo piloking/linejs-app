@@ -11,6 +11,7 @@ import {
   type ConnectionSettings,
   type LineBackend,
   type LoginEvents,
+  type MediaTransferOptions,
   type MessageDto,
   type MessagePage,
   type NoteCommentDto,
@@ -151,6 +152,8 @@ export class MockBackend implements LineBackend {
   private squareMessages = new Map<string, MessageDto[]>();
   /** Notes keyed by `${scope.kind}:${scope.chatMid}`; comments by postId. */
   private notes = new Map<string, NoteDto[]>();
+  /** Uploaded media kept locally so download/display round-trips (mock). */
+  private localMedia = new Map<string, Blob>();
   private noteComments = new Map<string, NoteCommentDto[]>();
 
   constructor(settings: ConnectionSettings = DEFAULT_SETTINGS, options: MockBackendOptions = {}) {
@@ -880,34 +883,53 @@ export class MockBackend implements LineBackend {
 
   // ---- OBS media ----------------------------------------------------------
 
-  async downloadMedia(message: MessageDto): Promise<Blob> {
+  async downloadMedia(message: MessageDto, options?: MediaTransferOptions): Promise<Blob> {
     this.requireReady();
     const { obsMode, obsProxyUrl } = this.settings;
     if (obsMode === "disabled") throw obsDisabledError();
-    if (obsMode === "proxy") {
+    if (options?.signal?.aborted) throw mockAbortError();
+    options?.onProgress?.({ phase: "downloading", loaded: 0, total: message.media?.size });
+    let blob: Blob;
+    const local = this.localMedia.get(`${message.chatMid}:${message.id}`);
+    if (local) {
+      blob = local;
+    } else if (obsMode === "proxy") {
       const base = requireProxyBase(obsProxyUrl);
       const url =
         `${base}/download?chatMid=${encodeURIComponent(message.chatMid)}` +
         `&messageId=${encodeURIComponent(message.id)}`;
       const res = await this.proxyFetch(url);
-      return res.blob();
+      blob = await res.blob();
+    } else {
+      // direct: placeholder media is fetchable as-is (data: / stickershop URL).
+      const directUrl = message.media?.previewUrl ?? message.sticker?.imageUrl;
+      if (directUrl) {
+        const res = await this.fetchFn(directUrl);
+        if (!res.ok) throw new Error(`OBS direct download failed: HTTP ${res.status} (mock)`);
+        blob = await res.blob();
+      } else {
+        blob = new Blob([message.text ?? ""], { type: "text/plain" });
+      }
     }
-    // direct: placeholder media is fetchable as-is (data: / stickershop URL).
-    const directUrl = message.media?.previewUrl ?? message.sticker?.imageUrl;
-    if (directUrl) {
-      const res = await this.fetchFn(directUrl);
-      if (!res.ok) throw new Error(`OBS direct download failed: HTTP ${res.status} (mock)`);
-      return res.blob();
-    }
-    return new Blob([message.text ?? ""], { type: "text/plain" });
+    if (options?.signal?.aborted) throw mockAbortError();
+    options?.onProgress?.({ phase: "downloading", loaded: blob.size, total: blob.size });
+    return blob;
   }
 
-  async uploadMedia(chatMid: string, file: File): Promise<MessageDto> {
+  async uploadMedia(chatMid: string, file: File, options?: MediaTransferOptions): Promise<MessageDto> {
     this.requireReady();
     const isSquare = this.squareMessages.has(chatMid);
     const chat = isSquare ? undefined : this.requireChat(chatMid);
     const { obsMode, obsProxyUrl } = this.settings;
     if (obsMode === "disabled") throw obsDisabledError();
+    if (options?.signal?.aborted) throw mockAbortError();
+    if (file.size === 0) throw new Error("空のファイルは送信できません");
+    // Talk 1:1/group is E2EE in the real backend; mirror the phases so
+    // the UI progress display is exercised the same way.
+    if (!isSquare && chat && chat.type !== "room") {
+      options?.onProgress?.({ phase: "encrypting" });
+    }
+    options?.onProgress?.({ phase: "uploading", loaded: 0, total: file.size });
     if (obsMode === "proxy") {
       const base = requireProxyBase(obsProxyUrl);
       const form = new FormData();
@@ -915,6 +937,9 @@ export class MockBackend implements LineBackend {
       form.append("file", file, file.name);
       await this.proxyFetch(`${base}/upload`, { method: "POST", body: form });
     }
+    if (options?.signal?.aborted) throw mockAbortError();
+    options?.onProgress?.({ phase: "uploading", loaded: file.size, total: file.size });
+    options?.onProgress?.({ phase: "sending" });
     const kind: MessageDto["kind"] = file.type.startsWith("image/")
       ? "image"
       : file.type.startsWith("video/")
@@ -928,10 +953,11 @@ export class MockBackend implements LineBackend {
       fromMid: SELF.mid,
       kind,
       createdAt: this.nowFn(),
-      e2eeState: chat?.type === "user" ? "decrypted" : "plain",
+      e2eeState: chat?.type === "user" || chat?.type === "group" ? "decrypted" : "plain",
       media: { fileName: file.name, size: file.size },
       readByCount: 0,
     };
+    this.localMedia.set(`${chatMid}:${message.id}`, file);
     if (isSquare) this.appendSquareMessage(chatMid, message);
     else {
       this.appendMessage(chatMid, message);
@@ -1184,6 +1210,12 @@ function summaryText(message: MessageDto): string {
     default:
       return message.text ?? "";
   }
+}
+
+function mockAbortError(): Error {
+  const error = new Error("メディア転送をキャンセルしました");
+  error.name = "AbortError";
+  return error;
 }
 
 function obsDisabledError(): Error {

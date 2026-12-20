@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { BackendEvent, ChatDto, LineBackend, MessageDto, ProfileDto, UserDto } from "../backend/types";
+import type { BackendEvent, ChatDto, LineBackend, MediaTransferProgress, MessageDto, ProfileDto, UserDto } from "../backend/types";
 import type { ConnectionSettings } from "../backend/types";
 import type { UiSettings } from "../state/settings";
 import { Avatar, ErrorBox, LockIcon, PopupShell, ProfileModal, Spinner, type ProfileModalUser } from "./components";
@@ -9,7 +9,10 @@ import { renderMarkdown } from "../extensions/markdown";
 import { toLineMessage, toSquareMessage } from "../extensions/normalize";
 import type { RenderMessageResult } from "../extensions/types";
 import { Picker } from "./Picker";
+import { loadMediaBlob, MediaStage, MessageMedia, seedLocalMedia } from "./Media";
+import { isExtensionRuntime } from "../state/runtime";
 import { FlexMessageView } from "./FlexMessage";
+import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
 import { Icon } from "./icons";
 import { useVirtualList } from "./virtual";
 
@@ -47,6 +50,44 @@ const KIND_LABEL: Record<string, string> = {
   location: "位置情報", contact: "連絡先", call: "通話", unknown: "メッセージ",
 };
 
+function PendingThumb({ file }: { file: File }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    if (!file.type.startsWith("image/")) return;
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+  if (!url) return <span class="upload-thumb upload-thumb-icon"><Icon name="mediaDefault" size={28} /></span>;
+  return <img class="upload-thumb" src={url} alt="" />;
+}
+
+/** Message text with clickable http/https/line:// links (links.ts). */
+function LinkifiedText({ text, onNotice }: { text: string; onNotice: (t: string) => void }) {
+  return (
+    <>
+      {tokenizeLinks(text).map((seg, i) =>
+        seg.href ? (
+          <a
+            key={i}
+            class="msg-link"
+            href={seg.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              handleLink(seg.href!, onNotice);
+            }}
+          >{seg.text}</a>
+        ) : (
+          <span key={i}>{seg.text}</span>
+        ),
+      )}
+    </>
+  );
+}
+
 export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides }: Props) {
   const [messages, setMessages] = useState<MessageDto[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
@@ -70,9 +111,32 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [atBottom, setAtBottom] = useState(true);
   const [pendingNew, setPendingNew] = useState(0);
   const [mutedLocal, setMutedLocal] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [uploadState, setUploadState] = useState<{
+    index: number;
+    progress: MediaTransferProgress | null;
+    error: string;
+  } | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const dragDepthRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const stickBottomRef = useRef(true);
   const lastSeqRef = useRef(incoming[incoming.length - 1]?.seq ?? 0);
+
+  // line://msg/text draft handed over by links.ts: prefill, never send.
+  useEffect(() => {
+    try {
+      const pending = sessionStorage.getItem(PENDING_DRAFT_KEY);
+      if (pending) {
+        sessionStorage.removeItem(PENDING_DRAFT_KEY);
+        setText(pending);
+        setNotice("リンクのテキストを入力欄に入れました（送信は手動）");
+      }
+    } catch { /* ignore */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const nameOf = useCallback((mid: string): string => {
     const override = nameOverrides?.get(mid);
@@ -154,7 +218,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   }, [backend, chatMid, kind, markReadLatest]);
 
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => { setReplyTo(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setPendingNew(0); setAtBottom(true); }, [chatMid]);
+  useEffect(() => { setReplyTo(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setPendingNew(0); setAtBottom(true); setPendingFiles([]); setUploadState(null); }, [chatMid]);
   useEffect(() => {
     try { setMutedLocal(localStorage.getItem(`linejs-app:muted:${chatMid}`) === "1"); }
     catch { setMutedLocal(false); }
@@ -376,15 +440,82 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
 
   const download = async (m: MessageDto) => {
     try {
-      const blob = await backend.downloadMedia(m);
-      const url = URL.createObjectURL(blob);
+      const { blob, url } = m.kind === "sticker" && m.sticker
+        ? { blob: await backend.downloadMedia(m), url: "" }
+        : await loadMediaBlob(backend, m);
+      const href = url || URL.createObjectURL(blob);
       const a = document.createElement("a");
-      a.href = url;
-      a.download = m.media?.fileName ?? `media-${m.id}`;
+      a.href = href;
+      a.download = m.media?.fileName ?? (blob instanceof File && blob.name ? blob.name : `media-${m.id}`);
       a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      if (!url) setTimeout(() => URL.revokeObjectURL(href), 10000);
     } catch (e) {
       setNotice(`メディアを取得できませんでした: ${errText(e)}`);
+    }
+  };
+
+  // ---- OBS media upload (attach / drag&drop / paste) ----
+  const obsEnabled = conn.obsMode !== "disabled";
+  const e2eeChat = kind === "talk" && (chatMid.startsWith("u") || chatMid.startsWith("c"));
+  const addFiles = (files: FileList | File[]) => {
+    const list = [...files].filter((f) => f.size > 0);
+    if (!list.length) return;
+    if (!obsEnabled) {
+      setNotice(isExtensionRuntime()
+        ? "OBSが無効です。設定 > 接続設定で obsMode を direct にしてください。"
+        : "ブックマークレット版ではOBS直接取得はCORSでブロックされます。設定 > 接続設定で自前proxyを指定するか、Chrome拡張版を使ってください。");
+      return;
+    }
+    setPendingFiles((prev) => [...prev, ...list]);
+    setUploadState(null);
+  };
+  const sendPendingFiles = async () => {
+    if (uploadState && !uploadState.error) return;
+    const files = pendingFiles;
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    let index = 0;
+    try {
+      for (; index < files.length; index++) {
+        const file = files[index];
+        setUploadState({ index, progress: null, error: "" });
+        const sent = await backend.uploadMedia(chatMid, file, {
+          signal: controller.signal,
+          onProgress: (progress) => setUploadState({ index, progress, error: "" }),
+        });
+        seedLocalMedia(sent, file);
+        appendOwn(sent);
+        setPendingFiles(files.slice(index + 1));
+      }
+      setPendingFiles([]);
+      setUploadState(null);
+      setNotice("");
+    } catch (e) {
+      const cancelled = e instanceof Error && e.name === "AbortError";
+      setPendingFiles(files.slice(index));
+      setUploadState({
+        index: 0,
+        progress: null,
+        error: cancelled ? "送信をキャンセルしました" : `送信できませんでした: ${errText(e)}`,
+      });
+    } finally {
+      uploadAbortRef.current = null;
+    }
+  };
+  const phaseLabel = (progress: MediaTransferProgress | null): string => {
+    switch (progress?.phase) {
+      case "encrypting": return "暗号化中...";
+      case "uploading": {
+        if (progress.total) {
+          const pct = Math.min(100, Math.round(((progress.loaded ?? 0) / progress.total) * 100));
+          return `アップロード中... ${pct}%（${formatSize(progress.loaded)} / ${formatSize(progress.total)}）`;
+        }
+        return "アップロード中...";
+      }
+      case "sending": return "送信中...";
+      case "downloading": return "ダウンロード中...";
+      case "decrypting": return "復号中...";
+      default: return "準備中...";
     }
   };
 
@@ -410,6 +541,15 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     return () => document.removeEventListener("keydown", onKey);
   }, [mediaCurrent, mediaIndex, mediaItems]);
 
+  const onMarkdownClick = (e: MouseEvent) => {
+    const anchor = (e.target as HTMLElement).closest?.("a");
+    const href = anchor?.getAttribute("href");
+    if (!href) return;
+    e.preventDefault();
+    e.stopPropagation();
+    handleLink(href, setNotice);
+  };
+
   const renderBody = (m: MessageDto) => {
     const deco = decorations.get(m.id);
     const badges = deco?.badges?.length ? (
@@ -421,8 +561,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           <span class="msg-text ext-unsent-kept">
             {badges}
             {deco.markdown
-              ? <span class="md-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(deco.text) }} />
-              : deco.text}
+              ? <span class="md-body" onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(deco.text) }} />
+              : <LinkifiedText text={deco.text} onNotice={setNotice} />}
           </span>
         );
       }
@@ -448,28 +588,13 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     }
     if (["image", "video", "audio", "file"].includes(m.kind)) {
       return (
-        <span class="media-placeholder">
-          {m.media?.previewUrl && m.kind === "image" && (
-            <button type="button" class="media-view-button button-view" aria-label="画像を拡大表示" onClick={() => setMediaId(m.id)}>
-              <img class="media-preview thumbnail" src={m.media.previewUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
-            </button>
-          )}
-          <span class="media-kind">{KIND_LABEL[m.kind] ?? m.kind}</span>
-          {m.media?.fileName && <span class="media-name">{m.media.fileName}</span>}
-          <span class="media-meta">
-            {[formatSize(m.media?.size), formatDuration(m.media?.durationSec)].filter(Boolean).join(" / ")}
-          </span>
-          <span class="media-actions">
-            <button type="button" class="btn btn-small btn-outline" onClick={() => setMediaId(m.id)}>表示</button>
-            {conn.obsMode !== "disabled" && (
-              <button type="button" class="btn btn-small btn-outline" onClick={() => void download(m)}>ダウンロード</button>
-            )}
-          </span>
-          {conn.obsMode === "disabled" && (
-            <span class="media-note">OBS無効のためメディア本体を取得できません（設定 &gt; 接続設定で変更できます）</span>
-          )}
-          {m.text && <span class="media-caption">{m.text}</span>}
-        </span>
+        <MessageMedia
+          backend={backend}
+          message={m}
+          obsEnabled={obsEnabled}
+          onOpenViewer={() => setMediaId(m.id)}
+          onDownload={() => void download(m)}
+        />
       );
     }
     if (m.text) {
@@ -477,7 +602,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         return (
           <span class="msg-text">
             {badges}
-            <span class="md-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(deco.text ?? m.text) }} />
+            <span class="md-body" onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(deco.text ?? m.text) }} />
           </span>
         );
       }
@@ -501,18 +626,34 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                   >{seg.text}</span>
                 );
               }
-              return <span key={i}>{seg.text}</span>;
+              return <span key={i}><LinkifiedText text={seg.text} onNotice={setNotice} /></span>;
             })}
           </span>
         );
       }
-      return <span class="msg-text">{badges}{deco?.text ?? m.text}</span>;
+      return <span class="msg-text">{badges}<LinkifiedText text={deco?.text ?? m.text} onNotice={setNotice} /></span>;
     }
     return <span class="msg-text muted">[{KIND_LABEL[m.kind] ?? m.kind}]</span>;
   };
 
   return (
-    <section class="talk-room chatroom" aria-label={title} data-mid={chatMid} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+    <section
+      class={`talk-room chatroom ${dragOver ? "drag-over" : ""}`}
+      aria-label={title}
+      data-mid={chatMid}
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
+      onDragEnter={(e) => { e.preventDefault(); dragDepthRef.current++; setDragOver(true); }}
+      onDragOver={(e) => e.preventDefault()}
+      onDragLeave={() => { dragDepthRef.current = Math.max(0, dragDepthRef.current - 1); if (!dragDepthRef.current) setDragOver(false); }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDragOver(false);
+        if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
+      }}
+    >
+      {dragOver && <div class="drop-overlay" aria-hidden="true">ファイルをドロップして送信</div>}
       <header class="room-header chatroom-header header">
         <div class="room-header-inner inner">
           <button type="button" class="btn btn-ghost room-back" onClick={onBack} aria-label="戻る"><Icon name="back" /></button>
@@ -640,7 +781,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             return (
               <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item" data-message-id={m.id} data-mid={m.fromMid}>
                 {showDate && <div class="date-separator date-wrap"><span class="date">{formatDateLabel(m.createdAt)}</span></div>}
-                <div class="system-msg system-message"><span class="text">{m.text ?? ""}</span></div>
+                <div class="system-msg system-message"><span class="text"><LinkifiedText text={m.text ?? ""} onNotice={setNotice} /></span></div>
               </div>
             );
           }
@@ -791,6 +932,25 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
 
       <div class="composer editor-area">
         <div class="composer-actions action-group">
+          <button type="button" class="btn btn-ghost composer-btn button-action button-attach"
+            aria-label="ファイルを送信"
+            title={obsEnabled ? "画像・動画・音声・ファイルを送信" : "OBS無効（設定 > 接続設定）"}
+            onClick={() => { if (obsEnabled) fileInputRef.current?.click(); else setNotice(isExtensionRuntime() ? "OBSが無効です。設定 > 接続設定で obsMode を direct にしてください。" : "ブックマークレット版ではOBS直接取得はCORSでブロックされます。設定 > 接続設定で自前proxyを指定するか、Chrome拡張版を使ってください。"); }}>
+            <Icon name="sendFile" />
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            class="file-input-hidden"
+            aria-hidden="true"
+            tabIndex={-1}
+            onChange={(e) => {
+              const input = e.currentTarget as HTMLInputElement;
+              if (input.files?.length) addFiles(input.files);
+              input.value = "";
+            }}
+          />
           <button type="button" class={`btn btn-ghost composer-btn button-action ${picker === "sticker" ? "active" : ""}`}
             aria-label={tt("chat.btn.sticker", "スタンプ")} aria-expanded={picker === "sticker"}
             onClick={() => setPicker(picker === "sticker" ? "none" : "sticker")}><Icon name="sticker" /></button>
@@ -814,6 +974,13 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             onClick={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}
             onKeyUp={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}
             onKeyDown={onKeyDown}
+            onPaste={(e) => {
+              const files = e.clipboardData?.files;
+              if (files?.length) {
+                e.preventDefault();
+                addFiles(files);
+              }
+            }}
             onFocus={(e) => {
               const el = e.currentTarget as HTMLTextAreaElement;
               setTimeout(() => el.scrollIntoView({ block: "nearest" }), 250);
@@ -827,6 +994,71 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       <div class="composer-hint">
         {ui.sendKey === "enter" ? "Enterで送信 / Shift+Enterで改行" : "Ctrl+Enterで送信 / Enterで改行"}
       </div>
+
+      {pendingFiles.length > 0 && (
+        <PopupShell
+          title="ファイルを送信"
+          onClose={() => { if (!uploadState || uploadState.error) { setPendingFiles([]); setUploadState(null); } }}
+          footer={(
+            <>
+              {uploadState && !uploadState.error ? (
+                <button type="button" class="btn btn-danger-outline button-cancel" onClick={() => uploadAbortRef.current?.abort()}>
+                  キャンセル
+                </button>
+              ) : (
+                <>
+                  <button type="button" class="btn btn-outline button-cancel" onClick={() => { setPendingFiles([]); setUploadState(null); }}>
+                    {tt("common.btn.cancel", "キャンセル")}
+                  </button>
+                  <button type="button" class="btn btn-primary button-confirm" onClick={() => void sendPendingFiles()}>
+                    送信（{pendingFiles.length}件）
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        >
+          <p class="muted upload-note">
+            {e2eeChat
+              ? "Letter Sealing（E2EE）で暗号化して送信します。OBSには暗号文のみがアップロードされます。"
+              : kind === "square"
+                ? "Squareへメディアを送信します（SquareはE2EE対象外です）。"
+                : "メディアを送信します。"}
+          </p>
+          <ul class="upload-list">
+            {pendingFiles.map((file, i) => (
+              <li key={`${file.name}-${file.size}-${i}`} class="upload-item">
+                <PendingThumb file={file} />
+                <span class="upload-item-main">
+                  <strong class="upload-name">{file.name}</strong>
+                  <span class="muted">{formatSize(file.size)}{file.type ? ` / ${file.type}` : ""}</span>
+                  {uploadState && !uploadState.error && i === 0 && (
+                    <span class="upload-progress" role="status">
+                      <span class="upload-progress-label">{phaseLabel(uploadState.progress)}</span>
+                      <progress
+                        class="upload-progress-bar"
+                        max={uploadState.progress?.total ?? 1}
+                        value={uploadState.progress?.loaded ?? 0}
+                      />
+                    </span>
+                  )}
+                </span>
+                {(!uploadState || uploadState.error) && (
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-small"
+                    aria-label={`${file.name}を取り除く`}
+                    onClick={() => setPendingFiles(pendingFiles.filter((_, j) => j !== i))}
+                  >
+                    <Icon name="close" size={16} />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {uploadState?.error && <div class="error-box" role="alert">{uploadState.error}</div>}
+        </PopupShell>
+      )}
 
       {profileUser && (
         <ProfileModal
@@ -903,24 +1135,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                 onClick={() => setMediaId(mediaItems[mediaIndex - 1].id)}
               >‹</button>
               <div class="media-stage">
-                {mediaCurrent.kind === "sticker" && mediaCurrent.sticker ? (
-                  <img class="media-stage-img" src={mediaCurrent.sticker.imageUrl} alt="スタンプ" referrerPolicy="no-referrer" />
-                ) : mediaCurrent.media?.previewUrl ? (
-                  <img class="media-stage-img" src={mediaCurrent.media.previewUrl} alt={mediaCurrent.media.fileName ?? "画像"} referrerPolicy="no-referrer" />
-                ) : (
-                  <div class="media-stage-placeholder">
-                    <Icon name="mediaDefault" size={48} />
-                    <strong>{KIND_LABEL[mediaCurrent.kind] ?? mediaCurrent.kind}</strong>
-                    {mediaCurrent.media?.fileName && <span>{mediaCurrent.media.fileName}</span>}
-                    <span class="muted">
-                      {[formatSize(mediaCurrent.media?.size), formatDuration(mediaCurrent.media?.durationSec)].filter(Boolean).join(" / ")}
-                    </span>
-                    {conn.obsMode === "disabled"
-                      ? <span class="muted">OBS無効のためメディア本体を表示できません（設定 &gt; 接続設定で変更できます）</span>
-                      : <span class="muted">プレビューはありません。ダウンロードして確認してください。</span>}
-                  </div>
-                )}
-                {mediaCurrent.text && <p class="media-caption">{mediaCurrent.text}</p>}
+                <MediaStage backend={backend} message={mediaCurrent} obsEnabled={obsEnabled} />
+                {mediaCurrent.text && mediaCurrent.kind !== "sticker" && <p class="media-caption">{mediaCurrent.text}</p>}
               </div>
               <button
                 type="button"
@@ -950,7 +1166,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             <footer class="media-viewer-footer footer">
               <div class="button-group">
                 <button type="button" class="btn btn-outline button-cancel" onClick={() => setMediaId(null)}>閉じる</button>
-                {(conn.obsMode !== "disabled" || mediaCurrent.kind === "sticker") && (
+                {(obsEnabled || mediaCurrent.kind === "sticker") && (
                   <button type="button" class="btn btn-primary button-confirm" onClick={() => void download(mediaCurrent)}>
                     ダウンロード
                   </button>

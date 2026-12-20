@@ -20,6 +20,7 @@ import type {
   ConnectionSettings,
   LineBackend,
   LoginEvents,
+  MediaTransferOptions,
   MessageDto,
   MessagePage,
   NoteCommentDto,
@@ -47,7 +48,13 @@ import {
   stickerImageUrl,
   toNumber,
 } from "./dto";
-import { createLineFetch, ObsDisabledError, resolveEndpoint } from "./fetch";
+import {
+  createLineFetch,
+  createObsTransferControl,
+  ObsDisabledError,
+  resolveEndpoint,
+  type ObsTransferControl,
+} from "./fetch";
 import { NoteApi } from "./note";
 import {
   applySquareEvent,
@@ -101,7 +108,11 @@ export class LinejsBackend implements LineBackend {
   #squareSync: SquareSyncState = createSquareSyncState();
   #squareSyncInFlight: Promise<void> | null = null;
   #squareSyncOwnerMid = "";
+  /** Talk sync (/SYNC4) polling fallback revision; null = not baselined. */
+  #talkSyncRevision: bigint | null = null;
   #noteApi: NoteApi | null = null;
+  /** Progress/cancel plumbing for the OBS transfer in flight (fetch.ts). */
+  #obsControl: ObsTransferControl = createObsTransferControl();
 
   constructor(settings: ConnectionSettings) {
     this.#settings = settings;
@@ -159,7 +170,7 @@ export class LinejsBackend implements LineBackend {
       device: settings.device as Device,
       endpoint: resolveEndpoint(settings).host,
       storage: this.#storage,
-      fetch: createLineFetch(settings),
+      fetch: createLineFetch(settings, this.#obsControl),
       legy: {
         encrypted: this.#legyEncrypted(),
         endpoint: settings.legyEndpoint.trim() || undefined,
@@ -1062,7 +1073,17 @@ export class LinejsBackend implements LineBackend {
     return this.#notes().unlikeNote(scope, postId);
   }
 
-  // ----------------------------------------------------------------- media ---
+  // ----------------------------------------------------------------- media --
+  //
+  // OBS transport itself is linejs (base.obs): uploadObjTalk (plain,
+  // reqseq-mode for Square / reserved-id for rooms), uploadMediaByE2EE
+  // (Talk 1:1/group: keyMaterial encryption, ciphertext + preview/hash
+  // sidecars to OBS, keyMaterial inside the E2EE message chunks),
+  // downloadMessageData (plain) and downloadMediaByE2EE (keyMaterial
+  // decrypt after download). This adapter only gates the mode, plumbs
+  // progress/cancel through fetch.ts, and probes media duration.
+  // Plaintext of an E2EE chat never reaches OBS: linejs encrypts before
+  // the OBS POST (verified against legy-mock-proxy in QA).
 
   #requireObs(): void {
     if (this.#settings.obsMode === "disabled") throw new ObsDisabledError();
@@ -1073,71 +1094,123 @@ export class LinejsBackend implements LineBackend {
     }
   }
 
-  async downloadMedia(message: MessageDto): Promise<Blob> {
-    const base = this.#requireReady();
-    this.#requireObs();
-    const raw = this.#rawCache.get(`${message.chatMid}:${message.id}`);
-    if (raw?.chunks?.length) {
-      const file = await base.obs.downloadMediaByE2EE(raw);
-      if (!file) throw new Error("E2EE メディアのダウンロードに失敗しました");
-      return file;
-    }
-    if (!raw && (message.e2eeState === "decrypted" || message.e2eeState === "failed" || message.e2eeState === "no-key")) {
-      throw new Error(
-        "E2EE メディアの復号情報がありません。チャットを開き直してから再度ダウンロードしてください。",
-      );
-    }
-    return base.obs.downloadMessageData({
-      messageId: message.id,
-      isSquare: isSquareChatMid(message.chatMid),
-    });
+  /** Install progress/cancel for one transfer; returns a restore fn. */
+  #beginTransfer(options?: MediaTransferOptions): () => void {
+    const prevSignal = this.#obsControl.signal;
+    const prevProgress = this.#obsControl.onProgress;
+    this.#obsControl.signal = options?.signal ?? null;
+    this.#obsControl.onProgress = options?.onProgress ?? null;
+    return () => {
+      this.#obsControl.signal = prevSignal;
+      this.#obsControl.onProgress = prevProgress;
+    };
   }
 
-  async uploadMedia(chatMid: string, file: File): Promise<MessageDto> {
+  async downloadMedia(message: MessageDto, options?: MediaTransferOptions): Promise<Blob> {
     const base = this.#requireReady();
     this.#requireObs();
+    if (options?.signal?.aborted) throw abortError();
+    const raw = this.#rawCache.get(`${message.chatMid}:${message.id}`);
+    const done = this.#beginTransfer(options);
+    try {
+      options?.onProgress?.({ phase: "downloading" });
+      if (raw?.chunks?.length) {
+        // E2EE media: linejs fetches the ciphertext from OBS and decrypts
+        // with the keyMaterial from the message chunks.
+        const file = await base.obs.downloadMediaByE2EE(raw);
+        if (!file) throw new Error("E2EE メディアのダウンロードに失敗しました");
+        options?.onProgress?.({ phase: "decrypting" });
+        return withMediaType(file, message);
+      }
+      if (!raw && (message.e2eeState === "decrypted" || message.e2eeState === "failed" || message.e2eeState === "no-key")) {
+        throw new Error(
+          "E2EE メディアの復号情報がありません。チャットを開き直してから再度ダウンロードしてください。",
+        );
+      }
+      const file = await base.obs.downloadMessageData({
+        messageId: message.id,
+        isSquare: isSquareChatMid(message.chatMid),
+      });
+      return withMediaType(file, message);
+    } finally {
+      done();
+    }
+  }
+
+  async uploadMedia(chatMid: string, file: File, options?: MediaTransferOptions): Promise<MessageDto> {
+    const base = this.#requireReady();
+    this.#requireObs();
+    if (options?.signal?.aborted) throw abortError();
+    if (file.size === 0) throw new Error("空のファイルは送信できません");
     const type = obsObjType(file);
     const contentType = (
       { image: "IMAGE", gif: "IMAGE", video: "VIDEO", audio: "AUDIO", file: "FILE" } as const
     )[type];
+    const kind: MessageDto["kind"] = type === "file" ? "file" : type === "gif" ? "image" : type;
+    const durationMs = await probeMediaDurationMs(file, type);
+    const done = this.#beginTransfer(options);
+    try {
+      if (isSquareChatMid(chatMid)) {
+        // Square media is not E2EE: reqseq-mode OBS upload makes the
+        // server create the message.
+        options?.onProgress?.({ phase: "uploading", loaded: 0, total: file.size });
+        const { objId } = await base.obs.uploadObjTalk(chatMid, type, file, undefined, file.name, durationMs);
+        const dto: MessageDto = {
+          id: objId,
+          chatMid,
+          fromMid: base.profile?.mid ?? "",
+          kind,
+          createdAt: Date.now(),
+          e2eeState: "plain",
+          media: {
+            fileName: file.name,
+            size: file.size,
+            ...(durationMs ? { durationSec: durationMs / 1000 } : {}),
+          },
+        };
+        this.#dtoCache.set(`${chatMid}:${dto.id}`, dto);
+        return dto;
+      }
 
-    if (isSquareChatMid(chatMid)) {
-      // Square: reqseq-mode OBS upload makes the server create the message.
-      const { objId } = await base.obs.uploadObjTalk(chatMid, type, file, undefined, file.name);
-      const dto: MessageDto = {
-        id: objId,
-        chatMid,
-        fromMid: base.profile?.mid ?? "",
-        kind: type === "file" ? "file" : type === "gif" ? "image" : type,
-        createdAt: Date.now(),
-        e2eeState: "plain",
-        media: { fileName: file.name, size: file.size },
+      if (chatMid.startsWith("u") || chatMid.startsWith("c")) {
+        // Talk 1:1/group media is E2EE; linejs encrypts with a fresh
+        // keyMaterial and uploads only ciphertext to OBS.
+        options?.onProgress?.({ phase: "encrypting" });
+        const sent = await base.obs.uploadMediaByE2EE({
+          data: file,
+          oType: type,
+          to: chatMid,
+          filename: file.name,
+          ...(durationMs ? { durationMs } : {}),
+        });
+        const dto = await this.#sentToDto(chatMid, sent, {});
+        dto.kind = kind;
+        dto.media = {
+          ...dto.media,
+          fileName: dto.media?.fileName ?? file.name,
+          size: dto.media?.size ?? file.size,
+          ...(durationMs && !dto.media?.durationSec
+            ? { durationSec: durationMs / 1000 }
+            : {}),
+        };
+        return dto;
+      }
+
+      // Room: reserve a message id, then attach the OBS object to it.
+      options?.onProgress?.({ phase: "uploading", loaded: 0, total: file.size });
+      const reserved = await base.talk.sendMessage({ to: chatMid, contentType });
+      await base.obs.uploadObjTalk(chatMid, type, file, reserved.id, file.name, durationMs);
+      const dto = await this.#sentToDto(chatMid, reserved, {});
+      dto.kind = kind;
+      dto.media = {
+        fileName: file.name,
+        size: file.size,
+        ...(durationMs ? { durationSec: durationMs / 1000 } : {}),
       };
-      this.#dtoCache.set(`${chatMid}:${dto.id}`, dto);
       return dto;
+    } finally {
+      done();
     }
-
-    if (chatMid.startsWith("u") || chatMid.startsWith("c")) {
-      // Talk 1:1/group media is E2EE; linejs encrypts and sends.
-      const sent = await base.obs.uploadMediaByE2EE({
-        data: file,
-        oType: type,
-        to: chatMid,
-        filename: file.name,
-      });
-      const dto = await this.#sentToDto(chatMid, sent, {});
-      dto.kind = type === "file" ? "file" : type === "gif" ? "image" : type;
-      dto.media = { fileName: file.name, size: file.size, ...dto.media };
-      return dto;
-    }
-
-    // Room: reserve a message id, then attach the OBS object to it.
-    const reserved = await base.talk.sendMessage({ to: chatMid, contentType });
-    await base.obs.uploadObjTalk(chatMid, type, file, reserved.id, file.name);
-    const dto = await this.#sentToDto(chatMid, reserved, {});
-    dto.kind = type === "file" ? "file" : type === "gif" ? "image" : type;
-    dto.media = { fileName: file.name, size: file.size };
-    return dto;
   }
 
   // ---------------------------------------------------------------- listen ---
@@ -1149,6 +1222,7 @@ export class LinejsBackend implements LineBackend {
     const base = this.#base;
     this.#emit({ type: "connection", connected: true });
     void this.#talkLoop(base, generation);
+    void this.#talkSyncLoop(base, generation);
     void this.#squareLoop(base, generation);
     void this.#squarePollLoop(base, generation);
   }
@@ -1188,6 +1262,53 @@ export class LinejsBackend implements LineBackend {
           this.#startListen();
         }
       }, 5000);
+    }
+  }
+
+  /**
+   * Talk sync polling fallback. listenTalkEvents rides the LEGY pusher
+   * (/PUSH, HTTP/2 ALPN), which does not reach every environment
+   * (plain-HTTP mock, some browsers); /SYNC4 polling guarantees Talk
+   * messages still arrive, mirroring the Square fetchMyEvents fallback.
+   * First response only baselines the revision so backlog is not
+   * replayed; duplicates against the push stream are suppressed in
+   * #onTalkOperation.
+   */
+  async #talkSyncLoop(base: BaseClient, generation: number): Promise<void> {
+    while (generation === this.#generation && this.#listening) {
+      try {
+        const response = await base.talk.sync({
+          revision: this.#talkSyncRevision ?? 0,
+          limit: 100,
+          timeout: 15000,
+        });
+        const operations = response.operationResponse?.operations ?? [];
+        const next =
+          response.fullSyncResponse?.nextRevision ??
+          operations.reduce<bigint | null>(
+            (max: bigint | null, op: LINETypes.Operation) =>
+              op.revision != null && (max == null || BigInt(op.revision) > max)
+                ? BigInt(op.revision)
+                : max,
+            null,
+          );
+        const baselined = this.#talkSyncRevision != null;
+        if (next != null) this.#talkSyncRevision = BigInt(next);
+        if (baselined) {
+          for (const operation of operations) {
+            if (generation !== this.#generation || !this.#listening) return;
+            try {
+              await this.#onTalkOperation(operation);
+            } catch {
+              // One bad operation must not kill polling.
+            }
+          }
+        }
+      } catch {
+        await new Promise((r) => setTimeout(r, 10000));
+        continue;
+      }
+      await new Promise((r) => setTimeout(r, 3000));
     }
   }
 
@@ -1400,6 +1521,68 @@ function summarizeMessage(dto: MessageDto): string | undefined {
       return dto.e2eeState === "failed" || dto.e2eeState === "no-key"
         ? "[復号できませんでした]"
         : undefined;
+  }
+}
+
+function abortError(): Error {
+  const error = new Error("メディア転送をキャンセルしました");
+  error.name = "AbortError";
+  return error;
+}
+
+/**
+ * OBS downloads often come back as application/octet-stream (and E2EE
+ * decrypts to a typeless File); restore a usable MIME type from the
+ * message kind / file name so <img>/<video>/<audio> can play the blob.
+ */
+function withMediaType(file: File, message: MessageDto): Blob {
+  if (file.type && file.type !== "application/octet-stream") return file;
+  const name = (file.name || message.media?.fileName || "").toLowerCase();
+  const byExt: Record<string, string> = {
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
+    webp: "image/webp", heic: "image/heic", mp4: "video/mp4", mov: "video/quicktime",
+    webm: "video/webm", m4a: "audio/mp4", mp3: "audio/mpeg", wav: "audio/wav",
+    ogg: "audio/ogg", pdf: "application/pdf", txt: "text/plain",
+  };
+  const ext = name.split(".").at(-1) ?? "";
+  const type = byExt[ext] ??
+    ({ image: "image/jpeg", video: "video/mp4", audio: "audio/mp4" } as Record<string, string>)[message.kind] ??
+    file.type;
+  return type && type !== file.type ? new File([file], file.name, { type }) : file;
+}
+
+/**
+ * Best-effort clip duration for video/audio uploads. LINE displays the
+ * OBS `duration` param / DURATION metadata verbatim, so a real value
+ * matters; failure just omits it (linejs falls back to its default).
+ */
+async function probeMediaDurationMs(
+  file: File,
+  type: "image" | "gif" | "video" | "audio" | "file",
+): Promise<number | undefined> {
+  if (type !== "video" && type !== "audio") return undefined;
+  if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") return undefined;
+  const url = URL.createObjectURL(file);
+  try {
+    const el = document.createElement(type === "video" ? "video" : "audio");
+    el.preload = "metadata";
+    const duration = await new Promise<number | undefined>((resolve) => {
+      const timer = setTimeout(() => resolve(undefined), 3000);
+      el.onloadedmetadata = () => {
+        clearTimeout(timer);
+        resolve(Number.isFinite(el.duration) && el.duration > 0 ? Math.round(el.duration * 1000) : undefined);
+      };
+      el.onerror = () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      };
+      el.src = url;
+    });
+    return duration;
+  } catch {
+    return undefined;
+  } finally {
+    URL.revokeObjectURL(url);
   }
 }
 

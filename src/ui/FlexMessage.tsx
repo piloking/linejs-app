@@ -8,14 +8,18 @@
 // actions as events instead of following them — the safest fit for
 // sender-derived flex JSON. We set the `message` property (no
 // innerHTML with sender data) and handle `flex-message-action` here:
-// uri actions open only http/https in a new tab with
-// noopener/noreferrer; message/postback/etc. are never sent, only
-// reported via onNotice. Unrenderable flex falls back to altText.
+// uri actions go through links.ts (http/https new tab with
+// noopener/noreferrer, line:// mapped to in-app routes or reported
+// unsupported, dangerous schemes never opened); message/postback/etc.
+// are never sent, only reported via onNotice — sending them would let
+// a sender's Flex act as the user. Unrenderable flex falls back to
+// altText.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { defineFlexMessageElement } from "line-flex-message-preview/element";
 import { validate } from "line-flex-message-preview";
 import type { MessageDto } from "../backend/types";
+import { handleLink } from "./links";
 
 let defined = false;
 function ensureDefined(): boolean {
@@ -62,13 +66,7 @@ export function FlexMessageView({
       const action = detail?.action;
       if (!action) return;
       if (action.type === "uri" && typeof action.uri === "string") {
-        let url: URL | null = null;
-        try { url = new URL(action.uri); } catch { /* invalid */ }
-        if (url && (url.protocol === "https:" || url.protocol === "http:")) {
-          window.open(url.href, "_blank", "noopener,noreferrer");
-        } else {
-          onNotice?.("このFlexリンクは開けません（http/https以外）");
-        }
+        handleLink(action.uri, onNotice);
       } else {
         onNotice?.(`Flexアクション「${String(action.type ?? "")}」は送信しません`);
       }
