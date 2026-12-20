@@ -82,12 +82,13 @@ try {
 
   // Create
   await page.locator("button", { hasText: "新規作成" }).click();
-  await page.locator('input[placeholder="ノートのタイトル"]').fill("QAノート");
-  await page.locator('textarea[placeholder="ノートの本文"]').fill("QA本文です");
+  check("note form has no title field",
+    (await page.locator('input[placeholder="ノートのタイトル"]').count()) === 0);
+  await page.locator('textarea[placeholder="ノートの本文"]').fill("QAノート\n\nQA本文です");
   await page.locator("button", { hasText: "保存" }).last().click();
   await page.waitForSelector(".note-detail", { timeout: 15000 });
   let detail = await page.locator(".note-detail").innerText();
-  check("note created + detail shows title/body", detail.includes("QAノート") && detail.includes("QA本文です"));
+  check("note created + detail shows text", detail.includes("QAノート") && detail.includes("QA本文です"));
 
   // Like
   await page.locator("button", { hasText: "いいね" }).first().click();
@@ -127,7 +128,7 @@ try {
     (list?.headers["x-line-channeltoken"] ?? "").startsWith("mock-channel-access-token-1341209850"));
   const create = noteRequests.find((r) => r.url.includes("/post/create.json"));
   const createBody = create ? JSON.parse(create.body) : {};
-  check("create body is postInfo/contents with encoded title+body",
+  check("create body is postInfo/contents with text as-is",
     createBody.contents?.text === "QAノート\n\nQA本文です" &&
     createBody.postInfo?.readPermission?.type === "ALL" &&
     create.url.includes("ruid=") && create.url.includes("sourceType=GROUPHOME"));

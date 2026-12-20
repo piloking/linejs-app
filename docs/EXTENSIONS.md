@@ -197,7 +197,7 @@ lineext.talk.getStickerImage(stickerId, animated) // -> { mime, dataBase64, anim
 // square / note / friends / profile も同型
 lineext.square.list() / listChats() / listMessages(mid, cursor?)
 lineext.square.listMembers(mid) / sendText(mid, text) / markRead / react / unsend
-lineext.note.list(scope) / get(scope, id) / create(scope, {title, body})
+lineext.note.list(scope) / get(scope, id) / create(scope, {text})
 lineext.note.update(scope, id, input) / delete(scope, id)
 lineext.note.listComments(scope, id) / createComment(scope, id, text)
 lineext.note.like(scope, id) / unlike(scope, id)

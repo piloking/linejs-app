@@ -2,7 +2,7 @@
 
 Copy of `packages/linejs/base` and `packages/types` from
 [piloking/linejs](https://github.com/piloking/linejs) branch
-`browser-standard` at commit `913f63253ad0022d381feabd6a0bf0fdb8b05067` (see VENDOR.json).
+`browser-standard` at commit `5b355e13feaca41fe31b3dbae113cc8a5d1bf2dd` (see VENDOR.json).
 Browser-standard linejs: thrift TBinary/TCompact and crypto
 (AES/MD5/SHA-1/SHA-256/RSA/X25519) are in-house implementations,
 no Buffer / node:* / polyfill dependencies on the base path.

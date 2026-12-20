@@ -29,8 +29,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [formTitle, setFormTitle] = useState("");
-  const [formBody, setFormBody] = useState("");
+  const [formText, setFormText] = useState("");
   const [commentText, setCommentText] = useState("");
 
   const loadList = useCallback(async () => {
@@ -56,8 +55,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
       ]);
       setNote(loaded);
       setComments(loadedComments);
-      setFormTitle(loaded.title);
-      setFormBody(loaded.body);
+      setFormText(loaded.text);
     } catch (e) {
       setError(errText(e));
       setComments([]);
@@ -69,8 +67,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
     if (view === "list") void loadList();
     else if (view === "detail" || view === "edit") void loadDetail();
     else {
-      setFormTitle("");
-      setFormBody("");
+      setFormText("");
     }
   }, [view, loadList, loadDetail]);
 
@@ -88,7 +85,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
 
   const save = () =>
     run(async () => {
-      const input = { title: formTitle, body: formBody };
+      const input = { text: formText };
       if (view === "new") {
         const created = await backend.createNote(scope, input);
         navigate(notePath(scope, created.postId));
@@ -160,20 +157,12 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
               }}
             >
               <label class="field">
-                <span>タイトル</span>
-                <input
-                  value={formTitle}
-                  placeholder="ノートのタイトル"
-                  onInput={(e) => setFormTitle((e.currentTarget as HTMLInputElement).value)}
-                />
-              </label>
-              <label class="field">
                 <span>本文</span>
                 <textarea
                   rows={10}
-                  value={formBody}
+                  value={formText}
                   placeholder="ノートの本文"
-                  onInput={(e) => setFormBody((e.currentTarget as HTMLTextAreaElement).value)}
+                  onInput={(e) => setFormText((e.currentTarget as HTMLTextAreaElement).value)}
                 />
               </label>
               {notice && <div class="error-box" role="alert">{notice}</div>}
@@ -182,7 +171,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                   <button type="button" class="btn btn-outline button-cancel" disabled={busy} onClick={back}>
                     キャンセル
                   </button>
-                  <button type="submit" class="btn btn-primary button-confirm" disabled={busy || (!formTitle.trim() && !formBody.trim())}>
+                  <button type="submit" class="btn btn-primary button-confirm" disabled={busy || !formText.trim()}>
                     {busy ? "保存中..." : "保存"}
                   </button>
                 </div>
@@ -204,7 +193,6 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
           {!note && !error && <Spinner />}
           {note && (
             <article class="note-detail">
-              <h2 class="note-title">{note.title}</h2>
               <div class="note-meta">
                 <Avatar name={note.authorName} size={28} />
                 <span>{note.authorName}</span>
@@ -213,7 +201,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                   <span class="muted">（更新 {formatWhen(note.updatedAt)}）</span>
                 )}
               </div>
-              <div class="note-body-text">{note.body}</div>
+              <div class="note-body-text">{note.text}</div>
               <div class="note-actions">
                 <button
                   type="button"
@@ -295,8 +283,8 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
               class="note-card"
               onClick={() => navigate(notePath(scope, item.postId))}
             >
-              <span class="note-card-title">{item.title}</span>
-              <span class="note-card-body">{item.body}</span>
+              <span class="note-card-title">{item.text.split("\n")[0]}</span>
+              <span class="note-card-body">{item.text.split("\n").slice(1).join("\n").trim()}</span>
               <span class="note-card-meta">
                 {item.authorName} ・ {formatWhen(item.updatedAt)} ・ <Icon name="heart" size={12} /> {item.likeCount} ・ <Icon name="comment" size={12} /> {item.commentCount}
               </span>

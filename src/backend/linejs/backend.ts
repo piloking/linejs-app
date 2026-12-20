@@ -1137,7 +1137,7 @@ export class LinejsBackend implements LineBackend {
     this.#requireReady();
     if (!this.#noteApi) {
       // Wire details are linejs' Timeline note API; this is only the
-      // NoteDto (title+body) adapter over base.timeline.
+      // NoteDto (text only) adapter over base.timeline.
       this.#noteApi = new NoteAdapter({
         timeline: () => this.#requireReady().timeline,
         profileMid: () => this.#base?.profile?.mid ?? "",

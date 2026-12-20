@@ -330,7 +330,7 @@ describe("MockBackend notes", () => {
     await loginQr(b);
     const groupNotes = await b.listNotes(groupScope);
     expect(groupNotes.length).toBeGreaterThanOrEqual(2);
-    expect(groupNotes.every((n) => n.chatMid === "c-group-dev" && n.title && n.authorName)).toBe(true);
+    expect(groupNotes.every((n) => n.chatMid === "c-group-dev" && n.text && n.authorName)).toBe(true);
     const withComments = groupNotes.find((n) => n.commentCount > 0)!;
     const comments = await b.listNoteComments(groupScope, withComments.postId);
     expect(comments).toHaveLength(withComments.commentCount);
@@ -354,14 +354,9 @@ describe("MockBackend notes", () => {
   it("note CRUD + comment + like/unlike (group)", async () => {
     const b = make();
     await loginQr(b);
-    // Title/body: at least one is required (group notes have no wire
-    // title field; the adapter encodes title+body into the text).
-    await expect(b.createNote(groupScope, { title: " ", body: " " })).rejects.toThrow();
-    const bodyOnly = await b.createNote(groupScope, { title: "", body: "本文のみ" });
-    expect(bodyOnly.body).toBe("本文のみ");
-    await b.deleteNote(groupScope, bodyOnly.postId);
-
-    const created = await b.createNote(groupScope, { title: "新しいノート", body: "本文です" });
+    // Text only; notes have no title concept.
+    await expect(b.createNote(groupScope, { text: " " })).rejects.toThrow();
+    const created = await b.createNote(groupScope, { text: "新しいノート\n\n本文です" });
     expect(created.authorMid).toBe("u-self");
     expect(created.likeCount).toBe(0);
     expect(created.likedByMe).toBe(false);
@@ -369,10 +364,9 @@ describe("MockBackend notes", () => {
     expect(await b.getNote(groupScope, created.postId)).toEqual(created);
 
     const updated = await b.updateNote(groupScope, created.postId, {
-      title: "更新したノート",
-      body: "更新した本文",
+      text: "更新したノート\n\n更新した本文",
     });
-    expect(updated.title).toBe("更新したノート");
+    expect(updated.text).toBe("更新したノート\n\n更新した本文");
     expect(updated.updatedAt).toBeGreaterThanOrEqual(created.updatedAt);
 
     const comment = await b.createNoteComment(groupScope, created.postId, "コメントです");
@@ -400,7 +394,7 @@ describe("MockBackend notes", () => {
     const squareChat = (await b.listSquareChats()).find((c) => c.name === "雑談")!;
     const scope: NoteScope = { kind: "square", chatMid: squareChat.mid };
 
-    const created = await b.createNote(scope, { title: "Squareのノート", body: "本文" });
+    const created = await b.createNote(scope, { text: "Squareのノート\n\n本文" });
     expect(created.chatMid).toBe(squareChat.mid);
     await b.createNoteComment(scope, created.postId, "いいね");
     expect((await b.likeNote(scope, created.postId)).likeCount).toBe(1);
@@ -409,7 +403,7 @@ describe("MockBackend notes", () => {
 
     const others = (await b.listNotes(scope)).find((n) => n.authorMid !== "u-self")!;
     await expect(
-      b.updateNote(scope, others.postId, { title: "書き換え", body: "x" }),
+      b.updateNote(scope, others.postId, { text: "書き換え" }),
     ).rejects.toThrow();
     await expect(b.deleteNote(scope, others.postId)).rejects.toThrow();
     // But commenting / liking someone else's note works.

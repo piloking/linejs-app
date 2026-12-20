@@ -449,8 +449,8 @@ export class ExtensionHost {
         return null;
       case "note.list": return backend.listNotes(p.scope as NoteScope);
       case "note.get": return backend.getNote(p.scope as NoteScope, str(p.postId, "postId"));
-      case "note.create": return backend.createNote(p.scope as NoteScope, p.input as { title: string; body: string });
-      case "note.update": return backend.updateNote(p.scope as NoteScope, str(p.postId, "postId"), p.input as { title: string; body: string });
+      case "note.create": return backend.createNote(p.scope as NoteScope, p.input as { text: string });
+      case "note.update": return backend.updateNote(p.scope as NoteScope, str(p.postId, "postId"), p.input as { text: string });
       case "note.delete": await backend.deleteNote(p.scope as NoteScope, str(p.postId, "postId")); return null;
       case "note.listComments": return backend.listNoteComments(p.scope as NoteScope, str(p.postId, "postId"));
       case "note.createComment": return backend.createNoteComment(p.scope as NoteScope, str(p.postId, "postId"), str(p.text, "text"));

@@ -419,8 +419,7 @@ export class MockBackend implements LineBackend {
     seedNote(
       { kind: "group", chatMid: "c-group-dev" },
       {
-        title: "明日のレビューの議題",
-        body: "1. リリース日程の確認\n2. 未解決の不具合の棚卸し\n3. 次スプリントの担当決め",
+        text: "明日のレビューの議題\n\n1. リリース日程の確認\n2. 未解決の不具合の棚卸し\n3. 次スプリントの担当決め",
         authorMid: "u-misaki",
         authorName: nameOf("u-misaki"),
         createdAt: now - 26 * 60 * 60_000,
@@ -435,8 +434,7 @@ export class MockBackend implements LineBackend {
     seedNote(
       { kind: "group", chatMid: "c-group-dev" },
       {
-        title: "自分のメモ（モック）",
-        body: "これは自分が書いたノートのサンプルです。編集・削除できます。",
+        text: "自分のメモ（モック）\n\nこれは自分が書いたノートのサンプルです。編集・削除できます。",
         authorMid: SELF.mid,
         authorName: SELF.displayName,
         createdAt: now - 3 * 60 * 60_000,
@@ -449,8 +447,7 @@ export class MockBackend implements LineBackend {
     seedNote(
       { kind: "square", chatMid: "m-hobby-talk" },
       {
-        title: "週末登山の持ち物リスト",
-        body: "水 1L、雨具、ヘッドライト、行動食。集合は駅前に8時です。",
+        text: "週末登山の持ち物リスト\n\n水 1L、雨具、ヘッドライト、行動食。集合は駅前に8時です。",
         authorMid: "u-aoi",
         authorName: nameOf("u-aoi"),
         createdAt: now - 5 * 60 * 60_000,
@@ -813,13 +810,12 @@ export class MockBackend implements LineBackend {
   async createNote(scope: NoteScope, input: NoteInput): Promise<NoteDto> {
     this.requireReady();
     this.requireNoteScope(scope);
-    const { title, body } = validateNoteInput(input);
+    const { text } = validateNoteInput(input);
     const now = this.nowFn();
     const note: NoteDto = {
       postId: this.nextId("note"),
       chatMid: scope.chatMid,
-      title,
-      body,
+      text,
       authorMid: SELF.mid,
       authorName: SELF.displayName,
       createdAt: now,
@@ -838,9 +834,8 @@ export class MockBackend implements LineBackend {
     this.requireReady();
     const note = this.requireNote(scope, postId);
     if (note.authorMid !== SELF.mid) throw new Error("自分のノート以外は編集できません (mock)");
-    const { title, body } = validateNoteInput(input);
-    note.title = title;
-    note.body = body;
+    const { text } = validateNoteInput(input);
+    note.text = text;
     note.updatedAt = this.nowFn();
     return clone(note);
   }
@@ -1390,8 +1385,7 @@ function noteScopeKey(scope: NoteScope): string {
 }
 
 function validateNoteInput(input: NoteInput): NoteInput {
-  const title = input.title.trim();
-  const body = input.body.trim();
-  if (!title && !body) throw new Error("ノートのタイトルか本文を入力してください (mock)");
-  return { title, body };
+  const text = input.text.trim();
+  if (!text) throw new Error("ノートの本文を入力してください (mock)");
+  return { text };
 }

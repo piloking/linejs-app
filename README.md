@@ -43,7 +43,7 @@ Chrome拡張版も同じUI/adapterを共通化する。
   `createGroupNoteComment` / `likeGroupNote` / `unlikeGroupNote` と
   Square版 `listSquareNotes` 等。将来linejs本体へPRできる形で
   browser-standardブランチに置いた）。app側
-  `src/backend/linejs/note.ts` はNoteDto（title+body）への薄い
+  `src/backend/linejs/note.ts` はNoteDto（本文textのみ）への薄い
   アダプタのみで、エンドポイント・ヘッダ・body形は持たない。
   方針: APIは常にlinejs側に置く（fetch.tsのURL組み立て・dto.ts・
   square-sync.tsはapp固有のため移さない）。
@@ -61,11 +61,10 @@ Chrome拡張版も同じUI/adapterを共通化する。
   いいね/コメントは同じ形式に揃えたが、実サーバーでは一覧以外
   未検証。author/いいね数/コメント数のフィールド名も未検証
   （緩い正規化で複数表記を許容）。
-- titleの扱い: グループノートにtitleフィールドは無いため、
-  DTOのtitle+bodyを `contents.text` へ「title＋空行＋body」で
-  統合する（どちらか空ならある方のみ）。読み取りは1行目=title、
-  残り=body（1行のみのノートはbody空）。title/bodyはどちらか
-  一方だけでも保存できる。
+- ノートにタイトル概念は無い（2026-12-21廃止）: DTO・UIとも
+  本文textのみ。一覧は本文の先頭行を見出し表示する。Squareの
+  wire title/bodyが返る場合は本文へ統合して表示し、作成時は
+  title空・body=本文で送る。
 - Squareノートはvylineでも未実装で裏付けが無いため、従来の
   `/sn` + SQUARE_NOTE `1657618623` + `chatMid` 形式をlinejs側に
   移しただけで**実サーバー未検証のまま**（channelAccessToken
@@ -646,8 +645,8 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   sourceType + postInfo/contents + 入れ子応答）が正と確定。
   一覧・取得・作成・編集・削除・いいね・コメントをlinejs
   `base.timeline` の型付きメソッドとして実装（approve
-  フォールバック・401再発行込み）。app側はtitle+body DTOへの
-  薄いアダプタのみ。titleは `contents.text` へ統合（上記）。
+  フォールバック・401再発行込み）。app側は本文textのみのDTOへの
+  薄いアダプタのみ（v0.8.6でタイトル概念自体を廃止）。
   Squareノートもlinejs側へ移したが形式は従来通りで未検証。
   legy-mock-proxyのノートAPIも実形式に更新（v0.5.4）。
 - **OBS暗号化アクセストークンをlinejsへ移設**: ttl解析・
@@ -662,6 +661,29 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   固定名 `linejs-app.js` に変更し、build:pagesが最新bundleを
   固定名にも配置。version付きbundleは残し、配信ページで
   固定版も選べる。既存のversion付きブックマークレットは不変。
+
+## 2026-12-21 追加（v0.8.6）
+
+- **linejs暗号の非同期化・WebCrypto化**（vendoring更新）:
+  AES-CBC/CTR/GCM、SHA-1/256、HMAC、HKDF、RSA-OAEPは
+  WebCrypto（`crypto.subtle`）へ移行。AES-ECB、AES-GCM-SIV、
+  X25519、MD5、RSA PKCS1-v1_5はWebCryptoに無い（X25519は
+  対応が均一でない）ため内製のまま非同期化し、将来WebCryptoに
+  入ったときに実装だけ差し替えられる形にした。同期版の併存・
+  フォールバックは無い。
+- **破壊的変更**: linejs `base/crypto/*` の全関数とE2EEの
+  同期メソッド（`encryptE2EETextMessage`、
+  `decryptE2EEMessageV1/V2`、`getSHA256Sum`、
+  `generateSharedSecret` 等）が `Promise` を返すようになった。
+  app側の利用は既に非同期の `decryptE2EEMessage` のみで、
+  追随変更は不要だった。
+- **ノートのタイトル廃止**: DTO・作成/編集UI・一覧/詳細表示・
+  MockBackend・拡張API（`note.create/update` のinputは `{text}`）
+  からタイトル概念を除去し、本文のみにした。Squareノートも同様。
+- **WebCrypto必須**: `crypto.subtle` が無い環境（非セキュア
+  コンテキスト、Node.js 19未満）では該当操作が明示的なエラーで
+  失敗する。ブックマークレット（legy-jpはHTTPS）・拡張・
+  Node.js 19+はいずれも満たす。
 
 ## 既知の制限
 

@@ -4,44 +4,27 @@
 // All wire details live in linejs: group notes use the HOME channel
 // channelAccessToken + homeId form (list live-verified 2026-12-21),
 // Square notes keep the previous /sn form and remain UNVERIFIED.
-// This module only maps between the app DTO (title+body) and linejs'
-// NotePost/NoteComment.
-//
-// Title handling: group notes have no title field on the wire, so
-// title+body are encoded into the note text as "title\n\nbody" when
-// both are present (otherwise whichever is non-empty). Parsing takes
-// the first line as the title and the remainder as the body; a
-// one-line note therefore has an empty body. Square notes carry
-// explicit title/body fields, which take precedence when present.
+// Notes have no title concept (abolished 2026-12-21): the DTO is
+// text only. Square wire title/body fields, when present, are joined
+// into the text for display; creation sends title "" + body = text.
 
 import type { NoteComment, NotePost, Timeline } from "@evex-dev/linejs/base";
 import type { NoteCommentDto, NoteDto, NoteInput, NoteScope } from "../types";
 
-export function noteTextFromInput(input: NoteInput): string {
-  const title = input.title.trim();
-  const body = input.body.trim();
+function validateInput(input: NoteInput): NoteInput {
+  const text = input.text.trim();
+  if (!text) {
+    throw new Error("ノートの本文を入力してください");
+  }
+  return { text };
+}
+
+function postText(post: NotePost): string {
+  if (post.text) return post.text;
+  const title = post.title?.trim() ?? "";
+  const body = post.body?.trim() ?? "";
   if (title && body) return `${title}\n\n${body}`;
   return title || body;
-}
-
-export function splitNoteText(text: string): { title: string; body: string } {
-  const normalized = text.replace(/\r\n?/g, "\n").trim();
-  if (!normalized) return { title: "", body: "" };
-  const nl = normalized.indexOf("\n");
-  if (nl === -1) return { title: normalized, body: "" };
-  return {
-    title: normalized.slice(0, nl).trim(),
-    body: normalized.slice(nl + 1).replace(/^\n+/, "").trim(),
-  };
-}
-
-function validateInput(input: NoteInput): NoteInput {
-  const title = input.title.trim();
-  const body = input.body.trim();
-  if (!title && !body) {
-    throw new Error("ノートのタイトルか本文を入力してください");
-  }
-  return { title, body };
 }
 
 export interface NoteAdapterDeps {
@@ -68,13 +51,11 @@ export class NoteAdapter {
   }
 
   #toDto(post: NotePost, scope: NoteScope): NoteDto {
-    const split = splitNoteText(post.text);
     const authorMid = post.authorMid;
     return {
       postId: post.postId,
       chatMid: post.homeId || scope.chatMid,
-      title: post.title ?? split.title,
-      body: post.body ?? split.body,
+      text: postText(post),
       authorMid,
       authorName:
         post.authorName ??
@@ -126,27 +107,20 @@ export class NoteAdapter {
   }
 
   async createNote(scope: NoteScope, input: NoteInput): Promise<NoteDto> {
-    const { title, body } = validateInput(input);
+    const { text } = validateInput(input);
     const timeline = this.#deps.timeline();
     const post = scope.kind === "square"
-      ? await timeline.createSquareNote({ squareChatMid: scope.chatMid, title, body })
-      : await timeline.createGroupNote({
-          homeId: scope.chatMid,
-          text: noteTextFromInput({ title, body }),
-        });
+      ? await timeline.createSquareNote({ squareChatMid: scope.chatMid, title: "", body: text })
+      : await timeline.createGroupNote({ homeId: scope.chatMid, text });
     return this.#toDto(post, scope);
   }
 
   async updateNote(scope: NoteScope, postId: string, input: NoteInput): Promise<NoteDto> {
-    const { title, body } = validateInput(input);
+    const { text } = validateInput(input);
     const timeline = this.#deps.timeline();
     const post = scope.kind === "square"
-      ? await timeline.updateSquareNote({ squareChatMid: scope.chatMid, postId, title, body })
-      : await timeline.updateGroupNote({
-          homeId: scope.chatMid,
-          postId,
-          text: noteTextFromInput({ title, body }),
-        });
+      ? await timeline.updateSquareNote({ squareChatMid: scope.chatMid, postId, title: "", body: text })
+      : await timeline.updateGroupNote({ homeId: scope.chatMid, postId, text });
     return this.#toDto(post, scope);
   }
 

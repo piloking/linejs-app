@@ -122,8 +122,10 @@ try {
     { timeout: 20000 },
   );
   await page.waitForTimeout(1000);
-  const roomText = await page.locator(".room-scroll").innerText();
-  check("sent image message rendered", roomText.includes("qa-secret.png"));
+  // Image messages show no filename text (official media UI); the
+  // filename is the img alt.
+  check("sent image message rendered",
+    (await page.locator('.room-scroll img[alt="qa-secret.png"]').count()) > 0);
   const inlineImgs = await page.locator(".media-preview").count();
   check("inline image preview present", inlineImgs > 0, `${inlineImgs}`);
 
@@ -250,7 +252,8 @@ try {
   await page.locator("button", { hasText: "送信（1件）" }).click();
   await page.waitForFunction(() => !document.querySelector(".upload-list"), { timeout: 20000 });
   await page.waitForTimeout(1000);
-  check("square upload rendered", (await page.locator(".room-scroll").innerText()).includes("qa-square.png"));
+  check("square upload rendered",
+    (await page.locator('.room-scroll img[alt="qa-square.png"]').count()) > 0);
   const state2 = await mockState();
   const squareCreated = state2.squareMessages.find(
     (m) => m.contentMetadata?.FILE_NAME === "qa-square.png",

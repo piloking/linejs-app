@@ -91,7 +91,7 @@ describe("Notes UI (mock data)", () => {
     );
     await flush();
     expect(el.textContent).toContain("ノート");
-    expect(el.textContent).toContain(target.title);
+    expect(el.textContent).toContain(target.text.split("\n")[0]);
     expect(el.textContent).toContain("新規作成");
 
     render(null, el);
@@ -107,7 +107,7 @@ describe("Notes UI (mock data)", () => {
       />,
     );
     await flush();
-    expect(el.textContent).toContain(target.title);
+    expect(el.textContent).toContain(target.text.split("\n")[0]);
     expect(el.textContent).toContain("いいね");
     expect(el.textContent).toContain("コメント");
     const comments = await b.listNoteComments(scope, target.postId);

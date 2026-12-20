@@ -197,8 +197,8 @@ export interface NoteScope {
 export interface NoteDto {
   postId: string;
   chatMid: string;
-  title: string;
-  body: string;
+  /** Note text only; notes have no title concept. */
+  text: string;
   authorMid: string;
   authorName: string;
   createdAt: number;
@@ -217,7 +217,7 @@ export interface NoteCommentDto {
   createdAt: number;
 }
 
-export interface NoteInput { title: string; body: string }
+export interface NoteInput { text: string }
 
 export type ReactionInput =
   | string
