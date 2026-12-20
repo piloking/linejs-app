@@ -14,6 +14,7 @@ import {
 } from "./components";
 import { errText, formatDateLabel, formatTime, tt } from "./format";
 import { navigate, noteEditPath, noteNewPath, notePath, notesPath } from "./router";
+import { invalidateNotesCache, loadNotesCache, saveNotesCache } from "./ui-cache";
 
 interface Props {
   backend: LineBackend;
@@ -49,14 +50,23 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
 
   const loadList = useCallback(async () => {
     setError("");
+    // Within the cache TTL the list is served without a refetch;
+    // mutations below invalidate the scope first.
+    const cached = await loadNotesCache(profile.mid, scope);
+    if (cached) {
+      setNotes(cached);
+      return;
+    }
     setNotes(null);
     try {
-      setNotes(await backend.listNotes(scope));
+      const loaded = await backend.listNotes(scope);
+      setNotes(loaded);
+      void saveNotesCache(profile.mid, scope, loaded);
     } catch (e) {
       setError(errText(e));
       setNotes([]);
     }
-  }, [backend, scope.kind, scope.chatMid]);
+  }, [backend, profile.mid, scope.kind, scope.chatMid]);
 
   const loadDetail = useCallback(async () => {
     if (!postId) return;
@@ -103,9 +113,11 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
       const input = { text: formText };
       if (view === "new") {
         const created = await backend.createNote(scope, input);
+        await invalidateNotesCache(profile.mid, scope);
         navigate(notePath(scope, created.postId));
       } else if (postId) {
         await backend.updateNote(scope, postId, input);
+        await invalidateNotesCache(profile.mid, scope);
         navigate(notePath(scope, postId));
       }
     }, "ノートを保存できませんでした");
@@ -114,6 +126,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
     if (!postId || !window.confirm("このノートを削除しますか？")) return;
     void run(async () => {
       await backend.deleteNote(scope, postId);
+      await invalidateNotesCache(profile.mid, scope);
       navigate(notesPath(scope));
     }, "ノートを削除できませんでした");
   };
@@ -125,6 +138,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
         ? await backend.unlikeNote(scope, postId)
         : await backend.likeNote(scope, postId);
       setNote(updated);
+      void invalidateNotesCache(profile.mid, scope);
     }, "いいねできませんでした");
   };
 
@@ -132,6 +146,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
     if (!postId || !commentText.trim()) return;
     void run(async () => {
       const created = await backend.createNoteComment(scope, postId, commentText);
+      void invalidateNotesCache(profile.mid, scope);
       setComments((prev) => [...(prev ?? []), created]);
       setNote((prev) => (prev ? { ...prev, commentCount: prev.commentCount + 1 } : prev));
       setCommentText("");

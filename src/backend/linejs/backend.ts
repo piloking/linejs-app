@@ -75,15 +75,28 @@ import {
   createSquareSyncState,
   missingSquareIcons,
   restoreSquareSync,
-  serializeSquareSync,
+  squareSyncStateFromRecords,
   type SquareSyncState,
 } from "./square-sync";
+import {
+  CacheDb,
+  deserializeRaw,
+  isStale,
+  type ChatRecord,
+  type ContactRecord,
+  type SquareChatRecord,
+  type SquareRecord,
+} from "./db";
+import { clearMediaCache } from "../media-cache";
 import { BrowserStorage } from "./storage";
 import { logEvent } from "../../debug/log";
 
 const AUTH_TOKEN_KEY = "authToken";
 const PAGE_SIZE = 50;
 const RAW_CACHE_LIMIT = 500;
+/** Lazy detail refresh TTLs (design 3.2). */
+const CHAT_DETAIL_TTL_MS = 60 * 60 * 1000;
+const CONTACT_TTL_MS = 24 * 60 * 60 * 1000;
 
 const isSquareChatMid = (mid: string): boolean => mid.startsWith("m") || mid.startsWith("t");
 
@@ -119,6 +132,8 @@ export class LinejsBackend implements LineBackend {
   #seenEventMessages = new Set<string>();
   /** Square read receipts already emitted (push + polling may both deliver). */
   #seenSquareReads = new Set<string>();
+  /** Talk read receipts already applied to readByCount. */
+  #seenTalkReads = new Set<string>();
   /**
    * Joined Squares/SquareChats reconstructed from fetchMyEvents
    * (getJoinedSquareChats does not work on the real server).
@@ -127,29 +142,32 @@ export class LinejsBackend implements LineBackend {
   #squareSync: SquareSyncState = createSquareSyncState();
   #squareSyncInFlight: Promise<void> | null = null;
   #squareSyncOwnerMid = "";
+  #squareSyncLoaded = false;
+  #squareDiffDone = false;
+  #squarePersistQueue: Promise<unknown> = Promise.resolve();
   /** Icon backfill (getSquare/getSquareChat) in flight, deduped. */
   #squareIconBackfillInFlight: Promise<void> | null = null;
   /** Backfill fetches that failed this session; retried next launch. */
   #squareIconBackfillFailed = new Set<string>();
   /**
-   * MessageBox cache (unread counts, last messages,
-   * lastDeliveredMessageId). Design (2026-12-21): getMessageBoxes
-   * runs only when there is no local DB/cache yet (initial sync);
-   * afterwards events update entries differentially and the full
-   * list is never refetched in the normal path (room open, list
-   * redisplay, event receipt). It is also a full-list RPC with no
-   * single-box form (MessageBoxListRequest only has a min/maxChatId
-   * range). A chat absent from the loaded cache opens via
-   * getRecentMessagesV2 instead of refetching boxes.
+   * Persistent cache DB (db.ts): chats/messages/contacts/members/
+   * squares/squareChats + meta. Design (2026-12-21, DB-CACHE.md
+   * part 3): getMessageBoxes runs only when there is no DB yet
+   * (meta.accountMid missing/mismatched, bootstrappedAt missing, or
+   * corrupt); afterwards list* reads the DB immediately and events /
+   * differential sync update it. Unread counts move only inside
+   * CacheDb.applyMessageEvent (idempotent by message id), which is
+   * the single source of truth -- the old parallel increments in
+   * the box cache, the chats cache and the UI copy were the
+   * transient double-counted unread.
    */
-  #boxesCache = new Map<string, LINETypes.ExtendedMessageBox>();
-  #boxesLoaded = false;
-  #boxesOwnerMid = "";
-  #boxesInFlight: Promise<Map<string, LINETypes.ExtendedMessageBox>> | null = null;
-  /** listChats result cache; events patch entries, TTL bounds staleness. */
-  #chatsCache: ChatDto[] | null = null;
-  #chatsFetchedAt = 0;
-  #chatsDirty = true;
+  #db: CacheDb | null = null;
+  #dbPromise: Promise<CacheDb> | null = null;
+  /** Account the DB bootstrap was verified for this session. */
+  #dbOwnerMid = "";
+  #talkBootstrapInFlight: Promise<void> | null = null;
+  /** Lazy single-chat/contact detail refresh dedupe (TTL, design 3.2). */
+  #detailRefreshInFlight = new Set<string>();
   /** Talk sync (/SYNC4) polling fallback revision; null = not baselined. */
   #noteApi: NoteAdapter | null = null;
   /** Progress/cancel plumbing for the OBS transfer in flight (fetch.ts). */
@@ -172,7 +190,18 @@ export class LinejsBackend implements LineBackend {
     entries: Record<string, unknown>,
     mode: StorageImportMode,
   ): Promise<number> {
-    return this.#storage.importEntries(entries, mode);
+    // KV only; the cache is excluded from import/export. If the
+    // import changes the account, meta.accountMid will mismatch on
+    // the next list* and the cache is rebuilt (design 3.4). Reset
+    // the in-memory verification so that check actually runs.
+    const count = await this.#storage.importEntries(entries, mode);
+    this.#dbOwnerMid = "";
+    this.#squareSync = createSquareSyncState();
+    this.#squareSyncOwnerMid = "";
+    this.#squareSyncLoaded = false;
+    this.#squareDiffDone = false;
+    this.#seenEventMessages.clear();
+    return count;
   }
 
   subscribe(handler: (event: BackendEvent) => void): () => void {
@@ -321,6 +350,13 @@ export class LinejsBackend implements LineBackend {
 
   async #becomeReady(base: BaseClient): Promise<SessionState> {
     await base.loginProcess.ready();
+    // Persist the profile so a later launch with no network can still
+    // enter the ready state and render lists/rooms from the cache DB
+    // (design 3.2: DB-first display; sync catches up on reconnect).
+    try {
+      const db = await this.#cacheDb();
+      await db.setMeta("profile", base.profile);
+    } catch { /* cache write failure must not block login */ }
     const profile = profileToDto(base.profile!);
     const state: SessionState = { status: "ready", profile };
     this.#setSession(state);
@@ -362,12 +398,39 @@ export class LinejsBackend implements LineBackend {
           base.authToken = undefined;
           this.#setSession({ status: "logged-out" });
         } else {
-          // Network/transport failure: keep the stored token for next time.
+          // Network/transport failure: keep the stored token. When a
+          // bootstrapped cache DB exists for the stored profile, enter
+          // ready from the DB alone (lists/rooms render offline; the
+          // listen loop retries and syncs on reconnect). No DB or no
+          // stored profile keeps the previous error state.
+          const offline = await this.#offlineReady(base).catch(() => null);
+          if (offline) return offline;
           this.#setSession({ status: "error", message: errorMessage(firstError) });
         }
         return this.#session;
       }
     }
+  }
+
+  /**
+   * Ready state from the cache DB alone (no network): only when the
+   * stored profile matches the bootstrapped cache owner. The listen
+   * loop is started so reconnect/sync happens automatically.
+   */
+  async #offlineReady(base: BaseClient): Promise<SessionState | null> {
+    const db = await this.#cacheDb();
+    const [profile, accountMid, bootstrappedAt] = await Promise.all([
+      db.getMeta<LINETypes.Profile>("profile"),
+      db.getMeta<string>("accountMid"),
+      db.getMeta<number>("bootstrappedAt"),
+    ]);
+    if (!profile?.mid || accountMid !== profile.mid || !bootstrappedAt) return null;
+    base.profile = profile;
+    const state: SessionState = { status: "ready", profile: profileToDto(profile) };
+    this.#setSession(state);
+    this.#emit({ type: "connection", connected: false });
+    this.#startListen();
+    return state;
   }
 
   async loginWithQr(events: LoginEvents): Promise<SessionState> {
@@ -434,16 +497,29 @@ export class LinejsBackend implements LineBackend {
       this.#storage.delete("refreshToken"),
       this.#storage.delete("expire"),
     ]);
+    const ownerMid = this.#base?.profile?.mid ?? this.#dbOwnerMid;
     this.#base = null;
-    this.#boxesCache = new Map();
-    this.#boxesLoaded = false;
-    this.#boxesOwnerMid = "";
-    this.#chatsCache = null;
-    this.#chatsDirty = true;
+    // Logout wipes every cache store plus the media Cache Storage
+    // (design 3.2); the KV store keeps certs/E2EE keys as before.
+    await Promise.allSettled([
+      (async () => {
+        const db = await this.#cacheDb();
+        await db.clearCache();
+      })(),
+      clearMediaCache(),
+      ...(ownerMid
+        ? [this.#storage.delete(`squareSync:${ownerMid}`)]
+        : []),
+    ]);
+    this.#dbOwnerMid = "";
     this.#squareSync = createSquareSyncState();
     this.#squareSyncOwnerMid = "";
+    this.#squareSyncLoaded = false;
+    this.#squareDiffDone = false;
     this.#squareIconBackfillFailed.clear();
     this.#seenEventMessages.clear();
+    this.#seenSquareReads.clear();
+    this.#seenTalkReads.clear();
     this.#setSession({ status: "logged-out" });
     this.#emit({ type: "connection", connected: false });
   }
@@ -524,85 +600,454 @@ export class LinejsBackend implements LineBackend {
     return raw.from === self ? raw.to : raw.from;
   }
 
-  /**
-   * Message boxes: fetched once at initial sync (no cache yet),
-   * then served from cache and patched by events only.
-   * Single-flight; a failed initial fetch stays unloaded so the
-   * next initial-sync attempt can retry.
-   */
-  async #getBoxes(): Promise<Map<string, LINETypes.ExtendedMessageBox>> {
-    const ownerMid = this.#base?.profile?.mid ?? "";
-    if (this.#boxesLoaded && this.#boxesOwnerMid === ownerMid) {
-      return this.#boxesCache;
+  // ------------------------------------------------------------ cache DB ---
+
+  #cacheDb(): Promise<CacheDb> {
+    if (this.#db) return Promise.resolve(this.#db);
+    if (!this.#dbPromise) {
+      this.#dbPromise = CacheDb.open().then((db) => {
+        this.#db = db;
+        return db;
+      });
+      this.#dbPromise.catch(() => {
+        this.#dbPromise = null;
+      });
     }
-    if (this.#boxesInFlight) return this.#boxesInFlight;
+    return this.#dbPromise;
+  }
+
+  /**
+   * Verify the cache DB belongs to the logged-in account, running
+   * the one-time initial bootstrap when there is no DB (design 3.2:
+   * meta.accountMid missing/mismatched, bootstrappedAt missing, or
+   * corrupt -- the only states where getMessageBoxes may run).
+   * Account mismatch / corruption discard the cache first; the KV
+   * store (tokens/E2EE keys) is never touched here.
+   */
+  async #ensureDbReady(): Promise<CacheDb> {
     const base = this.#requireReady();
-    this.#boxesInFlight = (async () => {
-      const boxes = await base.talk.getMessageBoxes({
+    if (!base.profile) await base.loginProcess.ready();
+    const ownerMid = base.profile?.mid ?? "";
+    const db = await this.#cacheDb();
+    if (ownerMid && this.#dbOwnerMid === ownerMid) return db;
+    if (!this.#talkBootstrapInFlight) {
+      // Assigned synchronously (before any await inside) so
+      // concurrent list* calls share one bootstrap -- and therefore
+      // one getMessageBoxes -- instead of racing each other.
+      const run = (async () => {
+        const state = await db.bootstrapState(ownerMid);
+        if (!state.needsBootstrap) {
+          this.#dbOwnerMid = ownerMid;
+          return;
+        }
+        logEvent("info", "db", `initial bootstrap (${state.reason ?? "unknown"})`);
+        if (state.reason === "account-mismatch" || state.reason === "corrupt") {
+          await db.clearCache();
+          this.#squareSync = createSquareSyncState();
+          this.#squareSyncOwnerMid = "";
+          this.#squareSyncLoaded = false;
+          this.#squareDiffDone = false;
+        }
+        await this.#bootstrapTalk(db, ownerMid);
+        this.#dbOwnerMid = ownerMid;
+      })();
+      this.#talkBootstrapInFlight = run.finally(() => {
+        if (this.#talkBootstrapInFlight === run) {
+          this.#talkBootstrapInFlight = null;
+        }
+      });
+    }
+    await this.#talkBootstrapInFlight;
+    return db;
+  }
+
+  /**
+   * Initial sync (no DB): getAllChatMids + getMessageBoxes (this
+   * once only) + getChats + contacts, persisted as chats / messages
+   * (last message per chat) / contacts / members records. The box
+   * unreadCount is the absolute starting value; from here on events
+   * move it differentially and idempotently (applyMessageEvent).
+   */
+  async #bootstrapTalk(db: CacheDb, ownerMid: string): Promise<void> {
+    const base = this.#requireReady();
+    const [joined, boxes] = await Promise.all([
+      base.talk.getAllChatMids({
+        request: { withMemberChats: true },
+        syncReason: "INTERNAL",
+      }),
+      base.talk.getMessageBoxes({
         messageBoxListRequest: {
           withUnreadCount: true,
           // Keep the real last-message object per box for list
           // preview/sort; without this the server default may omit it.
           lastMessagesPerMessageBoxCount: 1,
         },
-      });
-      const map = new Map<string, LINETypes.ExtendedMessageBox>();
-      for (const box of boxes.messageBoxes ?? []) map.set(box.id, box);
-      this.#boxesCache = map;
-      this.#boxesLoaded = true;
-      this.#boxesOwnerMid = ownerMid;
-      return map;
-    })();
-    try {
-      return await this.#boxesInFlight;
-    } finally {
-      this.#boxesInFlight = null;
-    }
-  }
+      }),
+    ]);
+    const boxById = new Map<string, LINETypes.ExtendedMessageBox>();
+    for (const box of boxes.messageBoxes ?? []) boxById.set(box.id, box);
 
-  /** Differential box/chat-cache update from a message event. */
-  #noteMessageEvent(chatMid: string, raw: LINETypes.Message, dto: MessageDto): void {
-    const self = this.#base?.profile?.mid;
-    let box = this.#boxesCache.get(chatMid);
-    if (!box && this.#boxesLoaded) {
-      // Chat unknown to the initial sync: track it from events only.
-      box = { id: chatMid, unreadCount: 0 } as LINETypes.ExtendedMessageBox;
-      this.#boxesCache.set(chatMid, box);
+    const groupMids = new Set<string>(
+      (joined.memberChatMids ?? []).filter(
+        (id: string) => id.startsWith("c") || id.startsWith("r"),
+      ),
+    );
+    for (const id of boxById.keys()) {
+      if (id.startsWith("c") || id.startsWith("r")) groupMids.add(id);
     }
-    if (box) {
-      box.lastMessages = [raw];
-      box.lastDeliveredMessageId = {
-        deliveredTime: raw.createdTime,
-        messageId: raw.id,
-      } as LINETypes.ExtendedMessageBox["lastDeliveredMessageId"];
-      if (dto.fromMid !== self) {
-        box.unreadCount = ((toNumber(box.unreadCount) ?? 0) + 1) as typeof box.unreadCount;
+    const userMids = [...boxById.keys()].filter((id) => id.startsWith("u"));
+    const now = Date.now();
+    const lastMessages: { dto: MessageDto; raw: LINETypes.Message }[] = [];
+
+    // Groups / rooms.
+    const groupList = [...groupMids];
+    for (let i = 0; i < groupList.length; i += 100) {
+      const { chats: rawChats } = await base.talk.getChats({
+        chatMids: groupList.slice(i, i + 100),
+        withInvitees: false,
+        withMembers: true,
+      });
+      for (const raw of rawChats ?? []) {
+        const box = boxById.get(raw.chatMid);
+        const summary = await this.#lastMessageSummary(raw.chatMid, box);
+        if (summary.lastMessage && box?.lastMessages?.[0]) {
+          lastMessages.push({
+            dto: summary.lastMessage,
+            raw: box.lastMessages[0],
+          });
+        }
+        const memberMids = raw.extra?.groupExtra?.memberMids
+          ? Object.keys(raw.extra.groupExtra.memberMids)
+          : undefined;
+        await db.putChat({
+          mid: raw.chatMid,
+          type: chatTypeOf(raw.chatMid),
+          name: raw.chatName ?? "",
+          pictureUrl: pictureUrl(raw.picturePath),
+          memberCount: memberMids?.length,
+          unreadCount: toNumber(box?.unreadCount) ?? 0,
+          pinned: (toNumber(raw.favoriteTimestamp) ?? 0) > 0 || undefined,
+          muted: raw.notificationDisabled || undefined,
+          ...summary,
+          lastDeliveredMessageId: box?.lastDeliveredMessageId
+            ? {
+                deliveredTime: String(box.lastDeliveredMessageId.deliveredTime),
+                messageId: String(box.lastDeliveredMessageId.messageId),
+              }
+            : undefined,
+          updatedAt: now,
+          detailFetchedAt: now,
+        });
+        if (memberMids) await db.putMembers(raw.chatMid, memberMids);
       }
     }
-    const chatIndex = this.#chatsCache?.findIndex((c) => c.mid === chatMid) ?? -1;
-    if (this.#chatsCache && chatIndex >= 0) {
-      // Replace the held last-message object with the event's message
-      // object; preview/timestamp/order derive from it.
-      const chat = { ...updateChatWithMessage(this.#chatsCache[chatIndex], dto) };
-      if (dto.fromMid !== self) chat.unreadCount += 1;
-      chat.mentioned = dto.decorations?.some((d) => d.mention?.self) || chat.mentioned;
-      this.#chatsCache[chatIndex] = chat;
-    } else if (this.#chatsCache) {
-      this.#chatsDirty = true; // unknown chat: next listChats refetches
+
+    // Friends (contacts store; failure must not fail the bootstrap).
+    const friends = await this.#fetchFriends().catch(() => [] as UserDto[]);
+    const friendMids = new Set(friends.map((f) => f.mid));
+    await this.#persistFriends(db, friends);
+
+    // 1:1 chats come from message boxes; names/pictures from contacts.
+    if (userMids.length) {
+      const nameByMid = await this.#fetchContacts(userMids);
+      for (const user of nameByMid.values()) {
+        if (!friendMids.has(user.mid)) {
+          await db.putContact({ ...user, isFriend: false, updatedAt: now });
+        }
+      }
+      for (const mid of userMids) {
+        const box = boxById.get(mid);
+        const user = nameByMid.get(mid);
+        const summary = await this.#lastMessageSummary(mid, box);
+        if (summary.lastMessage && box?.lastMessages?.[0]) {
+          lastMessages.push({ dto: summary.lastMessage, raw: box.lastMessages[0] });
+        }
+        await db.putChat({
+          mid,
+          type: "user",
+          name: chatDisplayName(mid, base.profile?.mid, user?.displayName ?? ""),
+          pictureUrl: user?.pictureUrl,
+          unreadCount: toNumber(box?.unreadCount) ?? 0,
+          ...summary,
+          lastDeliveredMessageId: box?.lastDeliveredMessageId
+            ? {
+                deliveredTime: String(box.lastDeliveredMessageId.deliveredTime),
+                messageId: String(box.lastDeliveredMessageId.messageId),
+              }
+            : undefined,
+          updatedAt: now,
+          detailFetchedAt: now,
+        });
+      }
+    }
+
+    // Storing each box's last message makes a later event replay of
+    // that same message idempotent (no second unread increment).
+    await db.putMessages(lastMessages);
+    await db.setMeta("accountMid", ownerMid);
+    await db.setMeta("bootstrappedAt", now);
+    // Mirror the talk revision linejs persists in KV (syncData).
+    const syncData = (await this.#storage.get("syncData").catch(() => undefined)) as
+      | { talk?: { revision?: unknown } }
+      | undefined;
+    if (syncData?.talk?.revision !== undefined) {
+      await db.setMeta("talkRevision", String(syncData.talk.revision));
     }
   }
 
-  /** Own read (room open / other device): clear cached unread. */
-  #noteOwnRead(chatMid: string): void {
-    const box = this.#boxesCache.get(chatMid);
-    if (box) box.unreadCount = 0 as typeof box.unreadCount;
-    const chat = this.#chatsCache?.find((c) => c.mid === chatMid);
-    if (chat) chat.unreadCount = 0;
+  async #persistFriends(db: CacheDb, friends: UserDto[]): Promise<void> {
+    const now = Date.now();
+    const friendMids = new Set(friends.map((f) => f.mid));
+    for (const friend of friends) {
+      await db.putContact({ ...friend, isFriend: true, updatedAt: now });
+    }
+    for (const contact of await db.allContacts()) {
+      if (contact.isFriend && !friendMids.has(contact.mid)) {
+        await db.putContact({ ...contact, isFriend: false, updatedAt: now });
+      }
+    }
+    await db.setMeta("friendsFetchedAt", now);
+  }
+
+  /**
+   * Contacts by mid (batched). Existing contact-fetch chain
+   * (getContactsV3, then getContacts) -- unchanged, not a new
+   * fallback; see listFriends for the full friend-list chain.
+   */
+  async #fetchContacts(mids: string[]): Promise<Map<string, UserDto>> {
+    const base = this.#requireReady();
+    const out = new Map<string, UserDto>();
+    for (let i = 0; i < mids.length; i += 100) {
+      const batch = mids.slice(i, i + 100);
+      try {
+        const res = await base.relation.getContactsV3({ mids: batch });
+        for (const raw of res.responses ?? []) {
+          out.set(raw.targetUserMid, contactV3ToUserDto(raw, false));
+        }
+      } catch {
+        const contacts = await base.talk
+          .getContacts({ mids: batch })
+          .catch(() => []);
+        for (const contact of contacts) {
+          out.set(contact.mid, contactToUserDto(contact, false));
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Differential DB update from a message event. Returns whether
+   * the message was newly inserted; a replay of an already-stored
+   * message must not emit again (the UI copy already counted it
+   * via the list/DB), which together with the idempotent unread
+   * increment removes the transient double count.
+   */
+  async #noteMessageEvent(
+    chatMid: string,
+    raw: LINETypes.Message,
+    dto: MessageDto,
+  ): Promise<{ inserted: boolean; unreadCount: number }> {
+    const db = await this.#cacheDb();
+    const result = await db.applyMessageEvent(dto, raw, {
+      selfMid: this.#base?.profile?.mid ?? "",
+    });
+    if (result.inserted) {
+      const chat = await db.getChat(chatMid);
+      if (chat && (!chat.name || chat.detailFetchedAt === undefined)) {
+        this.#scheduleChatDetailRefresh([chatMid]);
+      }
+    }
+    return result;
+  }
+
+  /** Own read (room open / other device): clear DB unread. */
+  async #noteOwnRead(
+    chatMid: string,
+    messageId?: string,
+    square = false,
+  ): Promise<void> {
+    const db = await this.#cacheDb();
+    await db.markRead(chatMid, messageId, square);
+    if (square) {
+      const chat = this.#squareSync.chats.get(chatMid);
+      if (chat) chat.unreadCount = 0;
+    }
+  }
+
+  /**
+   * Lazy single-chat detail refresh for fields events cannot carry
+   * (pin / mute / name / picture / member count; design 3.2, TTL
+   * 1h). Background, deduped, small batches; emits chat-updated
+   * when the record changed. Never a full-list refetch, and never
+   * getMessageBoxes (unread is not corrected from boxes).
+   */
+  #scheduleChatDetailRefresh(chatMids: string[]): void {
+    const pending = chatMids.filter(
+      (mid) => !this.#detailRefreshInFlight.has(mid),
+    );
+    if (!pending.length) return;
+    for (const mid of pending) this.#detailRefreshInFlight.add(mid);
+    void (async () => {
+      try {
+        for (let i = 0; i < pending.length; i += 4) {
+          await Promise.all(
+            pending.slice(i, i + 4).map((mid) =>
+              this.#refreshChatDetail(mid).catch(() => {}),
+            ),
+          );
+        }
+      } finally {
+        for (const mid of pending) this.#detailRefreshInFlight.delete(mid);
+      }
+    })();
+  }
+
+  async #refreshChatDetail(chatMid: string): Promise<void> {
+    const base = this.#base;
+    if (!base?.authToken) return;
+    const db = await this.#cacheDb();
+    const prev = await db.getChat(chatMid);
+    if (prev && !isStale(prev.detailFetchedAt, CHAT_DETAIL_TTL_MS)) return;
+    const now = Date.now();
+    if (chatMid.startsWith("c") || chatMid.startsWith("r")) {
+      const { chats: rawChats } = await base.talk.getChats({
+        chatMids: [chatMid],
+        withInvitees: false,
+        withMembers: true,
+      });
+      const raw = rawChats?.[0];
+      if (!raw) return;
+      const memberMids = raw.extra?.groupExtra?.memberMids
+        ? Object.keys(raw.extra.groupExtra.memberMids)
+        : undefined;
+      const baseRecord: ChatRecord = prev ?? {
+        mid: chatMid,
+        type: chatTypeOf(chatMid),
+        name: "",
+        unreadCount: 0,
+        updatedAt: now,
+      };
+      await db.putChat({
+        ...baseRecord,
+        name: raw.chatName ?? baseRecord.name,
+        pictureUrl: pictureUrl(raw.picturePath) ?? baseRecord.pictureUrl,
+        memberCount: memberMids?.length ?? baseRecord.memberCount,
+        pinned: (toNumber(raw.favoriteTimestamp) ?? 0) > 0 || undefined,
+        muted: raw.notificationDisabled || undefined,
+        updatedAt: now,
+        detailFetchedAt: now,
+      });
+      if (memberMids) await db.putMembers(chatMid, memberMids);
+    } else {
+      const contact = (await this.#fetchContacts([chatMid])).get(chatMid);
+      if (!contact) return;
+      const existing = await db.getContact(chatMid);
+      await db.putContact({
+        ...contact,
+        isFriend: existing?.isFriend ?? contact.isFriend,
+        updatedAt: now,
+      });
+      const baseRecord: ChatRecord = prev ?? {
+        mid: chatMid,
+        type: "user",
+        name: "",
+        unreadCount: 0,
+        updatedAt: now,
+      };
+      await db.putChat({
+        ...baseRecord,
+        name: chatDisplayName(chatMid, base.profile?.mid, contact.displayName),
+        pictureUrl: contact.pictureUrl ?? baseRecord.pictureUrl,
+        updatedAt: now,
+        detailFetchedAt: now,
+      });
+    }
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
+  /**
+   * Lazy single-contact refresh (name/picture, TTL 24h; design
+   * 3.2). Background and deduped like the chat detail refresh.
+   */
+  #scheduleContactRefresh(mids: string[]): void {
+    const pending = mids
+      .map((mid) => `contact:${mid}`)
+      .filter((key) => !this.#detailRefreshInFlight.has(key));
+    if (!pending.length) return;
+    for (const key of pending) this.#detailRefreshInFlight.add(key);
+    void (async () => {
+      try {
+        const db = await this.#cacheDb();
+        const stale: string[] = [];
+        for (const key of pending) {
+          const mid = key.slice("contact:".length);
+          const contact = await db.getContact(mid);
+          if (!contact || isStale(contact.updatedAt, CONTACT_TTL_MS)) {
+            stale.push(mid);
+          }
+        }
+        if (stale.length && this.#base?.authToken) {
+          const fetched = await this.#fetchContacts(stale);
+          const now = Date.now();
+          for (const user of fetched.values()) {
+            const existing = await db.getContact(user.mid);
+            await db.putContact({
+              ...user,
+              isFriend: existing?.isFriend ?? user.isFriend,
+              updatedAt: now,
+            });
+            const chat = await db.getChat(user.mid);
+            if (chat?.type === "user") {
+              await db.putChat({
+                ...chat,
+                name: chatDisplayName(
+                  user.mid,
+                  this.#base?.profile?.mid,
+                  user.displayName,
+                ),
+                pictureUrl: user.pictureUrl ?? chat.pictureUrl,
+                updatedAt: now,
+              });
+              this.#emit({ type: "chat-updated", chatMid: user.mid });
+            }
+          }
+        }
+      } catch {
+        // Best effort; the DB copy stays authoritative meanwhile.
+      } finally {
+        for (const key of pending) this.#detailRefreshInFlight.delete(key);
+      }
+    })();
   }
 
   // -------------------------------------------------------------- friends ---
 
+  /**
+   * Friends from the contacts store, returned immediately; a stale
+   * copy (TTL 24h) refreshes in the background for the next call.
+   */
   async listFriends(): Promise<UserDto[]> {
+    const db = await this.#ensureDbReady();
+    const fetchedAt = await db.getMeta<number>("friendsFetchedAt");
+    if (fetchedAt === undefined) {
+      const friends = await this.#fetchFriends();
+      await this.#persistFriends(db, friends);
+      return friends;
+    }
+    const friends = (await db.allContacts())
+      .filter((c) => c.isFriend)
+      .map(contactRecordToDto);
+    if (isStale(fetchedAt, CONTACT_TTL_MS)) {
+      void this.#fetchFriends()
+        .then((fresh) => this.#persistFriends(db, fresh))
+        .catch(() => {});
+    }
+    return friends;
+  }
+
+  /** Full friend fetch (existing contact API chain, unchanged). */
+  async #fetchFriends(): Promise<UserDto[]> {
     const base = this.#requireReady();
     const { userFriendMids } = await base.relation.getUserFriendIds({
       request: { blockStatus: "ALL" },
@@ -644,88 +1089,20 @@ export class LinejsBackend implements LineBackend {
 
   // ---------------------------------------------------------------- chats ---
 
+  /**
+   * Chat list from the DB, returned immediately (bootstrap first
+   * when there is no DB). Stale detail fields (pin/mute/name/
+   * picture/memberCount, TTL 1h) refresh singly in the background;
+   * unread/last-message come from event differential updates only.
+   */
   async listChats(): Promise<ChatDto[]> {
-    const base = this.#requireReady();
-    // Cached result (patched by events) avoids getAllChatMids +
-    // getMessageBoxes + getChats + contacts on every chat-updated.
-    if (this.#chatsCache && !this.#chatsDirty && Date.now() - this.#chatsFetchedAt < 15_000) {
-      return [...this.#chatsCache].sort(compareChatsByUnread);
-    }
-    const [joined, boxById] = await Promise.all([
-      base.talk.getAllChatMids({ request: { withMemberChats: true }, syncReason: "INTERNAL" }),
-      this.#getBoxes(),
-    ]);
-
-    const groupMids = new Set<string>((joined.memberChatMids ?? []).filter((id: string) => id.startsWith("c") || id.startsWith("r")));
-    for (const id of boxById.keys()) {
-      if (id.startsWith("c") || id.startsWith("r")) groupMids.add(id);
-    }
-    const userMids = [...boxById.keys()].filter((id) => id.startsWith("u"));
-
-    const chats: ChatDto[] = [];
-
-    // Groups / rooms.
-    const groupList = [...groupMids];
-    for (let i = 0; i < groupList.length; i += 100) {
-      const { chats: rawChats } = await base.talk.getChats({
-        chatMids: groupList.slice(i, i + 100),
-        withInvitees: false,
-        withMembers: true,
-      });
-      for (const raw of rawChats ?? []) {
-        const box = boxById.get(raw.chatMid);
-        chats.push({
-          mid: raw.chatMid,
-          type: chatTypeOf(raw.chatMid),
-          name: raw.chatName ?? "",
-          pictureUrl: pictureUrl(raw.picturePath),
-          memberCount: raw.extra?.groupExtra?.memberMids
-            ? Object.keys(raw.extra.groupExtra.memberMids).length
-            : undefined,
-          unreadCount: toNumber(box?.unreadCount) ?? 0,
-          pinned: (toNumber(raw.favoriteTimestamp) ?? 0) > 0 || undefined,
-          muted: raw.notificationDisabled || undefined,
-          ...(await this.#lastMessageSummary(raw.chatMid, box)),
-        });
-      }
-    }
-
-    // 1:1 chats come from message boxes; names/pictures from contacts.
-    if (userMids.length) {
-      const nameByMid = new Map<string, UserDto>();
-      for (let i = 0; i < userMids.length; i += 100) {
-        const batch = userMids.slice(i, i + 100);
-        try {
-          const res = await base.relation.getContactsV3({ mids: batch });
-          for (const raw of res.responses ?? []) {
-            nameByMid.set(raw.targetUserMid, contactV3ToUserDto(raw, false));
-          }
-        } catch {
-          const contacts = await base.talk.getContacts({ mids: batch }).catch(() => []);
-          for (const contact of contacts) nameByMid.set(contact.mid, contactToUserDto(contact, false));
-        }
-      }
-      for (const mid of userMids) {
-        const box = boxById.get(mid);
-        const user = nameByMid.get(mid);
-        chats.push({
-          mid,
-          type: "user",
-          name: chatDisplayName(mid, base.profile?.mid, user?.displayName ?? ""),
-          pictureUrl: user?.pictureUrl,
-          unreadCount: toNumber(box?.unreadCount) ?? 0,
-          ...(await this.#lastMessageSummary(mid, box)),
-        });
-      }
-    }
-
-    const deduped = [...new Map(chats.map((c) => [c.mid, c])).values()];
-    deduped.sort(compareChatsByUnread);
-    this.#chatsCache = deduped;
-    this.#chatsFetchedAt = Date.now();
-    this.#chatsDirty = false;
-    // Copy: callers must not alias (and reorder/mutate) the cache array.
-    return [...deduped];
+    const db = await this.#ensureDbReady();
+    const records = await db.allChats();
+    const stale = records
+      .filter((chat) => isStale(chat.detailFetchedAt, CHAT_DETAIL_TTL_MS))
+      .map((chat) => chat.mid);
+    if (stale.length) this.#scheduleChatDetailRefresh(stale);
+    return records.map(chatRecordToDto).sort(compareChatsByUnread);
   }
 
   /**
@@ -771,52 +1148,119 @@ export class LinejsBackend implements LineBackend {
 
   // ------------------------------------------------------------- messages ---
 
+  /**
+   * Members from the DB (members + contacts stores). A chat with no
+   * stored members fetches that one chat singly (getChats) and
+   * persists it; missing/stale contact names refresh lazily (24h).
+   */
   async listChatMembers(chatMid: string): Promise<UserDto[]> {
     const base = this.#requireReady();
+    const db = await this.#ensureDbReady();
     if (!chatMid.startsWith("c") && !chatMid.startsWith("r")) {
       // 1:1 chat: self + peer (peer mid == chatMid for user chats).
       const profile = base.profile ? profileToDto(base.profile) : await this.getProfile();
-      const friends = await this.listFriends().catch(() => [] as UserDto[]);
-      const peer = friends.find((f) => f.mid === chatMid);
+      const peer = await db.getContact(chatMid);
+      if (!peer || isStale(peer.updatedAt, CONTACT_TTL_MS)) {
+        this.#scheduleContactRefresh([chatMid]);
+      }
       return [
         { ...profile, isFriend: false },
-        peer ?? { mid: chatMid, displayName: chatMid.slice(0, 12), isFriend: false },
+        peer
+          ? contactRecordToDto(peer)
+          : { mid: chatMid, displayName: chatMid.slice(0, 12), isFriend: false },
       ];
     }
-    const { chats: rawChats } = await base.talk.getChats({
-      chatMids: [chatMid],
-      withInvitees: false,
-      withMembers: true,
-    });
-    const memberMids = Object.keys(rawChats?.[0]?.extra?.groupExtra?.memberMids ?? {});
-    const friends = await this.listFriends().catch(() => [] as UserDto[]);
-    const byMid = new Map(friends.map((f) => [f.mid, f]));
-    const selfMid = base.profile?.mid;
-    return memberMids.map((mid) =>
-      byMid.get(mid) ??
-      (mid === selfMid && base.profile
-        ? { ...profileToDto(base.profile), isFriend: false }
-        : { mid, displayName: mid.slice(0, 12), isFriend: false }),
+    let memberMids = await db.getMembers(chatMid);
+    if (!memberMids.length) {
+      const { chats: rawChats } = await base.talk.getChats({
+        chatMids: [chatMid],
+        withInvitees: false,
+        withMembers: true,
+      });
+      memberMids = Object.keys(rawChats?.[0]?.extra?.groupExtra?.memberMids ?? {});
+      if (memberMids.length) await db.putMembers(chatMid, memberMids);
+    }
+    const contacts = new Map(
+      (await db.allContacts()).map((c) => [c.mid, c] as const),
     );
+    const missing = memberMids.filter((mid) => !contacts.has(mid));
+    if (missing.length) {
+      // Names for members who are not friends: one batched contact
+      // fetch, persisted so the next open is DB-only.
+      const fetched = await this.#fetchContacts(missing).catch(
+        () => new Map<string, UserDto>(),
+      );
+      const now = Date.now();
+      for (const user of fetched.values()) {
+        const record: ContactRecord = { ...user, updatedAt: now };
+        await db.putContact(record);
+        contacts.set(user.mid, record);
+      }
+    }
+    this.#scheduleContactRefresh(
+      memberMids.filter((mid) =>
+        isStale(contacts.get(mid)?.updatedAt, CONTACT_TTL_MS),
+      ),
+    );
+    const selfMid = base.profile?.mid;
+    return memberMids.map((mid) => {
+      const contact = contacts.get(mid);
+      if (contact) return contactRecordToDto(contact);
+      return mid === selfMid && base.profile
+        ? { ...profileToDto(base.profile), isFriend: false }
+        : { mid, displayName: mid.slice(0, 12), isFriend: false };
+    });
   }
 
+  /**
+   * Room history, DB first: the initial page comes from the
+   * messages store when it reaches the chat's lastDeliveredMessageId
+   * (and holds a full page or the complete history); only the
+   * missing part is fetched with getPreviousMessagesV2WithRequest,
+   * anchored at the DB lastDeliveredMessageId -- never
+   * getMessageBoxes. Older pages (cursor) always fetch and persist.
+   * A chat unknown to the DB (no lastDeliveredMessageId) opens via
+   * getRecentMessagesV2, as before.
+   */
   async listMessages(chatMid: string, cursor?: string): Promise<MessagePage> {
     const base = this.#requireReady();
+    const db = await this.#ensureDbReady();
+    const chat = await db.getChat(chatMid);
+    const stored = await db.listMessages(chatMid, PAGE_SIZE);
+    const storedDtos = stored.map((record) => record.dto);
+
+    if (!cursor) {
+      const newest = storedDtos.at(-1);
+      const reachesTail =
+        !chat?.lastDeliveredMessageId ||
+        newest?.id === chat.lastDeliveredMessageId.messageId;
+      if (
+        storedDtos.length &&
+        reachesTail &&
+        (storedDtos.length >= PAGE_SIZE || chat?.historyComplete)
+      ) {
+        return {
+          messages: storedDtos,
+          nextCursor:
+            storedDtos.length >= PAGE_SIZE && !chat?.historyComplete
+              ? JSON.stringify({
+                  d: String(storedDtos[0].createdAt),
+                  m: storedDtos[0].id,
+                })
+              : undefined,
+        };
+      }
+    }
+
     let endMessageId: { deliveredTime: bigint; messageId: bigint } | undefined;
     if (cursor) {
       const parsed = JSON.parse(cursor) as { d: string; m: string };
       endMessageId = { deliveredTime: BigInt(parsed.d), messageId: BigInt(parsed.m) };
-    } else {
-      // lastDeliveredMessageId from the cache (initial sync +
-      // event patches). Chat absent from the loaded cache falls
-      // through to getRecentMessagesV2 below; boxes are not refetched.
-      const box = (await this.#getBoxes()).get(chatMid);
-      if (box?.lastDeliveredMessageId) {
-        endMessageId = {
-          deliveredTime: BigInt(box.lastDeliveredMessageId.deliveredTime),
-          messageId: BigInt(box.lastDeliveredMessageId.messageId),
-        };
-      }
+    } else if (chat?.lastDeliveredMessageId) {
+      endMessageId = {
+        deliveredTime: BigInt(chat.lastDeliveredMessageId.deliveredTime),
+        messageId: BigInt(chat.lastDeliveredMessageId.messageId),
+      };
     }
 
     let rawMessages: LINETypes.Message[];
@@ -836,14 +1280,48 @@ export class LinejsBackend implements LineBackend {
       });
     }
 
-    const dtos = await Promise.all((rawMessages ?? []).map((raw) => this.#toDto(chatMid, raw)));
-    dtos.sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id));
+    const fetched = await Promise.all(
+      (rawMessages ?? []).map(async (raw) => ({
+        dto: await this.#toDto(chatMid, raw),
+        raw,
+      })),
+    );
+    await db.putMessages(fetched);
+    if (!cursor && fetched.length < PAGE_SIZE && chat) {
+      await db.updateChat(chatMid, (record) => ({
+        ...record,
+        historyComplete: true,
+      }));
+    }
+
+    if (cursor) {
+      const dtos = fetched
+        .map((f) => f.dto)
+        .sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id));
+      const oldest = dtos[0];
+      return {
+        messages: dtos,
+        nextCursor:
+          dtos.length >= PAGE_SIZE && oldest
+            ? JSON.stringify({ d: String(oldest.createdAt), m: oldest.id })
+            : undefined,
+      };
+    }
+    // Initial page: merge DB + fetched (fetched wins per id).
+    const byId = new Map<string, MessageDto>();
+    for (const dto of storedDtos) byId.set(dto.id, dto);
+    for (const { dto } of fetched) byId.set(dto.id, dto);
+    const dtos = [...byId.values()]
+      .sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id))
+      .slice(-PAGE_SIZE);
     const oldest = dtos[0];
-    const nextCursor =
-      dtos.length >= PAGE_SIZE && oldest
-        ? JSON.stringify({ d: String(oldest.createdAt), m: oldest.id })
-        : undefined;
-    return { messages: dtos, nextCursor };
+    return {
+      messages: dtos,
+      nextCursor:
+        dtos.length >= PAGE_SIZE && fetched.length >= PAGE_SIZE && oldest
+          ? JSON.stringify({ d: String(oldest.createdAt), m: oldest.id })
+          : undefined,
+    };
   }
 
   async sendText(chatMid: string, text: string, options?: SendOptions): Promise<MessageDto> {
@@ -916,6 +1394,22 @@ export class LinejsBackend implements LineBackend {
     this.#cacheRaw(chatMid, raw, dto);
     // The listen stream will also deliver our own message; suppress the echo.
     this.#seenEventMessages.add(`${chatMid}:${dto.id}`);
+    // Persist as the chat's last message (own send: unread does not
+    // move). The echo event then finds the message already stored
+    // and is suppressed as an idempotent replay.
+    const db = await this.#cacheDb();
+    await db.applyMessageEvent(dto, raw, {
+      selfMid: self,
+      square: isSquareChatMid(chatMid),
+      squareMid: this.#squareSync.chats.get(chatMid)?.squareMid,
+    });
+    if (isSquareChatMid(chatMid)) {
+      const chat = this.#squareSync.chats.get(chatMid);
+      if (chat) {
+        Object.assign(chat, updateChatWithMessage(chat, dto));
+        void this.#persistSquareSync().catch(() => {});
+      }
+    }
     return dto;
   }
 
@@ -923,6 +1417,8 @@ export class LinejsBackend implements LineBackend {
     const base = this.#requireReady();
     if (isSquareChatMid(chatMid)) {
       await base.square.markAsRead({ request: { squareChatMid: chatMid, messageId } });
+      await this.#noteOwnRead(chatMid, messageId, true);
+      void this.#persistSquareSync().catch(() => {});
       return;
     }
     await base.talk.sendChatChecked({
@@ -930,7 +1426,7 @@ export class LinejsBackend implements LineBackend {
       lastMessageId: messageId,
       seq: await base.getReqseq(),
     });
-    this.#noteOwnRead(chatMid);
+    await this.#noteOwnRead(chatMid, messageId);
   }
 
   async react(chatMid: string, messageId: string, reaction: ReactionInput): Promise<void> {
@@ -990,6 +1486,12 @@ export class LinejsBackend implements LineBackend {
           : { mid: self, reaction: reaction as string }],
       };
       this.#dtoCache.set(key, updated);
+      const db = await this.#cacheDb();
+      await db.updateMessage(updated);
+      const stateChat = this.#squareSync.chats.get(chatMid);
+      if (stateChat?.lastMessage?.id === updated.id) {
+        stateChat.lastMessage = updated;
+      }
       this.#emit({ type: "message-updated", message: updated });
     }
   }
@@ -1055,6 +1557,12 @@ export class LinejsBackend implements LineBackend {
       delete updated.sticker;
       delete updated.media;
       this.#dtoCache.set(key, updated);
+      const db = await this.#cacheDb();
+      await db.updateMessage(updated);
+      const stateChat = this.#squareSync.chats.get(chatMid);
+      if (stateChat?.lastMessage?.id === updated.id) {
+        stateChat.lastMessage = updated;
+      }
       this.#emit({ type: "message-updated", message: updated });
     }
     this.#emit({ type: "chat-updated", chatMid });
@@ -1062,20 +1570,58 @@ export class LinejsBackend implements LineBackend {
 
   // --------------------------------------------------------------- squares ---
 
+  /**
+   * Squares from the DB, returned immediately when a syncToken is
+   * stored; the differential fetchMyEvents runs in the background
+   * and emits chat-updated when it lands. Token-less bootstrap
+   * (full fetchMyEvents) runs only when the DB has no Square state.
+   */
   async listSquares(): Promise<SquareDto[]> {
     this.#requireReady();
+    const db = await this.#ensureDbReady();
+    const token = await db.getMeta<string>("squareSyncToken");
+    if (token) {
+      this.#scheduleSquareDiff();
+      return (await db.allSquares()).map(squareRecordToDto);
+    }
     await this.#ensureSquareSync();
     await this.#backfillSquareIcons();
-    return [...this.#squareSync.squares.values()].map((sq) => ({ ...sq }));
+    return (await db.allSquares()).map(squareRecordToDto);
   }
 
   async listSquareChats(): Promise<SquareChatDto[]> {
     this.#requireReady();
+    const db = await this.#ensureDbReady();
+    const token = await db.getMeta<string>("squareSyncToken");
+    if (token) {
+      this.#scheduleSquareDiff();
+      const out = (await db.allSquareChats()).map(squareChatRecordToDto);
+      out.sort(compareSquareChats);
+      return out;
+    }
     await this.#ensureSquareSync();
     await this.#backfillSquareIcons();
-    const out = [...this.#squareSync.chats.values()].map((chat) => ({ ...chat }));
+    const out = (await db.allSquareChats()).map(squareChatRecordToDto);
     out.sort(compareSquareChats);
     return out;
+  }
+
+  /** Background differential Square sync, once per session. */
+  #scheduleSquareDiff(): void {
+    if (this.#squareDiffDone || this.#squareSyncInFlight) return;
+    this.#squareDiffDone = true;
+    void this.#ensureSquareSync()
+      .then(async () => {
+        await this.#backfillSquareIcons();
+        // Lists already returned the DB copy; nudge a reload so the
+        // differential result (and any icons) shows.
+        for (const chat of this.#squareSync.chats.values()) {
+          this.#emit({ type: "chat-updated", chatMid: chat.mid });
+        }
+      })
+      .catch(() => {
+        this.#squareDiffDone = false;
+      });
   }
 
   /**
@@ -1130,7 +1676,9 @@ export class LinejsBackend implements LineBackend {
         const results = await Promise.all(jobs.slice(i, i + 4).map((job) => job()));
         changed = results.some(Boolean) || changed;
       }
-      if (changed && generation === this.#generation) this.#persistSquareSync();
+      if (changed && generation === this.#generation) {
+        await this.#persistSquareSync().catch(() => {});
+      }
     })();
     this.#squareIconBackfillInFlight = run.finally(() => {
       if (this.#squareIconBackfillInFlight === run) this.#squareIconBackfillInFlight = null;
@@ -1138,54 +1686,143 @@ export class LinejsBackend implements LineBackend {
     return this.#squareIconBackfillInFlight;
   }
 
-  #squareSyncStorageKey(): string {
-    const mid = this.#base?.profile?.mid ?? "";
-    return `squareSync:${mid}`;
-  }
+  /**
+   * Persist the folding state into the cache DB: squares /
+   * squareChats records (merging DB-only fields: lastSyncToken,
+   * readUp, memberCount, historyComplete) plus meta.squareSyncToken
+   * and meta.squareSelfMember. Records for Squares/chats no longer
+   * joined are deleted.
+   */
+  #persistSquareSync(): Promise<void> {
+    const run = this.#squarePersistQueue.then(async () => {
+      if (!this.#squareSyncLoaded && !this.#squareSync.bootstrapped) return;
+      const db = await this.#cacheDb();
+      const now = Date.now();
+      const existingSquares = new Map(
+        (await db.allSquares()).map((r) => [r.mid, r] as const),
+      );
+      for (const sq of this.#squareSync.squares.values()) {
+        await db.putSquare({
+          ...existingSquares.get(sq.mid),
+          ...sq,
+          iconBackfillAttempted:
+            this.#squareSync.iconBackfillAttempted.has(sq.mid) || undefined,
+          updatedAt: now,
+        } satisfies SquareRecord);
+        existingSquares.delete(sq.mid);
+      }
+      for (const mid of existingSquares.keys()) await db.deleteSquare(mid);
 
-  #persistSquareSync(): void {
-    if (!this.#squareSync.bootstrapped) return;
-    void this.#storage
-      .set(this.#squareSyncStorageKey(), serializeSquareSync(this.#squareSync))
-      .catch(() => {});
+      const existingChats = new Map(
+        (await db.allSquareChats()).map((r) => [r.mid, r] as const),
+      );
+      for (const chat of this.#squareSync.chats.values()) {
+        const prev = existingChats.get(chat.mid);
+        await db.putSquareChat({
+          ...prev,
+          ...chat,
+          memberCount: chat.memberCount ?? prev?.memberCount,
+          lastSyncToken: prev?.lastSyncToken,
+          readUp: prev?.readUp,
+          historyComplete: prev?.historyComplete,
+          historyAnchor: prev?.historyAnchor,
+          iconBackfillAttempted:
+            this.#squareSync.iconBackfillAttempted.has(chat.mid) || undefined,
+          updatedAt: now,
+        } satisfies SquareChatRecord);
+        existingChats.delete(chat.mid);
+      }
+      for (const mid of existingChats.keys()) await db.deleteSquareChat(mid);
+
+      if (this.#squareSync.syncToken) {
+        await db.setMeta("squareSyncToken", this.#squareSync.syncToken);
+      }
+      await db.setMeta(
+        "squareSelfMember",
+        [...this.#squareSync.selfMember.entries()],
+      );
+    });
+    this.#squarePersistQueue = run.catch(() => {});
+    return run;
   }
 
   /**
-   * Bootstrap (or resume) the fetchMyEvents Square sync exactly once.
+   * Load the folding state from the cache DB. Pre-DB state persisted
+   * in the KV store (squareSync:<mid>) is migrated once into the DB
+   * and the KV entry removed, so storage export stays KV-only
+   * without carrying rebuildable Square state.
+   */
+  async #loadSquareSync(db: CacheDb, ownerMid: string): Promise<void> {
+    if (this.#squareSyncLoaded && this.#squareSyncOwnerMid === ownerMid) return;
+    this.#squareSyncOwnerMid = ownerMid;
+    const [squares, chats, token, selfMember] = await Promise.all([
+      db.allSquares(),
+      db.allSquareChats(),
+      db.getMeta<string>("squareSyncToken"),
+      db.getMeta<[string, string][]>("squareSelfMember"),
+    ]);
+    if (token || squares.length || chats.length) {
+      this.#squareSync = squareSyncStateFromRecords({
+        squares,
+        chats,
+        selfMember: Array.isArray(selfMember) ? selfMember : [],
+        syncToken: token,
+      });
+    } else {
+      const legacy = restoreSquareSync(
+        await this.#storage.get(`squareSync:${ownerMid}`).catch(() => undefined),
+      );
+      if (legacy?.syncToken) {
+        this.#squareSync = legacy;
+        this.#squareSyncLoaded = true;
+        await this.#persistSquareSync().catch(() => {});
+        await this.#storage.delete(`squareSync:${ownerMid}`).catch(() => {});
+        return;
+      }
+      this.#squareSync = createSquareSyncState();
+    }
+    this.#squareSyncLoaded = true;
+  }
+
+  /**
+   * Bootstrap (or resume) the fetchMyEvents Square sync.
    * Token-less fetchMyEvents returns create events for everything
-   * joined; a persisted state resumes from its syncToken and folds
-   * only what arrived since. Events folded here are not emitted as
-   * new messages -- the poll loop emits from then on.
+   * joined and runs only when the DB has no syncToken; a stored
+   * token resumes differentially. Events folded here are not
+   * emitted as new messages -- the poll loop emits from then on --
+   * but their messages are stored so a later replay is idempotent.
    */
   #ensureSquareSync(): Promise<void> {
-    if (this.#squareSync.bootstrapped) return Promise.resolve();
     if (this.#squareSyncInFlight) return this.#squareSyncInFlight;
     const base = this.#requireReady();
     const generation = this.#generation;
     const run = (async () => {
+      const db = await this.#ensureDbReady();
       const ownerMid = base.profile?.mid ?? "";
-      if (this.#squareSyncOwnerMid !== ownerMid) {
-        this.#squareSync = createSquareSyncState();
-        this.#squareSyncOwnerMid = ownerMid;
-      }
-      const persisted = restoreSquareSync(
-        await this.#storage.get(this.#squareSyncStorageKey()).catch(() => undefined),
-      );
-      if (persisted?.syncToken) {
-        this.#squareSync = persisted;
+      await this.#loadSquareSync(db, ownerMid);
+      if (this.#squareSync.syncToken) {
         try {
           await this.#drainSquareEvents(base, generation, false);
           this.#squareSync.bootstrapped = true;
-          this.#persistSquareSync();
+          await this.#persistSquareSync();
+          this.#squareDiffDone = true;
           return;
-        } catch {
-          // Stale/invalid cursor: fall through to a full bootstrap.
+        } catch (error) {
+          // Cursor too old/invalid to catch up differentially:
+          // rebuild condition (design 3.2-4). Discard Square state
+          // and re-bootstrap token-less; logged explicitly.
+          logEvent("info", "db", "square syncToken unusable; rebuilding", {
+            error: errorMessage(error),
+          });
           this.#squareSync = createSquareSyncState();
+          this.#squareSyncLoaded = true;
+          await db.deleteMeta("squareSyncToken");
         }
       }
       await this.#drainSquareEvents(base, generation, false);
       this.#squareSync.bootstrapped = true;
-      this.#persistSquareSync();
+      await this.#persistSquareSync();
+      this.#squareDiffDone = true;
     })();
     this.#squareSyncInFlight = run.finally(() => {
       if (this.#squareSyncInFlight === run) this.#squareSyncInFlight = null;
@@ -1213,8 +1850,26 @@ export class LinejsBackend implements LineBackend {
       });
       if (generation !== this.#generation) return;
       for (const event of res.events ?? []) {
-        if (emit) await this.#onSquareEvent(event);
-        else applySquareEvent(this.#squareSync, event);
+        if (emit) {
+          await this.#onSquareEvent(event);
+        } else {
+          applySquareEvent(this.#squareSync, event);
+          const raw = squareEventMessage(event);
+          if (raw) {
+            const chatMid =
+              event.payload?.receiveMessage?.squareChatMid ??
+              event.payload?.sendMessage?.squareChatMid ??
+              event.payload?.notificationMessage?.squareChatMid ??
+              raw.to;
+            if (chatMid) {
+              const db = await this.#cacheDb();
+              await db.putMessage(
+                messageToDto(raw, { chatMid, e2eeState: "plain" }),
+                raw,
+              );
+            }
+          }
+        }
       }
       if (res.syncToken) this.#squareSync.syncToken = res.syncToken;
       continuationToken = res.continuationToken || undefined;
@@ -1232,7 +1887,32 @@ export class LinejsBackend implements LineBackend {
    * accepts both shapes. Any failure yields an empty list (picker
    * falls back to recent/favorites and manual package-id entry).
    */
+  /**
+   * Owned sticker/emoji packages from the stickerPackages store
+   * when present (background refresh for the next call); fetched
+   * and persisted on first use.
+   */
   async listStickerPackages(): Promise<StickerPackageDto[]> {
+    this.#requireReady();
+    const db = await this.#ensureDbReady();
+    const stored = await db.allStickerPackages();
+    const persist = async (packages: StickerPackageDto[]) => {
+      if (!packages.length) return;
+      const now = Date.now();
+      await db.putStickerPackages(
+        packages.map((pkg, orderNum) => ({ ...pkg, orderNum, updatedAt: now })),
+      );
+    };
+    if (stored.length) {
+      void this.#fetchStickerPackages().then(persist).catch(() => {});
+      return stored.map(({ orderNum: _o, updatedAt: _u, ...dto }) => dto);
+    }
+    const packages = await this.#fetchStickerPackages();
+    await persist(packages);
+    return packages;
+  }
+
+  async #fetchStickerPackages(): Promise<StickerPackageDto[]> {
     const base = this.#requireReady();
     try {
       // BaseClient does not expose the shop service; instantiate it
@@ -1298,18 +1978,57 @@ export class LinejsBackend implements LineBackend {
     }
   }
 
+  /**
+   * SquareChat members from the DB (members + contacts stores),
+   * returned immediately with a background refresh; fetched and
+   * persisted on first use. Also records memberCount on the
+   * squareChats record.
+   */
   async listSquareMembers(squareChatMid: string): Promise<UserDto[]> {
     const base = this.#requireReady();
-    const res = await continueRequest({
-      handler: (arg: { squareChatMid: string; limit: number; continuationToken?: string }) =>
-        base.square.getSquareChatMembers(arg),
-      arg: { squareChatMid, limit: 100 },
-    });
-    return (res.squareChatMembers ?? []).map(squareMemberToUserDto);
+    const db = await this.#ensureDbReady();
+    const fetchAndPersist = async (): Promise<UserDto[]> => {
+      const res = await continueRequest({
+        handler: (arg: { squareChatMid: string; limit: number; continuationToken?: string }) =>
+          base.square.getSquareChatMembers(arg),
+        arg: { squareChatMid, limit: 100 },
+      });
+      const members: UserDto[] = (res.squareChatMembers ?? []).map(squareMemberToUserDto);
+      const now = Date.now();
+      await db.putMembers(squareChatMid, members.map((m) => m.mid));
+      for (const member of members) {
+        await db.putContact({ ...member, updatedAt: now });
+      }
+      await db.updateSquareChat(squareChatMid, (record) => ({
+        ...record,
+        memberCount: members.length,
+        updatedAt: now,
+      }));
+      const chat = this.#squareSync.chats.get(squareChatMid);
+      if (chat) chat.memberCount = members.length;
+      return members;
+    };
+    const memberMids = await db.getMembers(squareChatMid);
+    if (memberMids.length) {
+      void fetchAndPersist()
+        .then(() => this.#emit({ type: "chat-updated", chatMid: squareChatMid }))
+        .catch(() => {});
+      const contacts = new Map(
+        (await db.allContacts()).map((c) => [c.mid, c] as const),
+      );
+      return memberMids.map((mid) => {
+        const contact = contacts.get(mid);
+        return contact
+          ? contactRecordToDto(contact)
+          : { mid, displayName: mid.slice(0, 12), isFriend: false };
+      });
+    }
+    return fetchAndPersist();
   }
 
   async listSquareMessages(squareChatMid: string, cursor?: string): Promise<MessagePage> {
     const base = this.#requireReady();
+    const db = await this.#ensureDbReady();
     // オープンチャット has no message-box API; history comes from
     // fetchSquareChatEvents. Measured on the real server (2026-12-21):
     // - Initial page: omit `direction` and `syncToken` -> latest
@@ -1320,6 +2039,56 @@ export class LinejsBackend implements LineBackend {
     // The cursor is therefore that oldest event's syncToken (first
     // event of the ascending initial page, last event of a descending
     // BACKWARD page), not the response-level syncToken.
+    // DB first (design 3.2): when the messages store reaches the
+    // chat's held last message and holds a full page (or the whole
+    // history), serve it without fetching; the stored historyAnchor
+    // keeps older-page fetching possible. Only the missing part is
+    // fetched, then persisted.
+    // DB-held older pages page through a `db:<oldestId>` cursor; when
+    // the DB runs out, the stored historyAnchor continues on the
+    // server. (Bootstrap/drain may already hold more than one page.)
+    if (cursor?.startsWith("db:")) {
+      const beforeId = cursor.slice(3);
+      const all = (await db.listMessages(squareChatMid, 0)).map((r) => r.dto);
+      const older = all.filter((d) => compareIds(d.id, beforeId) < 0);
+      const page = older.slice(-PAGE_SIZE);
+      const record = await db.getSquareChat(squareChatMid);
+      return {
+        messages: page,
+        nextCursor:
+          older.length > PAGE_SIZE
+            ? `db:${page[0].id}`
+            : record?.historyComplete
+              ? undefined
+              : record?.historyAnchor,
+      };
+    }
+    if (!cursor) {
+      const record = await db.getSquareChat(squareChatMid);
+      const total = await db.countMessages(squareChatMid);
+      const stored = await db.listMessages(squareChatMid, PAGE_SIZE);
+      const dtos = stored.map((r) => r.dto);
+      const reachesTail =
+        !record?.lastMessage || dtos.at(-1)?.id === record.lastMessage.id;
+      if (
+        dtos.length &&
+        reachesTail &&
+        (dtos.length >= PAGE_SIZE || record?.historyComplete) &&
+        // A full DB page with no anchor and no older DB rows cannot
+        // page further; fall through to the initial fetch for one.
+        (total > dtos.length || record?.historyComplete || record?.historyAnchor)
+      ) {
+        return {
+          messages: dtos,
+          nextCursor:
+            total > dtos.length
+              ? `db:${dtos[0].id}`
+              : record?.historyComplete
+                ? undefined
+                : record?.historyAnchor,
+        };
+      }
+    }
     const res = await base.square.fetchSquareChatEvents({
       squareChatMid,
       limit: PAGE_SIZE,
@@ -1331,9 +2100,14 @@ export class LinejsBackend implements LineBackend {
       const raw = squareEventMessage(event);
       if (raw) byId.set(String(raw.id), raw);
     }
-    const dtos = await Promise.all(
-      [...byId.values()].map((raw) => this.#toDto(squareChatMid, raw)),
+    const fetched = await Promise.all(
+      [...byId.values()].map(async (raw) => ({
+        dto: await this.#toDto(squareChatMid, raw),
+        raw,
+      })),
     );
+    await db.putMessages(fetched);
+    const dtos = fetched.map((f) => f.dto);
     // BACKWARD pages arrive descending; normalize to ascending.
     dtos.sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id));
     const oldestEvent = cursor ? events[events.length - 1] : events[0];
@@ -1342,6 +2116,33 @@ export class LinejsBackend implements LineBackend {
     // no usable anchor / anchor not advancing past the input cursor.
     const nextCursor =
       events.length >= PAGE_SIZE && anchor && anchor !== cursor ? anchor : undefined;
+    if (!(await db.getSquareChat(squareChatMid))) {
+      const stateChat = this.#squareSync.chats.get(squareChatMid);
+      await db.putSquareChat({
+        mid: squareChatMid,
+        squareMid: stateChat?.squareMid ?? "",
+        name: stateChat?.name ?? "",
+        unreadCount: stateChat?.unreadCount ?? 0,
+        updatedAt: Date.now(),
+      });
+    }
+    await db.updateSquareChat(squareChatMid, (record) => ({
+      ...record,
+      lastSyncToken: res.syncToken ?? record.lastSyncToken,
+      historyAnchor: nextCursor ?? record.historyAnchor,
+      historyComplete: nextCursor ? record.historyComplete : true,
+      updatedAt: Date.now(),
+    }));
+    if (!cursor) {
+      const stored = await db.listMessages(squareChatMid, PAGE_SIZE);
+      const byDtoId = new Map<string, MessageDto>();
+      for (const r of stored) byDtoId.set(r.dto.id, r.dto);
+      for (const dto of dtos) byDtoId.set(dto.id, dto);
+      const merged = [...byDtoId.values()]
+        .sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id))
+        .slice(-PAGE_SIZE);
+      return { messages: merged, nextCursor };
+    }
     return { messages: dtos, nextCursor };
   }
 
@@ -1512,9 +2313,12 @@ export class LinejsBackend implements LineBackend {
           if (!chats?.[0]) throw new Error(`chat not found: ${target.chatMid}`);
           return chats[0];
         }
-        const box = (await this.#getBoxes()).get(target.chatMid);
-        if (!box) throw new Error(`chat not found: ${target.chatMid}`);
-        return box;
+        // 1:1 chat: the DB chat record carries the messageBox
+        // equivalent (unread, last message, lastDeliveredMessageId).
+        const db = await this.#ensureDbReady();
+        const record = await db.getChat(target.chatMid);
+        if (!record) throw new Error(`chat not found: ${target.chatMid}`);
+        return record;
       }
       case "square": {
         const res = await base.square.getSquare({ squareMid: target.squareMid });
@@ -1548,6 +2352,15 @@ export class LinejsBackend implements LineBackend {
             ? { message: cached, fromType: "USER", state: "NORMAL" }
             : cached;
         }
+        // Persisted raw (BigInt stringified in the DB, restored here).
+        const db = await this.#cacheDb();
+        const record = await db.getMessage(target.chatMid, target.messageId);
+        if (record?.raw !== undefined) {
+          const raw = deserializeRaw(record.raw);
+          return target.square
+            ? { message: raw, fromType: "USER", state: "NORMAL" }
+            : raw;
+        }
         const page = target.square
           ? await this.listSquareMessages(target.chatMid)
           : await this.listMessages(target.chatMid);
@@ -1563,7 +2376,16 @@ export class LinejsBackend implements LineBackend {
     const base = this.#requireReady();
     this.#requireObs();
     if (options?.signal?.aborted) throw abortError();
-    const raw = this.#rawCache.get(`${message.chatMid}:${message.id}`);
+    let raw = this.#rawCache.get(`${message.chatMid}:${message.id}`);
+    if (!raw) {
+      // Raw persisted in the messages store (chunks as Uint8Array)
+      // keeps E2EE media downloadable across restarts.
+      const db = await this.#cacheDb();
+      const record = await db.getMessage(message.chatMid, message.id);
+      if (record?.raw !== undefined) {
+        raw = deserializeRaw(record.raw) as LINETypes.Message;
+      }
+    }
     const done = this.#beginTransfer(options);
     try {
       options?.onProgress?.({ phase: "downloading" });
@@ -1622,6 +2444,13 @@ export class LinejsBackend implements LineBackend {
           },
         };
         this.#dtoCache.set(`${chatMid}:${dto.id}`, dto);
+        this.#seenEventMessages.add(`${chatMid}:${dto.id}`);
+        const db = await this.#cacheDb();
+        await db.applyMessageEvent(dto, undefined, {
+          selfMid: base.profile?.mid ?? "",
+          square: true,
+          squareMid: this.#squareSync.chats.get(chatMid)?.squareMid,
+        });
         return dto;
       }
 
@@ -1784,7 +2613,13 @@ export class LinejsBackend implements LineBackend {
       if (this.#seenEventMessages.has(key)) return;
       this.#seenEventMessages.add(key);
       const dto = await this.#toDto(chatMid, operation.message);
-      this.#noteMessageEvent(chatMid, operation.message, dto);
+      // DB differential update first (idempotent by message id).
+      // A replay of an already-stored message -- bootstrap
+      // lastMessage, history fetch, PUSH + sync double delivery --
+      // is not emitted again, so neither the DB unread nor the UI
+      // copy increments a second time (the old double count).
+      const result = await this.#noteMessageEvent(chatMid, operation.message, dto);
+      if (!result.inserted) return;
       this.#emit({ type: "message", message: dto });
       this.#emit({ type: "chat-updated", chatMid });
       return;
@@ -1792,13 +2627,15 @@ export class LinejsBackend implements LineBackend {
     if ((type === "EDIT_MESSAGE" || type === "NOTIFIED_EDIT_MESSAGE") && operation.message) {
       const chatMid = this.#chatMidOf(operation.message);
       const dto = await this.#toDto(chatMid, operation.message);
+      const db = await this.#cacheDb();
+      await db.updateMessage(dto, operation.message);
       this.#emit({ type: "message-updated", message: dto });
       return;
     }
     if (type === "DESTROY_MESSAGE" || type === "NOTIFIED_DESTROY_MESSAGE") {
       const chatMid = operation.param1;
       const messageId = operation.param2;
-      if (chatMid && messageId) this.#emitUnsent(chatMid, messageId);
+      if (chatMid && messageId) await this.#emitUnsent(chatMid, messageId);
       else if (chatMid) this.#emit({ type: "chat-updated", chatMid });
       return;
     }
@@ -1811,8 +2648,24 @@ export class LinejsBackend implements LineBackend {
       // param1 = chatMid, param2 = reader mid, param3 = message id
       // (best-effort mapping; unverified against the real server).
       if (operation.param1) {
-        if (operation.param2 === this.#base?.profile?.mid) {
-          this.#noteOwnRead(operation.param1);
+        const self = operation.param2 === this.#base?.profile?.mid;
+        if (self) {
+          await this.#noteOwnRead(operation.param1, operation.param3 || undefined);
+        } else if (operation.param3) {
+          // Someone else read: bump the stored readByCount once per
+          // (chat, message, reader) -- replays must not inflate it.
+          const dedupeKey = `${operation.param1}:${operation.param3}:${operation.param2 ?? ""}`;
+          if (!this.#seenTalkReads.has(dedupeKey)) {
+            this.#seenTalkReads.add(dedupeKey);
+            const db = await this.#cacheDb();
+            const record = await db.getMessage(operation.param1, operation.param3);
+            if (record) {
+              await db.updateMessage({
+                ...record.dto,
+                readByCount: (record.dto.readByCount ?? 0) + 1,
+              });
+            }
+          }
         }
         this.#emit({
           type: "message-read",
@@ -1820,16 +2673,24 @@ export class LinejsBackend implements LineBackend {
           readerMid: operation.param2 || undefined,
           messageId: operation.param3 || undefined,
           at: Date.now(),
-          self: operation.param2 === this.#base?.profile?.mid,
+          self,
         });
         this.#emit({ type: "chat-updated", chatMid: operation.param1 });
       }
       return;
     }
     if (type === "NOTIFIED_JOIN_CHAT" || type === "NOTIFIED_LEAVE_CHAT") {
-      this.#chatsDirty = true;
       // param1 = chatMid, param2 = member mid (best-effort).
       if (operation.param1 && operation.param2) {
+        const db = await this.#cacheDb();
+        if (type === "NOTIFIED_JOIN_CHAT") {
+          await db.addMember(operation.param1, operation.param2);
+        } else {
+          await db.removeMember(operation.param1, operation.param2);
+        }
+        // Member count / name etc. are not in the payload: refresh
+        // just this chat singly (TTL-gated inside).
+        this.#scheduleChatDetailRefresh([operation.param1]);
         this.#emit({
           type: "member",
           chatMid: operation.param1,
@@ -1843,7 +2704,7 @@ export class LinejsBackend implements LineBackend {
 
   async #onSquareEvent(event: LINETypes.SquareEvent): Promise<void> {
     // Keep joined-list state current (rename/leave/delete/status...).
-    applySquareEvent(this.#squareSync, event);
+    const changed = applySquareEvent(this.#squareSync, event);
     const type = String(event.type);
     const payload = event.payload ?? ({} as LINETypes.SquareEvent["payload"]);
     if (type === "RECEIVE_MESSAGE" || type === "SEND_MESSAGE" || type === "NOTIFICATION_MESSAGE" || type === "29" || type === "0" || type === "1") {
@@ -1858,6 +2719,38 @@ export class LinejsBackend implements LineBackend {
       if (this.#seenEventMessages.has(key)) return;
       this.#seenEventMessages.add(key);
       const dto = await this.#toDto(chatMid, raw);
+      // DB is the unread truth: idempotent relative increment. The
+      // fold above may have set the server absolute count on the
+      // in-memory state; overwrite it with the DB result so the
+      // absolute value and a relative +1 never stack (double
+      // count), then persist the state back to the DB records.
+      const db = await this.#cacheDb();
+      const squareMid =
+        payload.receiveMessage?.squareMid ??
+        this.#squareSync.chats.get(chatMid)?.squareMid;
+      const selfMember = squareMid
+        ? this.#squareSync.selfMember.get(squareMid)
+        : undefined;
+      const result = await db.applyMessageEvent(dto, raw, {
+        // #toDto normalizes our own squareMemberMid to the profile
+        // mid; accept both so own messages never count as unread.
+        selfMid: this.#base?.profile?.mid ?? "",
+        selfMids: selfMember ? [selfMember] : [],
+        square: true,
+        squareMid,
+        absoluteUnreadIfNewChat:
+          typeof payload.notificationMessage?.unreadCount === "number"
+            ? payload.notificationMessage.unreadCount
+            : undefined,
+      });
+      const stateChat = this.#squareSync.chats.get(chatMid);
+      if (stateChat) {
+        stateChat.unreadCount = result.unreadCount;
+        Object.assign(stateChat, updateChatWithMessage(stateChat, dto));
+        stateChat.unreadCount = result.unreadCount;
+      }
+      await this.#persistSquareSync().catch(() => {});
+      if (!result.inserted) return;
       this.#emit({ type: "message", message: dto });
       this.#emit({ type: "chat-updated", chatMid });
       return;
@@ -1865,7 +2758,7 @@ export class LinejsBackend implements LineBackend {
     if (type === "NOTIFIED_DESTROY_MESSAGE" || type === "5") {
       const destroy = payload.notifiedDestroyMessage;
       if (destroy?.squareChatMid && destroy?.messageId) {
-        this.#emitUnsent(destroy.squareChatMid, destroy.messageId);
+        await this.#emitUnsent(destroy.squareChatMid, destroy.messageId);
       }
       return;
     }
@@ -1881,28 +2774,49 @@ export class LinejsBackend implements LineBackend {
         const dedupeKey = `${chatMid}:${read?.messageId ?? ""}:${read?.sMemberMid ?? ""}:${toNumber(event.createdTime) ?? ""}`;
         if (this.#seenSquareReads.has(dedupeKey)) return;
         this.#seenSquareReads.add(dedupeKey);
+        const self = Boolean(read?.sMemberMid && read.sMemberMid === selfMember);
+        if (self) {
+          await this.#noteOwnRead(chatMid, read?.messageId || undefined, true);
+        }
+        await this.#persistSquareSync().catch(() => {});
         this.#emit({
           type: "message-read",
           chatMid,
           readerMid: read?.sMemberMid || undefined,
           messageId: read?.messageId || undefined,
           at: toNumber(event.createdTime) ?? Date.now(),
-          self: Boolean(read?.sMemberMid && read.sMemberMid === selfMember),
+          self,
         });
         this.#emit({ type: "chat-updated", chatMid });
       }
+      return;
+    }
+    if (changed) {
+      // Rename / leave / delete / status folds land in the DB
+      // records; lists read them on the next reload.
+      await this.#persistSquareSync().catch(() => {});
     }
   }
 
-  #emitUnsent(chatMid: string, messageId: string): void {
+  async #emitUnsent(chatMid: string, messageId: string): Promise<void> {
     const key = `${chatMid}:${messageId}`;
-    const cached = this.#dtoCache.get(key);
+    let cached = this.#dtoCache.get(key);
+    if (!cached) {
+      const db = await this.#cacheDb();
+      cached = (await db.getMessage(chatMid, messageId))?.dto;
+    }
     if (cached) {
       const updated: MessageDto = { ...cached, unsent: true };
       delete updated.text;
       delete updated.sticker;
       delete updated.media;
       this.#dtoCache.set(key, updated);
+      const db = await this.#cacheDb();
+      await db.updateMessage(updated);
+      const stateChat = this.#squareSync.chats.get(chatMid);
+      if (stateChat?.lastMessage?.id === updated.id) {
+        stateChat.lastMessage = updated;
+      }
       this.#emit({ type: "message-updated", message: updated });
     }
     this.#emit({ type: "chat-updated", chatMid });
@@ -1910,6 +2824,43 @@ export class LinejsBackend implements LineBackend {
 }
 
 // ----------------------------------------------------------------- helpers ---
+
+/** Strip DB-only fields before handing a chat record to the UI. */
+function chatRecordToDto(record: ChatRecord): ChatDto {
+  const {
+    lastDeliveredMessageId: _delivered,
+    lastReadMessageId: _read,
+    inputText: _input,
+    updatedAt: _updated,
+    detailFetchedAt: _detail,
+    historyComplete: _history,
+    ...dto
+  } = record;
+  return dto;
+}
+
+function contactRecordToDto(record: ContactRecord): UserDto {
+  const { updatedAt: _updated, ...dto } = record;
+  return dto;
+}
+
+function squareRecordToDto(record: SquareRecord): SquareDto {
+  const { updatedAt: _updated, iconBackfillAttempted: _icon, ...dto } = record;
+  return dto;
+}
+
+function squareChatRecordToDto(record: SquareChatRecord): SquareChatDto {
+  const {
+    lastSyncToken: _token,
+    readUp: _readUp,
+    updatedAt: _updated,
+    iconBackfillAttempted: _icon,
+    historyComplete: _history,
+    historyAnchor: _anchor,
+    ...dto
+  } = record;
+  return dto;
+}
 
 function compareIds(a: string, b: string): number {
   try {

@@ -12,7 +12,8 @@
 //   1. latest message rendered, "以前のトークを表示" present (cursor)
 //   2. scroll to top repeatedly -> older pages prepend until
 //      "これ以上前の履歴はありません" and the oldest message renders
-//   3. fetchSquareChatEvents count >= 3 (initial + BACKWARD pages)
+//   3. paging reaches the oldest message; fetchSquareChatEvents
+//      counts are info only since v0.9.0 (DB-held pages page locally)
 // Usage: npm run build && node scripts/qa-square-history.mjs [distDir] [mockPort]
 // No screenshots.
 import { createServer, request as httpRequest } from "node:http";
@@ -27,6 +28,7 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` (${detail})` : ""}`);
   if (!ok) failures++;
 };
+const info = (name, detail = "") => console.log(`INFO ${name} (${detail})`);
 
 const distDir = process.argv[2] ?? new URL("../dist/", import.meta.url).pathname;
 
@@ -141,8 +143,7 @@ try {
 
   check("initial page renders latest message", await waitBody(latestText));
   const initialFetches = await fetchCount();
-  check("initial fetchSquareChatEvents happened", initialFetches >= 1,
-    `count=${initialFetches}`);
+  info("initial fetchSquareChatEvents count (0 = DB page)", initialFetches);
   check("load-older affordance present (cursor kept)",
     await page.locator(".load-older button").count() > 0);
   // Exact row match: the oldest text is a substring of newer history
@@ -183,8 +184,7 @@ try {
   await page.waitForTimeout(800);
   check("oldest message rendered after paging", await rowHasExact(oldestText));
   const totalFetches = await fetchCount();
-  check("BACKWARD pages fetched (initial + >=2 older)",
-    totalFetches >= initialFetches + 2,
+  info("fetchSquareChatEvents total (DB paging may fetch 0)",
     `initial=${initialFetches} total=${totalFetches}`);
   check("no history error shown",
     (await page.locator(".history-error").count()) === 0);

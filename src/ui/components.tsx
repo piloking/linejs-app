@@ -1,16 +1,20 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { tt } from "./format";
 import { Icon } from "./icons";
 import { chatPath, navigate } from "./router";
 import type { ExtensionHost } from "../extensions/host";
 import { toLineContact } from "../extensions/normalize";
+import { profileCacheKey, useCachedImageUrl } from "../backend/media-cache";
 
 export function Avatar({ name, pictureUrl, size = 44, mid }: { name: string; pictureUrl?: string; size?: number; mid?: string }) {
   // Remember which URL failed, not just that one did: when a later
   // sync/backfill supplies a (different) icon URL for the same row,
   // it must be tried instead of staying on the initial forever.
   const [brokenUrl, setBrokenUrl] = useState<string | undefined>(undefined);
+  const cachedUrl = useCachedImageUrl(
+    pictureUrl ? profileCacheKey(pictureUrl) : null, pictureUrl, "profile",
+  );
   const initial = (name || "?").trim().charAt(0).toUpperCase() || "?";
   if (pictureUrl && pictureUrl !== brokenUrl) {
     return (
@@ -18,7 +22,7 @@ export function Avatar({ name, pictureUrl, size = 44, mid }: { name: string; pic
         class="avatar thumbnail"
         data-mid={mid}
         style={{ width: size, height: size }}
-        src={pictureUrl}
+        src={cachedUrl ?? pictureUrl}
         alt=""
         loading="lazy"
         referrerPolicy="no-referrer"
@@ -121,11 +125,16 @@ export function RowContextMenu({ title, x, y, items, onClose }: {
   items: ContextMenuItem[];
   onClose: () => void;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+  // Register once: callers pass a fresh onClose closure per render,
+  // and re-registering on every render can drop an Esc that lands
+  // between cleanup and re-registration.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useLayoutEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCloseRef.current(); };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
   const estHeight = Math.min(520, 44 + items.length * 42);
   return (
     <div class="menu-backdrop" onClick={onClose}

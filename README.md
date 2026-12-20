@@ -731,6 +731,31 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   最終メッセージ実オブジェクトが省略されると一覧プレビュー・
   並び順が欠けるため。
 
+## 2026-12-21 追加（v0.9.0）
+
+- **DB/キャッシュ（APK調査 DB-CACHE.md の実装）**: IndexedDB
+  `linejs-app` をv2化し、meta/chats/messages/contacts/members/
+  squares/squareChats/stickerPackages/mediaMeta/notesストアを追加
+  （既存KV維持）。一覧・ルーム・オープンチャットはDB即時表示、
+  `getMessageBoxes` はDBなし時の初回のみ、以後はevent差分更新のみ。
+  fetchMyEventsも初回のみ全件、以後syncToken差分。履歴はDB優先で
+  不足分のみ取得（オープンチャットはDB内ページング対応）。
+  messagesはチャットごと直近500件保持、DTO＋raw（chunks含む）併存、
+  E2EE本文は復号済み平文保持（APK同形）。ネットワーク不通でも
+  DBから一覧表示（保存済みプロフィールでready入り、再接続で同期）。
+- **未読二重計上の解消**: 未読の相対加算が複数コピーに分散し、
+  スナップショット済みメッセージのevent再送で二重計上されていた。
+  DBを単一の真実とし、既存メッセージのeventは未読を動かさず
+  再emitもしない冪等化で解消。
+- **メディアキャッシュ**: Cache Storage＋mediaMeta LRU、上限
+  min(500MB, quota50%)、サムネイル優先保持、動画30日期限。
+  E2EEメディアは復号済みBlob保存。スタンプ/プロフィール画像も
+  キャッシュ経由。ログアウトでキャッシュストアとメディア全消去。
+- **notes/下書き/検索**: ノート一覧TTLキャッシュ（5分）、
+  入力中テキストの下書き保存・復元（送信で消去）、一覧検索の
+  正規化強化、ルーム内メッセージ検索（件数・前後移動）。
+- storage JSON入出力は従来通りKVのみ（キャッシュ除外）。
+
 ## 既知の制限
 
 - OBS: Chrome拡張版は `host_permissions` で直接通信（既定direct）。

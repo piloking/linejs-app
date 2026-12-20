@@ -11,9 +11,12 @@
 // notifiedCreateSquareChatMember, each carrying the Square/SquareChat
 // plus its status). After that, the syncToken cursor yields
 // incremental events (updates, leave/delete, messages, read receipts)
-// which are folded into the same state. The state + syncToken are
-// persisted so a restart resumes incrementally instead of
-// re-bootstrapping.
+// which are folded into the same state. The state is persisted in the
+// cache DB (squares / squareChats stores + meta.squareSyncToken /
+// meta.squareSelfMember, see db.ts) so a restart resumes from the
+// syncToken with differential fetchMyEvents only; the token-less
+// bootstrap runs once, when the DB has no Square state. The old KV
+// serialization below is kept only to migrate pre-DB persisted state.
 //
 // Real-server event shapes are unverified (no real account in
 // development); payload fields are read defensively and unknown
@@ -369,6 +372,10 @@ export function applySquareEvent(state: SquareSyncState, event: LINETypes.Square
       }
       const notif = payload.notificationMessage;
       if (notif && typeof notif.unreadCount === "number") {
+        // Absolute server count, folded for bootstrap/drain. For live
+        // events the backend overwrites this with the DB's idempotent
+        // relative increment (db.applyMessageEvent) so the absolute
+        // value and a relative +1 never stack into a double count.
         chat.unreadCount = notif.unreadCount;
       }
       return true;
@@ -427,5 +434,48 @@ export function restoreSquareSync(raw: unknown): SquareSyncState | null {
   // A persisted state came from a completed bootstrap; resume from the
   // saved cursor. If the cursor is gone, the caller re-bootstraps.
   state.bootstrapped = Boolean(state.syncToken);
+  return state;
+}
+
+/**
+ * Rebuild the in-memory folding state from cache-DB records
+ * (squares / squareChats stores + meta). Record-only fields
+ * (lastSyncToken / readUp / memberCount) stay in the DB; the state
+ * carries the DTO projection the fold logic works on.
+ */
+export function squareSyncStateFromRecords(input: {
+  squares: (SquareDto & { iconBackfillAttempted?: boolean })[];
+  chats: (SquareChatDto & { iconBackfillAttempted?: boolean })[];
+  selfMember: [string, string][];
+  syncToken?: string;
+}): SquareSyncState {
+  const state = createSquareSyncState();
+  for (const sq of input.squares) {
+    const { iconBackfillAttempted, ...dto } = sq as SquareDto & {
+      iconBackfillAttempted?: boolean;
+      updatedAt?: number;
+    };
+    delete (dto as { updatedAt?: number }).updatedAt;
+    state.squares.set(sq.mid, dto);
+    if (iconBackfillAttempted) state.iconBackfillAttempted.add(sq.mid);
+  }
+  for (const chat of input.chats) {
+    const { iconBackfillAttempted, ...dto } = chat as SquareChatDto & {
+      iconBackfillAttempted?: boolean;
+      updatedAt?: number;
+      memberCount?: number;
+      lastSyncToken?: string;
+      readUp?: string;
+    };
+    delete (dto as { updatedAt?: number }).updatedAt;
+    delete (dto as { memberCount?: number }).memberCount;
+    delete (dto as { lastSyncToken?: string }).lastSyncToken;
+    delete (dto as { readUp?: string }).readUp;
+    state.chats.set(chat.mid, dto);
+    if (iconBackfillAttempted) state.iconBackfillAttempted.add(chat.mid);
+  }
+  for (const [k, v] of input.selfMember) state.selfMember.set(k, v);
+  state.syncToken = input.syncToken;
+  state.bootstrapped = Boolean(input.syncToken);
   return state;
 }

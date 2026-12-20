@@ -306,6 +306,7 @@ export interface SquareChatDto {
   lastMessageAt?: number;
   mentioned?: boolean;
   pinned?: boolean;
+  memberCount?: number;
 }
 
 /**

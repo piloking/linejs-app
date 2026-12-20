@@ -228,9 +228,12 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
   };
   const filtered = useMemo(() => {
     if (!chats) return [];
-    const q = query.trim().toLowerCase();
+    // Name / last-message preview substring, case/width-insensitive.
+    const q = query.trim().normalize("NFKC").toLowerCase();
     const list = q
-      ? chats.filter((c) => c.name.toLowerCase().includes(q) || chatLastMessageText(c).toLowerCase().includes(q))
+      ? chats.filter((c) =>
+          c.name.normalize("NFKC").toLowerCase().includes(q)
+          || chatLastMessageText(c).normalize("NFKC").toLowerCase().includes(q))
       : chats;
     return applyChatSort(list, sortMode);
   }, [chats, query, sortMode]);

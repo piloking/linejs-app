@@ -13,10 +13,16 @@
 // plus our own "authToken" entry. Nothing here logs values.
 
 import { BaseStorage, type Storage } from "@evex-dev/linejs/storage";
+import { KV_STORE, openLinejsDatabase } from "./db";
 import type { StorageImportMode } from "./storage-transfer";
 
-const DB_NAME = "linejs-app";
-const STORE_NAME = "linejs-storage";
+// The KV store lives in the shared linejs-app IndexedDB (version 2,
+// see db.ts): this store keeps tokens/E2EE keys, the cache stores
+// next to it hold rebuildable chat/message data. Storage JSON
+// import/export covers this KV store only, never the cache; an
+// import that changes the account is detected via meta.accountMid
+// mismatch and rebuilds the cache (db.ts bootstrapState).
+const STORE_NAME = KV_STORE;
 const LS_PREFIX = "linejs-app:linejs:";
 
 type Value = Storage["Value"];
@@ -49,17 +55,10 @@ class IndexedDbBackend implements KvBackend {
   #dbPromise: Promise<IDBDatabase> | null = null;
 
   #open(): Promise<IDBDatabase> {
+    // Shared v2 open: onupgradeneeded adds the cache stores and
+    // keeps this KV store (and its tokens/keys) untouched.
     if (!this.#dbPromise) {
-      this.#dbPromise = new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME, 1);
-        request.onupgradeneeded = () => {
-          request.result.createObjectStore(STORE_NAME);
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error ?? new Error("IndexedDB open failed"));
-        request.onblocked = () => reject(new Error("IndexedDB open blocked"));
-      });
-      // A failed open must not poison later attempts.
+      this.#dbPromise = openLinejsDatabase();
       this.#dbPromise.catch(() => {
         this.#dbPromise = null;
       });

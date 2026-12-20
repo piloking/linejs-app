@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { BackendEvent, ChatDto, LineBackend, MediaTransferProgress, MessageDto, ProfileDto, UserDto } from "../backend/types";
 import type { ConnectionSettings } from "../backend/types";
 import type { UiSettings } from "../state/settings";
-import { Avatar, ErrorBox, LockIcon, PopupShell, ProfileModal, Spinner, type ProfileModalUser } from "./components";
+import { Avatar, ErrorBox, LockIcon, PopupShell, ProfileModal, SearchBox, Spinner, type ProfileModalUser } from "./components";
 import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay, tt } from "./format";
 import type { ExtensionHost } from "../extensions/host";
 import { renderMarkdown } from "../extensions/markdown";
@@ -20,6 +20,7 @@ import { FlexMessageView } from "./FlexMessage";
 import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
 import { Icon } from "./icons";
 import { useVirtualList } from "./virtual";
+import { clearDraft, loadDraft, saveDraft } from "./ui-cache";
 
 export interface IncomingEvent { seq: number; event: BackendEvent }
 
@@ -223,6 +224,24 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [error, setError] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [text, setText] = useState("");
+  // Draft persistence (ui-cache): restore once on open, then save
+  // edits per chatMid. Edits made before the restore resolves win
+  // over the stored draft.
+  const [draftReady, setDraftReady] = useState(false);
+  const draftReadyRef = useRef(false);
+  const draftDirtyRef = useRef(false);
+  const textRef = useRef("");
+  textRef.current = text;
+  const updateText = (value: string) => {
+    draftDirtyRef.current = true;
+    setText(value);
+  };
+  // In-room message search: substring match over loaded messages,
+  // prev/next jumps through the virtual list (jumpToMessage).
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIndex, setSearchIndex] = useState(-1);
+  const searchBarRef = useRef<HTMLDivElement>(null);
   const [sending, setSending] = useState(false);
   const [picker, setPicker] = useState<"none" | "sticker" | "emoji" | "combination">("none");
   const [paidPickerFor, setPaidPickerFor] = useState<string | null>(null);
@@ -279,12 +298,51 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       const pending = sessionStorage.getItem(PENDING_DRAFT_KEY);
       if (pending) {
         sessionStorage.removeItem(PENDING_DRAFT_KEY);
-        setText(pending);
+        updateText(pending);
         setNotice("リンクのテキストを入力欄に入れました（送信は手動）");
       }
     } catch { /* ignore */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadDraft(chatMid)
+      .then((draft) => {
+        if (cancelled) return;
+        if (draft && !draftDirtyRef.current) setText(draft);
+        draftReadyRef.current = true;
+        setDraftReady(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        draftReadyRef.current = true;
+        setDraftReady(true);
+      });
+    return () => { cancelled = true; };
+  }, [chatMid]);
+
+  useEffect(() => {
+    if (!draftReady) return;
+    const timer = setTimeout(() => { void saveDraft(chatMid, text); }, 200);
+    return () => clearTimeout(timer);
+  }, [chatMid, text, draftReady]);
+
+  // Flush on room close / page hide so the last keystrokes survive
+  // even inside the debounce window. Before the restore resolves,
+  // only flush real edits, never the initial empty text.
+  useEffect(() => {
+    const flush = () => {
+      if (draftReadyRef.current || draftDirtyRef.current) {
+        void saveDraft(chatMid, textRef.current);
+      }
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [chatMid]);
 
   const nameOf = useCallback((mid: string): string => {
     const override = nameOverrides?.get(mid);
@@ -382,7 +440,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   }, [backend, chatMid, kind, markReadLatest]);
 
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => { setReplyTo(null); setJumpStack([]); setShakeId(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setSelecting(false); setSelectedIds(new Set()); setForwardFor(null); setSaveAsFor(null); setPendingNew(0); setAtBottom(true); setPendingFiles([]); setUploadState(null); }, [chatMid]);
+  useEffect(() => { setReplyTo(null); setJumpStack([]); setShakeId(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setSelecting(false); setSelectedIds(new Set()); setForwardFor(null); setSaveAsFor(null); setPendingNew(0); setAtBottom(true); setPendingFiles([]); setUploadState(null); setSearchOpen(false); setSearchQuery(""); setSearchIndex(-1); }, [chatMid]);
   // Overlay menus close on Esc (outside click is the backdrop).
   useEffect(() => {
     if (!menuFor && !headerMenu && !selecting) return;
@@ -525,6 +583,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           });
       appendOwn(m);
       setText("");
+      void clearDraft(chatMid);
       setSelectedMentions([]);
       setPendingLineEmojis([]);
       setReplyTo(null);
@@ -560,11 +619,11 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   // the emoji button now opens LINE emoji packages only).
   const insertComposerText = (insert: string) => {
     const el = textareaRef.current;
-    if (!el) { setText((v) => v + insert); return; }
+    if (!el) { updateText(text + insert); return; }
     const start = el.selectionStart ?? text.length;
     const end = el.selectionEnd ?? text.length;
     const next = text.slice(0, start) + insert + text.slice(end);
-    setText(next);
+    updateText(next);
     requestAnimationFrame(() => { el.focus(); el.setSelectionRange(start + insert.length, start + insert.length); });
   };
 
@@ -590,7 +649,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const applyMention = (user: UserDto) => {
     const before = text.slice(0, cursorPos).replace(/@([^@\s]*)$/, `@${user.displayName} `);
     const next = before + text.slice(cursorPos);
-    setText(next);
+    updateText(next);
     setSelectedMentions((prev) => [...prev.filter((m) => m.mid !== user.mid), { mid: user.mid, name: user.displayName }]);
     setCursorPos(before.length);
     requestAnimationFrame(() => {
@@ -691,6 +750,41 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     if (!target) return;
     setJumpStack((prev) => prev.slice(0, -1));
     jumpToMessage(target);
+  };
+
+  // ---- In-room search ---------------------------------------------------
+  // Loaded messages only (no extra fetch, no FTS): body substring,
+  // case/width-insensitive. Unsent and undecrypted bodies are out.
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().normalize("NFKC").toLowerCase();
+    if (!q) return [] as MessageDto[];
+    return (messages ?? []).filter((m) =>
+      !m.unsent
+      && m.e2eeState !== "failed" && m.e2eeState !== "no-key"
+      && (m.text ?? "").normalize("NFKC").toLowerCase().includes(q));
+  }, [messages, searchQuery]);
+  const searchCurrent = searchMatches.length
+    ? Math.min(Math.max(searchIndex, 0), searchMatches.length - 1)
+    : -1;
+  // A new query starts from the newest match; 前へ walks older.
+  useEffect(() => {
+    if (searchQuery.trim() && searchMatches.length && searchIndex < 0) {
+      setSearchIndex(searchMatches.length - 1);
+    }
+  }, [searchQuery, searchMatches.length, searchIndex]);
+  useEffect(() => {
+    if (searchOpen) searchBarRef.current?.querySelector("input")?.focus();
+  }, [searchOpen]);
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchQuery("");
+    setSearchIndex(-1);
+  };
+  const moveSearch = (delta: number) => {
+    if (!searchMatches.length) return;
+    const next = (searchCurrent + delta + searchMatches.length) % searchMatches.length;
+    setSearchIndex(next);
+    jumpToMessage(searchMatches[next].id);
   };
 
   // Extension render decorations (badges / markdown / preserved unsent text).
@@ -1110,6 +1204,16 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             )}
             <button
               type="button"
+              class={`btn btn-ghost room-icon-btn ${searchOpen ? "active" : ""}`}
+              aria-pressed={searchOpen}
+              aria-label={tt("chat.menu.searchMsgs", "トークを検索")}
+              title={tt("chat.menu.searchMsgs", "トークを検索")}
+              onClick={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}
+            >
+              <Icon name="search" size={18} />
+            </button>
+            <button
+              type="button"
               class={`btn btn-ghost room-icon-btn button-alarm ${muted ? "active" : ""}`}
               aria-pressed={muted}
               aria-label={muted ? "通知をオンにする（この端末内のみ）" : "通知をオフにする（この端末内のみ）"}
@@ -1210,6 +1314,51 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           </>
         )}
       </header>
+
+      {searchOpen && (
+        <div
+          class="media-select-bar"
+          ref={searchBarRef}
+          role="search"
+          aria-label={tt("chat.menu.searchMsgs", "トークを検索")}
+          style={{ padding: "0 12px 0 0", borderTop: "none", borderBottom: "1px solid var(--border-soft)" }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.isComposing) {
+              e.preventDefault();
+              if (searchCurrent >= 0) jumpToMessage(searchMatches[searchCurrent].id);
+            } else if (e.key === "Escape") {
+              closeSearch();
+            }
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <SearchBox
+              value={searchQuery}
+              onInput={(value) => { setSearchQuery(value); setSearchIndex(-1); }}
+              placeholder={tt("talk.search.hint", "メッセージを検索")}
+            />
+          </div>
+          <span class="media-select-count" aria-live="polite">
+            {searchQuery.trim()
+              ? searchMatches.length
+                ? `${searchCurrent + 1}/${searchMatches.length}`
+                : tt("chat.msg.search.result.noResult", "検索結果がありません")
+              : ""}
+          </span>
+          <button type="button" class="btn btn-ghost btn-small" disabled={!searchMatches.length}
+            aria-label="前の一致へ" onClick={() => moveSearch(-1)}>
+            前へ
+          </button>
+          <button type="button" class="btn btn-ghost btn-small" disabled={!searchMatches.length}
+            aria-label="次の一致へ" onClick={() => moveSearch(1)}>
+            次へ
+          </button>
+          <button type="button" class="btn btn-ghost btn-small"
+            aria-label={tt("chat.btn.close.tooltip", "閉じる")} onClick={closeSearch}>
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+      )}
 
       <div class="room-scroll content-area" ref={(el) => { scrollElRef.current = el; virtual.scrollRef(el); }} role="log" aria-label={`${title}のメッセージ`}>
         {error && <ErrorBox message={error} onRetry={() => void load()} />}
@@ -1648,7 +1797,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             aria-label={tt("chat.input.placeholder", "メッセージを入力")}
             onInput={(e) => {
               const el = e.currentTarget as HTMLTextAreaElement;
-              setText(el.value);
+              updateText(el.value);
               setCursorPos(el.selectionStart ?? el.value.length);
             }}
             onClick={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}

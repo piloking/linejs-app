@@ -6,6 +6,12 @@
 // automatically when OBS is enabled; video/audio bodies load on demand
 // so a room full of clips does not download everything at once.
 //
+// Bodies are also kept in the persistent media cache
+// (backend/media-cache.ts, DB-CACHE.md 3.3): a cache hit shows without
+// re-downloading, a miss stores the downloaded Blob as-is (for E2EE
+// that is the already-decrypted body). Preview thumbnails and sticker
+// images go through the same cache via CachedImg below.
+//
 // Layout follows the official Chrome extension (imageMessageContent /
 // videoMessageContent / audioMessageContent / fileMessageContent /
 // mediaViewPopup, see line-chrome-ext-analysis/UI-STRUCTURE.md):
@@ -22,6 +28,14 @@ import {
   type SquareChatDto,
   type SquareDto,
 } from "../backend/types";
+import {
+  getOrLoadBlob,
+  obsMediaKey,
+  putCachedBlob,
+  stickerCacheKey,
+  useCachedImageUrl,
+  type MediaCacheKind,
+} from "../backend/media-cache";
 import { Avatar, PopupShell } from "./components";
 import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay, tt } from "./format";
 import { Icon } from "./icons";
@@ -46,11 +60,20 @@ function evictIfNeeded(): void {
   }
 }
 
+/** Persistent-cache kind for a message body (videos get the 30-day expiry). */
+const persistentKind = (m: MessageDto): MediaCacheKind =>
+  m.kind === "video" ? "video"
+    : m.kind === "audio" ? "audio"
+      : m.kind === "file" ? "file"
+        : "original";
+
 /** Seed the cache with a just-uploaded local file (instant own preview). */
 export function seedLocalMedia(message: MessageDto, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   cache.set(keyOf(message), { promise: Promise.resolve({ blob, url }), url });
   evictIfNeeded();
+  // Persist too, so reopening the room later needs no re-download.
+  void putCachedBlob(obsMediaKey(message.id, "original"), blob, persistentKind(message));
 }
 
 export function loadMediaBlob(
@@ -61,7 +84,13 @@ export function loadMediaBlob(
   const hit = cache.get(key);
   if (hit) return hit.promise;
   const entry: CachedMedia = {
-    promise: backend.downloadMedia(message).then((blob) => {
+    // Persistent cache first (no download on hit); on a miss the
+    // downloaded Blob — decrypted already for E2EE — is stored as-is.
+    promise: getOrLoadBlob(
+      obsMediaKey(message.id, "original"),
+      persistentKind(message),
+      () => backend.downloadMedia(message),
+    ).then((blob) => {
       const url = URL.createObjectURL(blob);
       entry.url = url;
       return { blob, url };
@@ -79,6 +108,34 @@ export function loadMediaBlob(
 /** Object URL if the body is already cached (never triggers a fetch). */
 export function peekCachedMediaUrl(message: MessageDto): string | undefined {
   return cache.get(keyOf(message))?.url;
+}
+
+/**
+ * <img> backed by the persistent media cache: object URL on a hit,
+ * direct src (plus background save) on a miss. cacheKey=null disables
+ * caching (e.g. src is already an object URL for the original body).
+ */
+function CachedImg({ cacheKey, kind, src, class: className, alt, loading, onLoad }: {
+  cacheKey: string | null;
+  kind: MediaCacheKind;
+  src: string;
+  class?: string;
+  alt: string;
+  loading?: "lazy" | "eager";
+  onLoad?: (e: Event) => void;
+}) {
+  const url = useCachedImageUrl(cacheKey, src, kind);
+  return (
+    <img
+      class={className}
+      src={url}
+      alt={alt}
+      loading={loading ?? "lazy"}
+      draggable={false}
+      referrerPolicy="no-referrer"
+      onLoad={onLoad}
+    />
+  );
 }
 
 type LoadState =
@@ -337,13 +394,12 @@ function ImageTile({ backend, message: m, obsEnabled, grouped, selection, onOpen
         aria-pressed={selection ? selection.selected : undefined}
         onClick={onClick}
       >
-        <img
+        <CachedImg
+          cacheKey={m.media?.previewUrl ? obsMediaKey(m.id, "thumbnail") : null}
+          kind="thumbnail"
           class="media-preview thumbnail"
           src={src}
           alt={m.media?.fileName ?? tt("chat.popup.btn.pasteAsImage", "画像")}
-          loading="lazy"
-          draggable={false}
-          referrerPolicy="no-referrer"
           onLoad={(e) => {
             const img = e.currentTarget as HTMLImageElement;
             setSmall(img.naturalWidth > 0 && img.naturalWidth < 100);
@@ -442,7 +498,7 @@ function VideoTile({ backend: _backend, message: m, obsEnabled, selection, onOpe
         onClick={onClick}
       >
         {m.media?.previewUrl ? (
-          <img class="media-video-thumb thumbnail" src={m.media.previewUrl} alt="" loading="lazy" draggable={false} referrerPolicy="no-referrer" />
+          <CachedImg cacheKey={obsMediaKey(m.id, "thumbnail")} kind="thumbnail" class="media-video-thumb thumbnail" src={m.media.previewUrl} alt="" />
         ) : cachedUrl ? (
           <video class="media-video-thumb" src={cachedUrl} preload="metadata" muted playsInline />
         ) : (
@@ -655,7 +711,7 @@ export function MediaStage({ backend, message: m, obsEnabled }: StageProps) {
   const { state, load } = useMediaBlob(backend, m, auto);
 
   if (m.kind === "sticker" && m.sticker) {
-    return <img class="media-stage-img" src={m.sticker.imageUrl} alt={tt("chat.btn.sticker", "スタンプ")} referrerPolicy="no-referrer" />;
+    return <CachedImg cacheKey={stickerCacheKey(m.sticker.imageUrl)} kind="sticker" class="media-stage-img" src={m.sticker.imageUrl} alt={tt("chat.btn.sticker", "スタンプ")} loading="eager" />;
   }
   if (state.status === "ready") {
     if (m.kind === "image") {
@@ -669,7 +725,7 @@ export function MediaStage({ backend, message: m, obsEnabled }: StageProps) {
     }
   }
   if (m.media?.previewUrl && state.status !== "error") {
-    return <img class="media-stage-img" src={m.media.previewUrl} alt={m.media.fileName ?? tt("chat.popup.btn.pasteAsImage", "画像")} referrerPolicy="no-referrer" />;
+    return <CachedImg cacheKey={obsMediaKey(m.id, "thumbnail")} kind="thumbnail" class="media-stage-img" src={m.media.previewUrl} alt={m.media.fileName ?? tt("chat.popup.btn.pasteAsImage", "画像")} loading="eager" />;
   }
   return (
     <div class="media-stage-placeholder">
@@ -785,6 +841,11 @@ export function MediaViewer({ backend, items, index, obsEnabled, nameOf, onClose
           {items.map((item, i) => {
             const thumb = item.sticker?.imageUrl ?? item.media?.previewUrl
               ?? (item.kind === "image" ? peekCachedMediaUrl(item) : undefined);
+            const thumbKey = item.sticker?.imageUrl
+              ? stickerCacheKey(item.sticker.imageUrl)
+              : item.media?.previewUrl
+                ? obsMediaKey(item.id, "thumbnail")
+                : null;
             return (
               <button
                 key={item.id}
@@ -796,7 +857,7 @@ export function MediaViewer({ backend, items, index, obsEnabled, nameOf, onClose
                 onClick={() => onSelect(item.id)}
               >
                 {thumb
-                  ? <img class="thumbnail" src={thumb} alt="" loading="lazy" draggable={false} referrerPolicy="no-referrer" />
+                  ? <CachedImg cacheKey={thumbKey} kind={item.sticker ? "sticker" : "thumbnail"} class="thumbnail" src={thumb} alt="" />
                   : <span>{KIND_LABEL()[item.kind] ?? item.kind}</span>}
               </button>
             );

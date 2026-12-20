@@ -135,6 +135,8 @@ function reportImgLoad(label, imgs) {
 
 const STICON_SRC = /^https:\/\/stickershop\.line-scdn\.net\/sticonshop\/v1\/sticon\/[^/]+\/android\/\d+\.png$/;
 const STICKER_SRC = /^https:\/\/stickershop\.line-scdn\.net\/stickershop\/v1\/sticker\/\d+\/android\/sticker\.png$/;
+// Media cache (v0.9.0) may serve sticker images as blob: object URLs.
+const STICKER_SRC_OR_CACHED = (src) => STICKER_SRC.test(src) || src.startsWith("blob:");
 
 // ---- right-click overlay helpers ------------------------------------
 
@@ -315,7 +317,7 @@ try {
     await waitImgsSettled(".picker-combination .sticker-cell img", 4000);
     const combImgs = await imgInfo(".picker-combination .sticker-cell img");
     check("combination picker lists sticker images",
-      combImgs.length >= 16 && combImgs.every((i) => STICKER_SRC.test(i.src)),
+      combImgs.length >= 16 && combImgs.every((i) => STICKER_SRC_OR_CACHED(i.src)),
       `imgs=${combImgs.length} first=${combImgs[0]?.src ?? "(none)"}`);
     reportImgLoad("combination picker", combImgs);
     await page.locator(".picker-combination .sticker-cell").first().click();
@@ -323,7 +325,7 @@ try {
     const canvasImgs = await imgInfo(".combination-canvas .combination-item");
     const combText = await page.locator(".picker-combination").innerText().catch(() => "");
     check("combination canvas accepts a sticker",
-      canvasImgs.length === 1 && STICKER_SRC.test(canvasImgs[0].src) && combText.includes("1 / 6"),
+      canvasImgs.length === 1 && STICKER_SRC_OR_CACHED(canvasImgs[0].src) && combText.includes("1 / 6"),
       `canvasImgs=${canvasImgs.length} src=${canvasImgs[0]?.src ?? "(none)"}`);
     await clickComposerButton("スタンプアレンジ", 2);
     await page.waitForTimeout(300);

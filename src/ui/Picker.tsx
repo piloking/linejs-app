@@ -3,8 +3,11 @@
 // Stickers: package tabs from backend.listStickerPackages() (owned
 // packages; empty when the shop fetch fails — then recent/favorites
 // and manual package-id entry still work), recently used, favorites.
-// Images load directly via <img> (stickershop.line-scdn.net,
-// referrerpolicy=no-referrer).
+// Images display through the persistent media cache
+// (backend/media-cache.ts, query-removed keys like the official
+// extension): cache hit shows an object URL, miss shows the direct
+// <img> URL (stickershop.line-scdn.net, referrerpolicy=no-referrer)
+// while the body is saved in the background. Sending is unchanged.
 // Emoji: LINE emoji (sticon) packages only (Unicode emoji selection
 // was removed 2026-12-21; typing/pasting Unicode emoji into the
 // composer still works as plain text). They insert a "(emoji)"
@@ -12,11 +15,46 @@
 // SendOptions.lineEmojis).
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { stickerCacheKey, useCachedImageUrl } from "../backend/media-cache";
 import type { CombinationLayout, LineBackend, StickerPackageDto } from "../backend/types";
 import { Icon } from "./icons";
 import { tt } from "./format";
 
 export interface RecentSticker { packageId: string; stickerId: string; imageUrl: string }
+
+/**
+ * Sticker/emoji <img> backed by the media cache (query-removed key):
+ * object URL on a hit, direct URL + background save on a miss.
+ */
+function CachedImg({ src, alt, class: className, style, draggable, onError,
+  onPointerDown, onPointerMove, onPointerUp }: {
+  src: string;
+  alt: string;
+  class?: string;
+  style?: Record<string, string | number>;
+  draggable?: boolean;
+  onError?: (e: Event) => void;
+  onPointerDown?: (e: PointerEvent) => void;
+  onPointerMove?: (e: PointerEvent) => void;
+  onPointerUp?: (e: PointerEvent) => void;
+}) {
+  const url = useCachedImageUrl(stickerCacheKey(src), src, "sticker");
+  return (
+    <img
+      src={url}
+      alt={alt}
+      class={className}
+      style={style}
+      loading="lazy"
+      draggable={draggable}
+      referrerPolicy="no-referrer"
+      onError={onError}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+    />
+  );
+}
 
 const RECENT_KEY = "linejs-app:recentStickers";
 const FAVORITE_KEY = "linejs-app:favoriteStickers";
@@ -124,7 +162,7 @@ export function Picker({ backend, mode, onSendSticker, onInsertLineEmoji, onSend
           onSendSticker(s.packageId, s.stickerId, s.imageUrl);
         }}
       >
-        <img src={s.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer"
+        <CachedImg src={s.imageUrl} alt=""
           onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = "hidden"; }} />
       </button>
       <button
@@ -169,7 +207,7 @@ export function Picker({ backend, mode, onSendSticker, onInsertLineEmoji, onSend
             <button key={s.stickerId} type="button" class="emoji-cell line-emoji-cell"
               aria-label={`LINE絵文字 ${s.stickerId}`}
               onClick={() => onInsertLineEmoji(linePkg.packageId, s.stickerId)}>
-              <img src={s.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer"
+              <CachedImg src={s.imageUrl} alt=""
                 onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = "hidden"; }} />
             </button>
           ))}
@@ -293,7 +331,7 @@ export function CombinationCanvas({ packages, loading, onSend }: {
     <div class="picker picker-combination" aria-label={tt("desktop.arrangedsticker.title.stickerarranging", "スタンプアレンジ")}>
       <div class="combination-canvas" ref={canvasRef} aria-label="アレンジキャンバス">
         {layouts.map((l, i) => (
-          <img
+          <CachedImg
             key={i}
             src={l.imageUrl}
             alt={`スタンプ ${l.stickerId}`}
@@ -305,7 +343,6 @@ export function CombinationCanvas({ packages, loading, onSend }: {
               zIndex: i + 1,
             }}
             draggable={false}
-            referrerPolicy="no-referrer"
             onPointerDown={(e) => {
               setSelected(i);
               const rect = canvasRef.current?.getBoundingClientRect();
@@ -372,7 +409,7 @@ export function CombinationCanvas({ packages, loading, onSend }: {
           <button key={`${pkg.packageId}:${st.stickerId}`} type="button" class="sticker-cell"
             aria-label={`アレンジに追加 スタンプ ${st.stickerId}`}
             onClick={() => add(pkg, st.stickerId, st.imageUrl)}>
-            <img src={st.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+            <CachedImg src={st.imageUrl} alt="" />
           </button>
         )))}
       </div>
