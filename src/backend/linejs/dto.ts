@@ -302,17 +302,34 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
   }
   if (Array.isArray(raw.reactions) && raw.reactions.length) {
     dto.reactions = raw.reactions.map((reaction: LINETypes.Reaction) => {
-      const rawType = reaction.reactionType as unknown;
+      const rt = reaction.reactionType as unknown as Record<string, unknown> | undefined;
+      const paid = rt?.paidReactionType as Record<string, unknown> | undefined;
+      if (paid?.productId && paid?.emojiId) {
+        const productId = String(paid.productId);
+        const emojiId = String(paid.emojiId);
+        return {
+          mid: reaction.fromUserMid,
+          reaction: "",
+          paid: {
+            productId, emojiId,
+            resourceType: paid.resourceType ? String(paid.resourceType) : undefined,
+            version: paid.version !== undefined ? Number(paid.version) : undefined,
+            imageUrl: `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${productId}/android/${emojiId}.png`,
+          },
+        };
+      }
       const numeric: Record<string, string> = { "2": "NICE", "3": "LOVE", "4": "FUN", "5": "AMAZING", "6": "SAD", "7": "OMG" };
-      let typeName: string;
-      if (typeof rawType === "object" && rawType !== null) {
-        const obj = rawType as Record<string, unknown>;
-        const found = [obj.type, obj.name, obj.value, ...Object.values(obj)]
-          .map((v) => numeric[String(v)] ?? String(v))
-          .find((v) => v in REACTION_EMOJI);
-        typeName = found ?? "";
-      } else {
-        typeName = numeric[String(rawType)] ?? String(rawType);
+      let typeName = "";
+      if (typeof rt === "string" || typeof rt === "number") {
+        typeName = numeric[String(rt)] ?? String(rt);
+      } else if (rt && typeof rt === "object") {
+        const pre = rt.predefinedReactionType;
+        typeName = numeric[String(pre)] ?? String(pre ?? "");
+        if (!(typeName in REACTION_EMOJI)) {
+          const found = Object.values(rt).map((v) => numeric[String(v)] ?? String(v))
+            .find((v) => v in REACTION_EMOJI);
+          typeName = found ?? typeName;
+        }
       }
       return { mid: reaction.fromUserMid, reaction: REACTION_EMOJI[typeName] ?? typeName };
     });

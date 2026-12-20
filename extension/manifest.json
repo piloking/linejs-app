@@ -38,7 +38,7 @@
     "scripting",
     "declarativeNetRequestWithHostAccess"
   ],
-  "version": "0.6.0",
+  "version": "0.7.0",
   "optional_host_permissions": [
     "https://*/*",
     "http://127.0.0.1/*",

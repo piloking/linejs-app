@@ -3,6 +3,7 @@ import { applyChatSort, type ChatDto, type ChatSortMode, type ProfileDto, type U
 import { useVirtualList } from "./virtual";
 import { Icon } from "./icons";
 import type { ExtensionHost } from "../extensions/host";
+import { toLineChat, toLineContact } from "../extensions/normalize";
 import { Avatar, EmptyState, ErrorBox, ProfileModal, SearchBox, Spinner, UnreadBadge, searchPlaceholder, useFavoriteFriends, type ProfileModalUser } from "./components";
 import { formatListTime, tt } from "./format";
 import { PENDING_LINE_ID_KEY } from "./links";
@@ -74,7 +75,10 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
             {(extHost?.buttonsFor("friendMenu") ?? []).map((b) => (
               <button key={`${b.extId}:${b.buttonId}`} type="button" class="btn btn-small btn-outline ext-touch-btn"
                 title={b.extName}
-                onClick={() => extHost?.clickButton(b.extId, b.buttonId, { location: "friendMenu", userMid: f.mid })}>
+                onClick={() => extHost?.clickButton(b.extId, b.buttonId, {
+                  location: "friendMenu", userMid: f.mid,
+                  user: toLineContact(f), target: { kind: "user", data: toLineContact(f) },
+                })}>
                 {b.label}
               </button>
             ))}
@@ -87,7 +91,7 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
         </div>
       </div>
       {profileUser && (
-        <ProfileModal user={profileUser} onClose={() => setProfileUser(null)} onOpenChat={onOpenChat} />
+        <ProfileModal user={profileUser} onClose={() => setProfileUser(null)} onOpenChat={onOpenChat} extHost={extHost} />
       )}
     </section>
   );
@@ -99,6 +103,7 @@ interface ChatsProps {
   activeMid?: string;
   onRetry: () => void;
   onOpenChat: (mid: string) => void;
+  extHost?: ExtensionHost | null;
 }
 
 const SORT_MODE_KEY = "linejs-app:chatSortMode";
@@ -110,7 +115,7 @@ export function loadChatSortMode(): ChatSortMode {
   return "unread";
 }
 
-export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat }: ChatsProps) {
+export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, extHost }: ChatsProps) {
   const [query, setQuery] = useState("");
   const [sortMode, setSortMode] = useState<ChatSortMode>(() => loadChatSortMode());
   const changeSort = (mode: ChatSortMode) => {
@@ -150,7 +155,7 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat }: Chat
         <div class="virtual-spacer" style={{ height: virtual.range.totalHeight }}>
           <div class="virtual-window" style={{ transform: `translateY(${virtual.range.offsetTop}px)` }}>
         {filtered.slice(virtual.range.start, virtual.range.end).map((c) => (
-          <div key={c.mid} ref={virtual.measureRef(c.mid)} class="virtual-item">
+          <div key={c.mid} ref={virtual.measureRef(c.mid)} class="virtual-item chat-row-wrap">
           <button type="button" data-mid={c.mid}
             class={`list-row list-row-button chat-row chatlist-item ${activeMid === c.mid ? "active" : ""}`}
             aria-label={`${c.name}${c.unreadCount ? `、未読${c.unreadCount}件` : ""}${c.muted ? "、通知オフ" : ""}${c.mentioned ? "、メンションあり" : ""}`}
@@ -173,6 +178,18 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat }: Chat
               <span class="message-count"><UnreadBadge count={c.unreadCount} /></span>
             </span>
           </button>
+          {(extHost?.buttonsFor("chatListItem") ?? []).map((b) => (
+            <button key={`${b.extId}:${b.buttonId}`} type="button"
+              class="btn btn-small btn-outline ext-touch-btn chat-list-ext-btn"
+              title={b.extName}
+              onClick={() => extHost?.clickButton(b.extId, b.buttonId, {
+                location: "chatListItem", chatMid: c.mid,
+                chat: toLineChat(c),
+                target: { kind: c.type === "group" ? "group" : "chat", data: toLineChat(c) },
+              })}>
+              {b.label}
+            </button>
+          ))}
           </div>
         ))}
           </div>

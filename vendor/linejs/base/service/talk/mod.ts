@@ -114,9 +114,12 @@ export class TalkService implements BaseService {
 				text || location || "invalid",
 				contentType,
 			);
+			const specVersion = (
+				await this.client.e2ee.getE2EEUsableInfo?.(to).catch(() => undefined)
+			)?.specVersion;
 			const _contentMetadata = {
 				...contentMetadata,
-				e2eeVersion: "2",
+				e2eeVersion: String(specVersion ?? 2),
 				contentType: (ContentType(contentType) || 0).toString(),
 				e2eeMark: "2",
 			};
@@ -806,7 +809,10 @@ export class TalkService implements BaseService {
 	 */
 	async react(options: {
 		id: bigint | number;
-		reaction: LINETypes.MessageReactionType;
+		/** Predefined reaction; mutually exclusive with paidReaction. */
+		reaction?: LINETypes.MessageReactionType;
+		/** Paid (LINE emoji / sticon) reaction, Talk only. */
+		paidReaction?: LINETypes.PaidReactionType;
 		reqSeq?: number;
 	}): Promise<void> {
 		// Every other talk request carries the client's monotonic sequence
@@ -818,9 +824,9 @@ export class TalkService implements BaseService {
 				reactRequest: {
 					reqSeq,
 					messageId: options.id,
-					reactionType: {
-						predefinedReactionType: options.reaction,
-					},
+					reactionType: options.paidReaction
+						? { paidReactionType: options.paidReaction }
+						: { predefinedReactionType: options.reaction },
 				},
 			}),
 			"react",

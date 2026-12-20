@@ -75,8 +75,26 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
           }
         }
       }
+      if (ui.customTabs !== undefined) {
+        if (!Array.isArray(ui.customTabs) || ui.customTabs.length > 4) {
+          fail("ui.customTabs は4件以内の配列です");
+        } else {
+          const seenTabs = new Set<string>();
+          for (const t of ui.customTabs as Record<string, unknown>[]) {
+            if (typeof t?.id !== "string" || !ID_RE.test(t.id)) fail("ui.customTabs[].id が不正です");
+            else if (seenTabs.has(t.id)) fail(`ui.customTabs[].id が重複しています: ${t.id}`);
+            else seenTabs.add(t.id);
+            if (typeof t?.label !== "string" || !t.label || t.label.length > 20) {
+              fail("ui.customTabs[].label が必要です（20文字以内）");
+            }
+            if (typeof t?.iconUrl !== "string" || !/^https:\/\/[^\s]+$/.test(t.iconUrl)) {
+              fail("ui.customTabs[].iconUrl は https URL である必要があります");
+            }
+          }
+        }
+      }
       if (ui.buttons !== undefined) {
-        if (!Array.isArray(ui.buttons) || ui.buttons.length > 16) fail("ui.buttons は16件以内の配列です");
+        if (!Array.isArray(ui.buttons) || ui.buttons.length > 32) fail("ui.buttons は32件以内の配列です");
         else {
           const seen = new Set<string>();
           for (const b of ui.buttons as Record<string, unknown>[]) {
@@ -112,6 +130,15 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
     if (Array.isArray(ui.buttons) && ui.buttons.length > 0 && !scopes.has("ui.button")) {
       fail("ui.buttons を使う場合は ui.button スコープが必要です");
     }
+    if (Array.isArray(ui.customTabs) && ui.customTabs.length > 0 && !scopes.has("ui.customTab")) {
+      fail("ui.customTabs を使う場合は ui.customTab スコープが必要です");
+    }
+    if (scopes.has("liff.token")) {
+      const apps = (m.liff as { apps?: unknown } | undefined)?.apps;
+      if (!Array.isArray(apps) || apps.length === 0) {
+        fail("liff.token スコープには liff.apps（liffIdと要求スコープの宣言）が必要です");
+      }
+    }
     if (scopes.has("network")) {
       if (!Array.isArray(m.networkHosts) || m.networkHosts.length === 0) {
         fail("network スコープには networkHosts の列挙が必要です");
@@ -124,6 +151,31 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
       for (const host of m.networkHosts) {
         if (typeof host !== "string" || !/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) {
           fail(`networkHosts の形式が不正です: ${String(host)}`);
+        }
+      }
+    }
+  }
+
+  // liff declaration (allowlist for the liff.token scope)
+  if (m.liff !== undefined) {
+    const liff = m.liff as { apps?: unknown };
+    if (typeof liff !== "object" || liff === null || !Array.isArray(liff.apps) || liff.apps.length > 16) {
+      fail("liff.apps は16件以内の配列です");
+    } else {
+      const seenIds = new Set<string>();
+      for (const app of liff.apps as { liffId?: unknown; scopes?: unknown }[]) {
+        if (typeof app?.liffId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(app.liffId)) {
+          fail("liff.apps[].liffId の形式が不正です");
+        } else if (seenIds.has(app.liffId)) fail(`liff.apps[].liffId が重複しています: ${app.liffId}`);
+        else seenIds.add(app.liffId);
+        if (!Array.isArray(app?.scopes) || app.scopes.length === 0 || app.scopes.length > 16) {
+          fail("liff.apps[].scopes は1〜16件の配列です");
+        } else {
+          for (const scope of app.scopes) {
+            if (typeof scope !== "string" || !/^[a-z][a-z0-9_.]{0,63}$/.test(scope)) {
+              fail(`liff.apps[].scopes の形式が不正です: ${String(scope)}`);
+            }
+          }
         }
       }
     }

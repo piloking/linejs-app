@@ -29,6 +29,7 @@
 //    LEGY /enc, sticker CDN, ...).
 
 import type { ConnectionSettings, MediaTransferProgress } from "../types";
+import { logEvent } from "../../debug/log";
 
 export interface ResolvedEndpoint {
   /** Value passed as BaseClient `endpoint` (host or host:port, no scheme). */
@@ -221,7 +222,7 @@ export function createLineFetch(
   const endpoint = resolveEndpoint(settings);
   const obsProxyBase = settings.obsProxyUrl.trim().replace(/\/+$/, "");
 
-  return async (request: Request): Promise<Response> => {
+  const inner = async (request: Request): Promise<Response> => {
     let url: URL;
     try {
       url = new URL(request.url);
@@ -316,5 +317,25 @@ export function createLineFetch(
     }
 
     return globalThis.fetch(request);
+  };
+  // RPC summary log: method + host/path + status + duration only.
+  // Headers, query and bodies (tokens, E2EE) are never logged.
+  return async (request: Request): Promise<Response> => {
+    const started = Date.now();
+    let label = request.method;
+    try {
+      const u = new URL(request.url);
+      label = `${request.method} ${u.hostname}${u.pathname}`;
+    } catch { /* keep method */ }
+    try {
+      const response = await inner(request);
+      logEvent(response.ok ? "debug" : "warn", "rpc",
+        `${label} -> ${response.status} (${Date.now() - started}ms)`);
+      return response;
+    } catch (e) {
+      logEvent("error", "rpc", `${label} failed (${Date.now() - started}ms)`,
+        e instanceof Error ? e.message : String(e));
+      throw e;
+    }
   };
 }

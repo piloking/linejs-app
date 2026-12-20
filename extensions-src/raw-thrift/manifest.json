@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 1,
+  "id": "raw-thrift",
+  "name": "生thriftデータ表示",
+  "version": "1.0.0",
+  "description": "追加メニューから対象の生thriftデータ（linejs-types構造体）をJSONツリー表示します。chunksは長さのみ、トークン/E2EE鍵は含みません",
+  "author": "piloking",
+  "ui": {
+    "panel": { "entry": "panel.html", "title": "生thriftデータ", "width": 520, "height": 640 },
+    "buttons": [
+      { "id": "raw-message", "location": "messageMenu", "label": "生データ" },
+      { "id": "raw-friend", "location": "friendMenu", "label": "生データ" },
+      { "id": "raw-user", "location": "userMenu", "label": "生データ" },
+      { "id": "raw-chat-header", "location": "chatHeader", "label": "生データ" },
+      { "id": "raw-chat-menu", "location": "chatMenu", "label": "生データ" },
+      { "id": "raw-group", "location": "groupMenu", "label": "グループ生データ" },
+      { "id": "raw-chat-list", "location": "chatListItem", "label": "生データ" },
+      { "id": "raw-square", "location": "squareMenu", "label": "生データ" },
+      { "id": "raw-square-chat", "location": "squareChatMenu", "label": "生データ" }
+    ]
+  },
+  "scopes": ["ui.button", "ui.panel", "debug.raw", "clipboard.write", "ui.toast"]
+}

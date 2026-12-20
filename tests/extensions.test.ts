@@ -234,7 +234,7 @@ describe("manifest validation", () => {
       const manifest = parseManifest(files);
       expect(manifest.id).toBe(bundled.id);
     }
-    expect(BUNDLED_EXTENSIONS).toHaveLength(10);
+    expect(BUNDLED_EXTENSIONS).toHaveLength(12);
   });
 });
 

@@ -403,6 +403,60 @@ encrypted access token対応のため。
 - **実サーバー未検証**: 実OBSでのencrypted token受理、ttl実値、
   大容量上限、実アカウント全般。
 
+## 2026-12-20 追加（v0.7.0）
+
+minor bumpの理由は、拡張基盤の大幅拡張（追加メニュー全対象化・
+LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リアクション／
+複合スタンプ対応のため。
+
+- **linejs vendoring更新**: browser-standard dce9438（E2EE APK仕様寄せ、
+  connInfo/retry/エラー分類/sanitizer、push/polling永続化）→
+  2ece297（PaidReaction型・react拡張・cancelReaction利用、
+  Shop canCreate/isAvailableラッパー追加）を再vendoring。
+- **ログ確認（設定 > ログ）**: console / linejs内部logger / RPC要約
+  （method・path・status・時間のみ）/ pushイベントを捕捉。
+  レベルフィルタ・検索・コピー・テキスト/JSONダウンロード（注意表示）・
+  クリア・自動スクロール・保持件数上限。token・認証ヘッダ・E2EE鍵は
+  捕捉時にマスク。拡張へは `debug.logs` スコープで購読公開
+  （`log.entry` イベント + `lineext.debug.getLogs`）。
+- **追加メニュー（拡張基盤）**: locationを messageMenu / chatHeader /
+  friendMenu / userMenu / groupMenu / chatMenu / chatListItem /
+  squareMenu / squareChatMenu に拡張。contextに対象mid群と
+  linejs-types形データを渡す。承認画面に表示。
+- **生thrift表示（同梱拡張 raw-thrift）**: `debug.raw` スコープで
+  `lineext.debug.getRaw(target)`。JSONツリー（展開/折りたたみ・検索・
+  コピー・DL）、Int64は `{$int64}`、binaryはhex/base64切替。
+  **chunksは長さのみ**（E2EE鍵材料・暗号文を含むため）、
+  token/E2EE鍵は含めない。
+- **LIFF権限（`liff.token`）**: manifest `liff.apps` 宣言
+  （liffId+スコープ上限、インストール承認表示）+ API引数で部分集合を
+  要求。実行時承認ダイアログ（拡張名/liffId/スコープ/文脈/渡す情報/
+  実行形態、ブックマークレット/拡張版を明示）、記憶は設定>ログで
+  取り消し可。accessToken（+openid時idToken）と getContext()相当
+  context JSON（type/viewType/userId/utouId/groupId/roomId/
+  squareChatId等）を渡す。contextToken生文字列は明示要求時のみ、
+  featureTokenは渡さない。CONSENT_REQUIREDは同意ページ確認→
+  エラー返却（無断同意しない）。トークンはログ・永続化しない。
+  サンプル同梱拡張 `liff-sample`。
+- **カスタムタブ（`ui.customTab`）**: manifest `ui.customTabs` /
+  API `ui.addTab` で左サイドバー・スマホ下部タブに独自アイコン
+  （https URL、no-referrer、失敗時頭文字）+ラベル+バッジ
+  （`ui.setTabBadge`）。クリックでpanel+`tab.clicked`。
+  無効化・削除で消える。`ui.tabs` とは別権限。
+- **拡張リアクション（PaidReaction、Talk限定）**: 受信はsticon画像表示、
+  送信はメッセージ操作メニューから保有LINE絵文字でリアクション、
+  取り消しは cancelReaction。Squareでは出さない。
+- **複合スタンプ（スタンプアレンジ、最大6個、Talk限定）**:
+  キャンバス配置UI（ドラッグ移動・拡縮・回転スライダー、スマホ操作）、
+  availableForCombinationSticker/useType（SAME_PACKAGE制限）で対象制限、
+  createCombinationStickerでid取得→通常スタンプ送信。
+- **実アプリUI反映**: APK調査（`~/workspace/line-apk-census/APP-UI.md`）
+  に基づきスマホ下部タブ・吹き出し・入力欄等を実アプリ寄せ、
+  デスクトップは公式拡張寄せを維持。独自画面も同トークンで統一。
+- **実サーバー未検証**: PaidReaction受理条件、複合スタンプ作成条件
+  （保有チェック・canvas寸法・STKPKGID値）、LIFF実liffIdでの
+  contextToken形式（mockはJWT形で検証）、E2EE新仕様の実サーバー互換。
+
 ## 既知の制限
 
 - OBS: Chrome拡張版は `host_permissions` で直接通信（既定direct）。
@@ -437,7 +491,8 @@ zip形式（`.lineext.zip`）の拡張を 設定 > 拡張機能 からインス�
 K2ge3Air機能は同梱拡張として `extensions-src/` に実装
 （既読ユーザー表示 / 既読を隠す / 送信取り消し無効化 / 表示名変更 /
 タブ管理 / 送信操作確認 / Markdown / midコピー・検索 /
-スタンプgifコピー / 着せ替えローカルテーマ）。
+スタンプgifコピー / 着せ替えローカルテーマ / 生thriftデータ表示 /
+LIFFトークン サンプル）。
 広告削除・通話確認は本体に該当機能が無いため対象外。
 仕様詳細: `docs/EXTENSIONS.md`。
 

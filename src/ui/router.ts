@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { NoteScope } from "../backend/types";
 
 export type MainTab = "friends" | "chats" | "squares" | "addFriend" | "settings" | "notes";
-export type SettingsTab = "basic" | "chats" | "friends" | "notifications" | "shortcuts" | "about_line" | "connection" | "extensions";
+export type SettingsTab = "basic" | "chats" | "friends" | "notifications" | "shortcuts" | "about_line" | "connection" | "extensions" | "debug";
 
 export interface Route {
   tab: MainTab;
@@ -20,7 +20,7 @@ export interface Route {
   settingsTab: SettingsTab;
 }
 
-const SETTINGS_TABS: SettingsTab[] = ["basic", "chats", "friends", "notifications", "shortcuts", "about_line", "connection", "extensions"];
+const SETTINGS_TABS: SettingsTab[] = ["basic", "chats", "friends", "notifications", "shortcuts", "about_line", "connection", "extensions", "debug"];
 
 /**
  * Hash routing:

@@ -20,6 +20,9 @@ import {
   type NoteInput,
   type NoteScope,
   type ProfileDto,
+  type CombinationLayout,
+  type RawTarget,
+  type ReactionInput,
   type SendOptions,
   type SessionState,
   type SquareChatDto,
@@ -153,6 +156,7 @@ export class MockBackend implements LineBackend {
   private squareMessages = new Map<string, MessageDto[]>();
   /** Notes keyed by `${scope.kind}:${scope.chatMid}`; comments by postId. */
   private notes = new Map<string, NoteDto[]>();
+  private combinations = new Map<string, CombinationLayout[]>();
   /** Uploaded media kept locally so download/display round-trips (mock). */
   private localMedia = new Map<string, Blob>();
   private noteComments = new Map<string, NoteCommentDto[]>();
@@ -221,7 +225,7 @@ export class MockBackend implements LineBackend {
     seed("c-group-dev", [
       { fromMid: "u-ken", kind: "system", text: "伊藤 凛がグループに参加しました", minutesAgo: 2880 },
       { fromMid: "u-misaki", text: "明日のレビュー、10時からでいいですか？", minutesAgo: 240 },
-      { fromMid: "u-sho", text: "大丈夫です", minutesAgo: 235, reactions: [{ mid: "u-misaki", reaction: "👍" }] },
+      { fromMid: "u-sho", text: "大丈夫です", minutesAgo: 235, reactions: [{ mid: "u-misaki", reaction: "👍" }, { mid: "u-aoi", reaction: "", paid: { productId: "mock-emoji-1", emojiId: "3", imageUrl: "https://stickershop.line-scdn.net/sticonshop/v1/sticon/mock-emoji-1/android/3.png" } }] },
       { fromMid: SELF.mid, text: "資料は共有ドライブに上げました", minutesAgo: 230, readByCount: 3 },
       { fromMid: "u-rin", text: "ありがとうございます！", minutesAgo: 45, e2eeState: "no-key" },
       { fromMid: "u-ken", text: "では明日よろしくお願いします", minutesAgo: 40 },
@@ -568,7 +572,7 @@ export class MockBackend implements LineBackend {
         kind: "sticker",
         createdAt: this.nowFn(),
         e2eeState: "plain",
-        sticker: { packageId, stickerId, imageUrl: stickerUrl(stickerId) },
+        sticker: { packageId, stickerId, imageUrl: this.combinations.get(stickerId)?.[0]?.imageUrl ?? stickerUrl(stickerId) },
         readByCount: 0,
       };
       this.appendSquareMessage(chatMid, message);
@@ -583,7 +587,7 @@ export class MockBackend implements LineBackend {
       kind: "sticker",
       createdAt: this.nowFn(),
       e2eeState: chat.type === "user" ? "decrypted" : "plain",
-      sticker: { packageId, stickerId, imageUrl: stickerUrl(stickerId) },
+      sticker: { packageId, stickerId, imageUrl: this.combinations.get(stickerId)?.[0]?.imageUrl ?? stickerUrl(stickerId) },
       readByCount: 0,
     };
     this.appendMessage(chatMid, message);
@@ -608,16 +612,40 @@ export class MockBackend implements LineBackend {
     }
   }
 
-  async react(chatMid: string, messageId: string, reaction: string): Promise<void> {
+  async react(chatMid: string, messageId: string, reaction: ReactionInput): Promise<void> {
     this.requireReady();
     const message = this.requireMessage(chatMid, messageId);
-    const reactions = (message.reactions ?? []).filter((r) => r.mid !== SELF.mid);
-    // Same reaction again toggles it off.
-    const had = (message.reactions ?? []).some(
-      (r) => r.mid === SELF.mid && r.reaction === reaction,
-    );
-    message.reactions = had ? reactions : [...reactions, { mid: SELF.mid, reaction }];
+    const paid = typeof reaction === "object" && "paid" in reaction ? reaction.paid : null;
+    if (paid && this.squareMessages.has(chatMid)) {
+      throw new Error("拡張リアクションはSquareでは使えません (mock)");
+    }
+    const cancel = typeof reaction === "object" && "cancel" in reaction;
+    const others = (message.reactions ?? []).filter((r) => r.mid !== SELF.mid);
+    const own = (message.reactions ?? []).find((r) => r.mid === SELF.mid);
+    const had = cancel || Boolean(own && (paid
+      ? own.paid?.productId === paid.productId && own.paid?.emojiId === paid.emojiId
+      : own.reaction === reaction));
+    message.reactions = had ? others : [...others, paid
+      ? { mid: SELF.mid, reaction: "", paid: { ...paid,
+          imageUrl: `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${paid.productId}/android/${paid.emojiId}.png` } }
+      : { mid: SELF.mid, reaction: reaction as string }];
     this.emit({ type: "message-updated", message: clone(message) });
+  }
+
+  async canCreateCombinationSticker(packageIds: string[]) {
+    this.requireReady();
+    const usable = packageIds.filter((id) => id === "1" || id === "2");
+    return { canCreate: usable.length > 0, usablePackageIds: usable };
+  }
+
+  async createCombinationSticker(layouts: CombinationLayout[]) {
+    this.requireReady();
+    if (!layouts.length || layouts.length > 6) {
+      throw new Error("複合スタンプは1〜6個で作成してください (mock)");
+    }
+    const id = `combination-${layouts.map((l) => l.stickerId).join("-")}-${++this.seq}`;
+    this.combinations.set(id, clone(layouts));
+    return { id, packageId: layouts[0].packageId };
   }
 
   async unsend(chatMid: string, messageId: string): Promise<void> {
@@ -656,8 +684,8 @@ export class MockBackend implements LineBackend {
         imageUrl: stickerUrl(String(from + i)),
       }));
     return clone([
-      { packageId: "1", name: "モックスタンプ1", stickers: stickers(1, 8) },
-      { packageId: "2", name: "モックスタンプ2", stickers: stickers(9, 8) },
+      { packageId: "1", name: "モックスタンプ1", availableForCombinationSticker: true, combinationUseType: "ALLOWED", stickers: stickers(1, 8) },
+      { packageId: "2", name: "モックスタンプ2", availableForCombinationSticker: true, combinationUseType: "SAME_PACKAGE", stickers: stickers(9, 8) },
       {
         packageId: "mock-emoji-1",
         name: "モックLINE絵文字",
@@ -889,18 +917,102 @@ export class MockBackend implements LineBackend {
     const base = endpoint.startsWith("http")
       ? endpoint.replace(/\/$/, "")
       : "http://127.0.0.1:8917";
+    // JWT-shaped mock contextToken so getContext() expansion is
+    // exercisable end to end (real token format is undocumented).
+    const b64url = (v: unknown) =>
+      btoa(JSON.stringify(v)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const type = !chatMid ? "none"
+      : chatMid.startsWith("u") ? "utou"
+      : chatMid.startsWith("c") ? "group"
+      : chatMid.startsWith("r") ? "room" : "squareChat";
+    const claims: Record<string, unknown> = {
+      type, viewType: "full", userId: SELF.mid, liffId,
+      ...(type === "utou" ? { utouId: chatMid } : {}),
+      ...(type === "group" ? { groupId: chatMid } : {}),
+      ...(type === "room" ? { roomId: chatMid } : {}),
+      ...(type === "squareChat" ? { squareChatId: chatMid } : {}),
+    };
     return {
       liffId,
       url: `${base}/liff-app/${encodeURIComponent(liffId)}`,
       appName: "モックLIFF",
       accessToken: `mock-liff-access-${liffId}`,
       idToken: "mock-liff-id-token",
-      contextToken: chatMid ? `mock-liff-context-${chatMid}` : undefined,
+      contextToken: chatMid
+        ? `${b64url({ alg: "none", typ: "JWT" })}.${b64url(claims)}.mock-signature`
+        : undefined,
       featureToken: "mock-liff-feature-token",
-      scopes: ["profile", "chat_message.write"],
+      scopes: ["profile", "openid", "email", "chat_message.write"],
       features: [],
       channelId: "mock-channel",
+      viewType: "full",
+      accessTokenExpiresIn: 3600,
     };
+  }
+
+  /** Raw thrift-shaped structs for debug.raw (mock values, incl. Int64/binary/chunks). */
+  async getRawData(target: RawTarget): Promise<unknown> {
+    this.requireReady();
+    switch (target.kind) {
+      case "profile":
+        return { mid: SELF.mid, displayName: SELF.displayName, statusMessage: SELF.statusMessage ?? "",
+          createdTimeMillis: BigInt(this.nowFn()), profileType: "LINE" };
+      case "user": {
+        const f = FRIENDS.find((x) => x.mid === target.mid);
+        if (!f) throw new Error(`user not found: ${target.mid} (mock)`);
+        return { mid: f.mid, displayName: f.displayName, statusMessage: f.statusMessage ?? "",
+          type: "FRIEND", status: "FRIEND", createdTime: BigInt(this.nowFn()) };
+      }
+      case "chat":
+      case "group": {
+        const c = this.chats.find((x) => x.mid === target.chatMid);
+        if (!c) throw new Error(`chat not found: ${target.chatMid} (mock)`);
+        return { chatMid: c.mid, type: c.type.toUpperCase(), chatName: c.name,
+          createdTime: BigInt(this.nowFn()), notificationDisabled: Boolean(c.muted),
+          extra: { groupExtra: { memberMids: Object.fromEntries(
+            (this.chatPeers.get(c.mid) ?? []).map((m) => [m, BigInt(this.nowFn())])) } } };
+      }
+      case "square": {
+        const sq = this.squares.find((x) => x.mid === target.squareMid);
+        if (!sq) throw new Error(`square not found: ${target.squareMid} (mock)`);
+        return { mid: sq.mid, name: sq.name, type: "OPEN", state: "ALIVE",
+          revision: BigInt(42), memberCount: sq.memberCount ?? 0 };
+      }
+      case "squareChat": {
+        const c = this.squareChats.find((x) => x.mid === target.squareChatMid);
+        if (!c) throw new Error(`squareChat not found: ${target.squareChatMid} (mock)`);
+        return { squareChatMid: c.mid, squareMid: c.squareMid, name: c.name, type: "OPEN",
+          state: "ALIVE", squareChatRevision: BigInt(7), maxMemberCount: 5000 };
+      }
+      case "squareMember": {
+        const members = this.squareMembers.get(target.squareChatMid) ?? [];
+        const m = members.find((x) => x.mid === target.mid);
+        if (!m) throw new Error(`square member not found: ${target.mid} (mock)`);
+        return { squareMemberMid: m.mid, displayName: m.displayName, membershipState: "JOINED",
+          role: "MEMBER", revision: BigInt(3) };
+      }
+      case "message": {
+        const list = target.square
+          ? (this.squareMessages.get(target.chatMid) ?? [])
+          : (this.messages.get(target.chatMid) ?? []);
+        const m = list.find((x) => x.id === target.messageId);
+        if (!m) throw new Error(`message not found: ${target.messageId} (mock)`);
+        const raw = {
+          from: m.fromMid, to: m.chatMid, id: m.id,
+          createdTime: BigInt(m.createdAt), deliveredTime: BigInt(m.createdAt),
+          text: m.text ?? "", contentType: m.kind === "text" ? "NONE" : m.kind.toUpperCase(),
+          contentMetadata: m.e2eeState === "decrypted" ? { e2eeVersion: "2" } : {},
+          // Host must reduce chunks to lengths; binary shown hex/base64.
+          chunks: m.e2eeState === "decrypted"
+            ? [new Uint8Array([1, 2, 3, 4]), new Uint8Array(32).fill(7)] : [],
+          rawBinarySample: new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+          readCount: m.readByCount ?? 0,
+        };
+        return target.square
+          ? { message: raw, fromType: "USER", squareMessageRevision: BigInt(9), state: "NORMAL" }
+          : raw;
+      }
+    }
   }
 
   async downloadMedia(message: MessageDto, options?: MediaTransferOptions): Promise<Blob> {

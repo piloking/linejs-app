@@ -29,6 +29,9 @@ import type {
   NoteInput,
   NoteScope,
   ProfileDto,
+  CombinationLayout,
+  RawTarget,
+  ReactionInput,
   SendOptions,
   SessionState,
   SquareChatDto,
@@ -66,6 +69,7 @@ import {
   type SquareSyncState,
 } from "./square-sync";
 import { BrowserStorage } from "./storage";
+import { logEvent } from "../../debug/log";
 
 const AUTH_TOKEN_KEY = "authToken";
 const PAGE_SIZE = 50;
@@ -142,6 +146,12 @@ export class LinejsBackend implements LineBackend {
   }
 
   #emit(event: BackendEvent): void {
+    if (event.type === "message") {
+      logEvent("info", "push", `message ${event.message.chatMid} ${event.message.id}`,
+        { from: event.message.fromMid, kind: event.message.kind, text: event.message.text });
+    } else if (event.type !== "session") {
+      logEvent("debug", "push", event.type, event);
+    }
     for (const handler of [...this.#handlers]) {
       try {
         handler(event);
@@ -210,8 +220,14 @@ export class LinejsBackend implements LineBackend {
         this.#setSession({ status: "logged-out" });
       }
     });
-    // Deliberately no "log" listener: linejs log payloads can contain
-    // request headers/tokens and QR URLs.
+    // linejs internal logger -> debug log store. Payloads can contain
+    // request headers/tokens/QR URLs; the store masks secrets at
+    // capture time (debug/log.ts), and QR URLs are dropped here.
+    base.on("log", (entry: { type?: string; data?: unknown }) => {
+      const type = entry?.type ?? "log";
+      if (/qr/i.test(type)) return;
+      logEvent("debug", "linejs", type, entry?.data);
+    });
     return base;
   }
 
@@ -761,19 +777,24 @@ export class LinejsBackend implements LineBackend {
     });
   }
 
-  async react(chatMid: string, messageId: string, reaction: string): Promise<void> {
+  async react(chatMid: string, messageId: string, reaction: ReactionInput): Promise<void> {
     const base = this.#requireReady();
     const self = base.profile?.mid ?? "";
     const key = `${chatMid}:${messageId}`;
     const cached = this.#dtoCache.get(key);
     const own = cached?.reactions?.find((entry) => entry.mid === self);
-    // Same reaction again toggles it off (UNDO), mirroring the mock/UI.
-    const toggleOff = Boolean(own && own.reaction === reaction);
-    const type = toggleOff
-      ? "UNDO"
-      : (EMOJI_REACTION[reaction] ??
-        (reaction as LINETypes.MessageReactionType));
+    const paid = typeof reaction === "object" && "paid" in reaction ? reaction.paid : null;
+    const cancel = typeof reaction === "object" && "cancel" in reaction;
+    // Same reaction again toggles it off.
+    const toggleOff = cancel || Boolean(own && (
+      paid
+        ? own.paid?.productId === paid.productId && own.paid?.emojiId === paid.emojiId
+        : own.reaction === reaction
+    ));
     if (isSquareChatMid(chatMid)) {
+      if (paid) throw new Error("拡張リアクションはSquareでは使えません");
+      const type = toggleOff ? "UNDO"
+        : (EMOJI_REACTION[reaction as string] ?? (reaction as LINETypes.MessageReactionType));
       await base.square.reactToMessage({
         request: {
           reqSeq: await base.getReqseq("sq"),
@@ -782,18 +803,83 @@ export class LinejsBackend implements LineBackend {
           reactionType: type,
         },
       });
+    } else if (toggleOff) {
+      await base.talk.cancelReaction({
+        cancelReactionRequest: { reqSeq: await base.getReqseq(), messageId: BigInt(messageId) },
+      });
+    } else if (paid) {
+      await base.talk.react({
+        id: BigInt(messageId),
+        paidReaction: {
+          productId: paid.productId,
+          emojiId: paid.emojiId,
+          resourceType: paid.resourceType ?? "STATIC",
+          version: BigInt(paid.version ?? 1),
+        },
+      });
     } else {
+      const type = EMOJI_REACTION[reaction as string]
+        ?? (reaction as LINETypes.MessageReactionType);
       await base.talk.react({ id: BigInt(messageId), reaction: type });
     }
     if (cached) {
       const others = (cached.reactions ?? []).filter((entry) => entry.mid !== self);
       const updated: MessageDto = {
         ...cached,
-        reactions: toggleOff ? others : [...others, { mid: self, reaction }],
+        reactions: toggleOff ? others : [...others, paid
+          ? { mid: self, reaction: "", paid: {
+              ...paid,
+              imageUrl: `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${paid.productId}/android/${paid.emojiId}.png`,
+            } }
+          : { mid: self, reaction: reaction as string }],
       };
       this.#dtoCache.set(key, updated);
       this.#emit({ type: "message-updated", message: updated });
     }
+  }
+
+  async canCreateCombinationSticker(packageIds: string[]) {
+    const base = this.#requireReady();
+    const shop = new ShopService(base);
+    const res = await shop.canCreateCombinationSticker({
+      request: { packageIds },
+    });
+    return { canCreate: Boolean(res.canCreate), usablePackageIds: res.usablePackageIds ?? [] };
+  }
+
+  async createCombinationSticker(layouts: CombinationLayout[]) {
+    const base = this.#requireReady();
+    if (!layouts.length || layouts.length > 6) {
+      throw new Error("複合スタンプは1〜6個で作成してください");
+    }
+    const shop = new ShopService(base);
+    const res = await shop.createCombinationSticker({
+      request: {
+        metadata: {
+          version: 1n,
+          canvasWidth: 370,
+          canvasHeight: 320,
+          stickerLayouts: layouts.map((l) => ({
+            layoutInfo: {
+              width: l.width, height: l.height, rotation: l.rotation, x: l.x, y: l.y,
+            },
+            stickerInfo: {
+              stickerId: BigInt(l.stickerId),
+              productId: BigInt(l.packageId),
+              stickerHash: "",
+              stickerOptions: "",
+              stickerVersion: 1n,
+            },
+          })),
+        },
+        stickers: layouts.map((l) => ({
+          packageId: l.packageId, stickerId: l.stickerId, version: 1n,
+        })),
+        idOfPreviousVersionOfCombinationSticker: "",
+      },
+    });
+    if (!res.id) throw new Error("複合スタンプの作成に失敗しました（idなし）");
+    return { id: res.id, packageId: layouts[0].packageId };
   }
 
   async unsend(chatMid: string, messageId: string): Promise<void> {
@@ -1144,6 +1230,9 @@ export class LinejsBackend implements LineBackend {
         scopes: res.scopes ?? [],
         features: (res.features ?? []).map(Number),
         channelId: res.channelId || undefined,
+        viewType: res.view.type || undefined,
+        accessTokenExpiresIn: res.accessTokenExpiresIn
+          ? Number(res.accessTokenExpiresIn) : undefined,
       };
     } catch (e) {
       // Consent is never performed silently: surface it so the UI can
@@ -1157,6 +1246,83 @@ export class LinejsBackend implements LineBackend {
         );
       }
       throw e;
+    }
+  }
+
+
+  /** Raw thrift structs for debug.raw; host sanitizes (chunks -> lengths). */
+  async getRawData(target: RawTarget): Promise<unknown> {
+    const base = this.#requireReady();
+    switch (target.kind) {
+      case "profile": {
+        if (!base.profile) await base.loginProcess.ready();
+        return base.profile;
+      }
+      case "user": {
+        if (base.profile?.mid === target.mid) return base.profile;
+        try {
+          const res = await base.relation.getContactsV3({ mids: [target.mid] });
+          if (res.responses?.[0]) return res.responses[0];
+        } catch { /* fall through */ }
+        const contacts = await base.talk.getContacts({ mids: [target.mid] });
+        if (!contacts[0]) throw new Error(`user not found: ${target.mid}`);
+        return contacts[0];
+      }
+      case "chat":
+      case "group": {
+        if (target.chatMid.startsWith("c") || target.chatMid.startsWith("r")) {
+          const { chats } = await base.talk.getChats({
+            chatMids: [target.chatMid], withInvitees: false, withMembers: true,
+          });
+          if (!chats?.[0]) throw new Error(`chat not found: ${target.chatMid}`);
+          return chats[0];
+        }
+        const boxes = await base.talk.getMessageBoxes({ messageBoxListRequest: {} });
+        const box = (boxes.messageBoxes ?? []).find(
+          (entry: LINETypes.ExtendedMessageBox) => entry.id === target.chatMid);
+        if (!box) throw new Error(`chat not found: ${target.chatMid}`);
+        return box;
+      }
+      case "square": {
+        const res = await base.square.getSquare({ squareMid: target.squareMid });
+        return res.square ?? res;
+      }
+      case "squareChat": {
+        await this.#ensureSquareSync();
+        const chat = this.#squareSync.chats.get(target.squareChatMid);
+        const squareMid = target.squareMid ?? chat?.squareMid;
+        if (squareMid) {
+          try {
+            const res = await base.square.getJoinableSquareChats({ squareMid });
+            const found = (res.squareChats ?? []).find(
+              (c: LINETypes.SquareChat) => c.squareChatMid === target.squareChatMid);
+            if (found) return found;
+          } catch { /* fall through to sync state */ }
+        }
+        if (!chat) throw new Error(`squareChat not found: ${target.squareChatMid}`);
+        return { ...chat, squareChatMid: chat.mid };
+      }
+      case "squareMember": {
+        const res = await base.square.getSquareChatMember({
+          squareChatMid: target.squareChatMid, squareMemberMid: target.mid,
+        });
+        return res.squareChatMember ?? res;
+      }
+      case "message": {
+        const cached = this.#rawCache.get(`${target.chatMid}:${target.messageId}`);
+        if (cached) {
+          return target.square
+            ? { message: cached, fromType: "USER", state: "NORMAL" }
+            : cached;
+        }
+        const page = target.square
+          ? await this.listSquareMessages(target.chatMid)
+          : await this.listMessages(target.chatMid);
+        void page;
+        const raw = this.#rawCache.get(`${target.chatMid}:${target.messageId}`);
+        if (!raw) throw new Error(`message not in cache: ${target.messageId}`);
+        return target.square ? { message: raw, fromType: "USER", state: "NORMAL" } : raw;
+      }
     }
   }
 

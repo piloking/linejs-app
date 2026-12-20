@@ -19,6 +19,7 @@ import { notesPath, navigate, squareChatPath, squarePath, squaresPath } from "./
 import { Icon } from "./icons";
 import { TalkRoom, type IncomingEvent } from "./TalkRoom";
 import type { ExtensionHost } from "../extensions/host";
+import { toLineSquare, toLineSquareChat } from "../extensions/normalize";
 
 interface SquaresListProps {
   squares: SquareDto[] | null;
@@ -28,9 +29,10 @@ interface SquaresListProps {
   squareMid?: string;
   activeChatMid?: string;
   onRetry: () => void;
+  extHost?: ExtensionHost | null;
 }
 
-export function SquaresList({ squares, squareChats, error, squareMid, activeChatMid, onRetry }: SquaresListProps) {
+export function SquaresList({ squares, squareChats, error, squareMid, activeChatMid, onRetry, extHost }: SquaresListProps) {
   const [query, setQuery] = useState("");
   const selected = squares?.find((s) => s.mid === squareMid);
   const chatsOf = useMemo(() => {
@@ -87,8 +89,8 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
             const unread = chats.reduce((sum, c) => sum + c.unreadCount, 0);
             const last = chats[0];
             return (
+              <div key={square.mid} class="chat-row-wrap">
               <button
-                key={square.mid}
                 type="button"
                 data-mid={square.mid}
                 class="list-row list-row-button chat-row chatlist-item"
@@ -111,12 +113,22 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
                   <span class="message-count"><UnreadBadge count={unread} /></span>
                 </span>
               </button>
+              {(extHost?.buttonsFor("squareMenu") ?? []).map((b) => (
+                <button key={`${b.extId}:${b.buttonId}`} type="button"
+                  class="btn btn-small btn-outline ext-touch-btn chat-list-ext-btn" title={b.extName}
+                  onClick={() => extHost?.clickButton(b.extId, b.buttonId, {
+                    location: "squareMenu", squareMid: square.mid,
+                    squareData: toLineSquare(square),
+                    target: { kind: "square", data: toLineSquare(square) },
+                  })}>{b.label}</button>
+              ))}
+              </div>
             );
           })}
         {squareMid &&
           visibleChats.map((chat) => (
+            <div key={chat.mid} class="chat-row-wrap">
             <button
-              key={chat.mid}
               type="button"
               data-mid={chat.mid}
               class={`list-row list-row-button chat-row chatlist-item ${activeChatMid === chat.mid ? "active" : ""}`}
@@ -136,6 +148,17 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
                 <span class="message-count"><UnreadBadge count={chat.unreadCount} /></span>
               </span>
             </button>
+            {(extHost?.buttonsFor("squareChatMenu") ?? []).map((b) => (
+              <button key={`${b.extId}:${b.buttonId}`} type="button"
+                class="btn btn-small btn-outline ext-touch-btn chat-list-ext-btn" title={b.extName}
+                onClick={() => extHost?.clickButton(b.extId, b.buttonId, {
+                  location: "squareChatMenu", squareMid: chat.squareMid,
+                  squareChatMid: chat.mid, chatMid: chat.mid, square: true,
+                  squareChat: toLineSquareChat(chat),
+                  target: { kind: "squareChat", data: toLineSquareChat(chat) },
+                })}>{b.label}</button>
+            ))}
+            </div>
           ))}
       </div>
     </section>
@@ -200,6 +223,7 @@ export function SquareRoom({ backend, square, squareChat, profile, friends, ui, 
       extHost={extHost}
       extTick={extTick}
       nameOverrides={nameOverrides}
+      squareMid={squareChat.squareMid}
     />
   );
 }

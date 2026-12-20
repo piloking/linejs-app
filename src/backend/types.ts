@@ -105,7 +105,13 @@ export interface MessageDto {
   e2eeState: "plain" | "decrypted" | "failed" | "no-key";
   sticker?: { packageId: string; stickerId: string; imageUrl: string; animationUrl?: string };
   media?: { fileName?: string; size?: number; durationSec?: number; previewUrl?: string };
-  reactions?: { mid: string; reaction: string }[];
+  reactions?: {
+    mid: string;
+    /** Unicode emoji for predefined reactions; "" for paid reactions. */
+    reaction: string;
+    /** Paid (LINE emoji) reaction, Talk only. */
+    paid?: { productId: string; emojiId: string; resourceType?: string; version?: number; imageUrl: string };
+  }[];
   replyToId?: string;
   readByCount?: number;
   unsent?: boolean;
@@ -156,6 +162,10 @@ export interface SquareChatDto { mid: string; squareMid: string; name: string; u
 export interface StickerPackageDto {
   packageId: string;
   name: string;
+  /** Combination sticker (スタンプアレンジ) availability. */
+  availableForCombinationSticker?: boolean;
+  /** FORBIDDEN / ALLOWED / SAME_PACKAGE. */
+  combinationUseType?: string;
   /** LINE emoji (sticon) package instead of a sticker package. */
   emoji?: boolean;
   stickers: { stickerId: string; imageUrl: string; animationUrl?: string }[];
@@ -191,6 +201,23 @@ export interface NoteCommentDto {
 }
 
 export interface NoteInput { title: string; body: string }
+
+export type ReactionInput =
+  | string
+  | { paid: { productId: string; emojiId: string; resourceType?: "STATIC" | "ANIMATION"; version?: number } }
+  | { cancel: true };
+
+export interface CombinationLayout {
+  packageId: string;
+  stickerId: string;
+  imageUrl: string;
+  /** Canvas coordinates (canvas 370x320 logical units). */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+}
 
 export type SessionState =
   | { status: "logged-out" }
@@ -242,7 +269,21 @@ export interface LiffViewDto {
   /** Numeric feature flags from the server (mapping unverified). */
   features: number[];
   channelId?: string;
+  /** view.type from issueLiffView (LIFF getContext viewType source). */
+  viewType?: string;
+  accessTokenExpiresIn?: number;
 }
+
+/** Target of a raw thrift data request (debug.raw extension scope). */
+export type RawTarget =
+  | { kind: "message"; chatMid: string; messageId: string; square?: boolean }
+  | { kind: "user"; mid: string }
+  | { kind: "profile" }
+  | { kind: "chat"; chatMid: string }
+  | { kind: "group"; chatMid: string }
+  | { kind: "square"; squareMid: string }
+  | { kind: "squareChat"; squareChatMid: string; squareMid?: string }
+  | { kind: "squareMember"; squareChatMid: string; mid: string };
 
 /** issueLiffView requires user consent (CONSENT_REQUIRED). */
 export class LiffConsentRequiredError extends Error {
@@ -273,7 +314,7 @@ export interface LineBackend {
   sendText(chatMid: string, text: string, options?: SendOptions): Promise<MessageDto>;
   sendSticker(chatMid: string, packageId: string, stickerId: string): Promise<MessageDto>;
   markRead(chatMid: string, messageId: string): Promise<void>;
-  react(chatMid: string, messageId: string, reaction: string): Promise<void>;
+  react(chatMid: string, messageId: string, reaction: ReactionInput): Promise<void>;
   unsend(chatMid: string, messageId: string): Promise<void>;
   listSquares(): Promise<SquareDto[]>;
   listSquareChats(): Promise<SquareChatDto[]>;
@@ -282,6 +323,9 @@ export interface LineBackend {
   sendSquareText(squareChatMid: string, text: string, options?: SendOptions): Promise<MessageDto>;
   /** Owned sticker/emoji packages (best effort; may be empty). */
   listStickerPackages(): Promise<StickerPackageDto[]>;
+  /** Create a combination sticker; returns its id (send as normal sticker). Talk only. */
+  createCombinationSticker?(layouts: CombinationLayout[]): Promise<{ id: string; packageId?: string }>;
+  canCreateCombinationSticker?(packageIds: string[]): Promise<{ canCreate: boolean; usablePackageIds: string[] }>;
   // Notes (group / Square). Real-server wire format is unverified; see
   // src/backend/linejs/note.ts and README.
   listNotes(scope: NoteScope): Promise<NoteDto[]>;
@@ -295,6 +339,13 @@ export interface LineBackend {
   unlikeNote(scope: NoteScope, postId: string): Promise<NoteDto>;
   /** Issue a LIFF view (endpoint URL + tokens) for in-app display. */
   issueLiffView(liffId: string, chatMid?: string): Promise<LiffViewDto>;
+  /**
+   * Raw linejs-types-shaped struct for the debug.raw extension scope.
+   * Implementations must strip tokens / E2EE keys; message `chunks`
+   * are reported as lengths only (ciphertext/key material never leave
+   * the backend). Optional: hosts fall back to normalized data.
+   */
+  getRawData?(target: RawTarget): Promise<unknown>;
   downloadMedia(message: MessageDto, options?: MediaTransferOptions): Promise<Blob>;
   uploadMedia(chatMid: string, file: File, options?: MediaTransferOptions): Promise<MessageDto>;
   subscribe(handler: (event: BackendEvent) => void): () => void;

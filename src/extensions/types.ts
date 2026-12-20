@@ -30,6 +30,10 @@ export const SCOPES = [
   "clipboard.write",
   "network",
   "notifications",
+  "debug.raw",
+  "debug.logs",
+  "liff.token",
+  "ui.customTab",
 ] as const;
 
 export type Scope = (typeof SCOPES)[number];
@@ -58,6 +62,10 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "clipboard.write": "クリップボードへ書き込む",
   network: "外部サーバーへ通信する（許可hostのみ）",
   notifications: "ブラウザ通知を表示する",
+  "debug.raw": "生thriftデータ（linejs-types構造体）を取得する（chunksは長さのみ）",
+  "debug.logs": "デバッグログを購読する（秘密情報はマスク済み、本文・mid含む）",
+  "liff.token": "LIFFトークンを要求する（manifest宣言のliffId/スコープ内、実行時承認あり）",
+  "ui.customTab": "サイドバー／下部タブに独自アイコンタブを追加する（アイコンはhttps URL）",
 };
 
 /** Scopes highlighted on the approval screen. */
@@ -69,10 +77,37 @@ export const DANGEROUS_SCOPES: ReadonlySet<Scope> = new Set([
   "talk.hook.read",
   "network",
   "clipboard.write",
+  "debug.raw",
+  "debug.logs",
+  "liff.token",
 ]);
 
-export type ButtonLocation = "messageMenu" | "chatHeader" | "friendMenu";
-export const BUTTON_LOCATIONS: ButtonLocation[] = ["messageMenu", "chatHeader", "friendMenu"];
+export type ButtonLocation =
+  | "messageMenu"
+  | "chatHeader"
+  | "friendMenu"
+  | "userMenu"
+  | "groupMenu"
+  | "chatMenu"
+  | "chatListItem"
+  | "squareMenu"
+  | "squareChatMenu";
+export const BUTTON_LOCATIONS: ButtonLocation[] = [
+  "messageMenu", "chatHeader", "friendMenu", "userMenu", "groupMenu",
+  "chatMenu", "chatListItem", "squareMenu", "squareChatMenu",
+];
+
+export const BUTTON_LOCATION_DESCRIPTIONS: Record<ButtonLocation, string> = {
+  messageMenu: "メッセージの操作メニュー",
+  chatHeader: "トーク画面ヘッダー",
+  friendMenu: "友だち一覧の各行",
+  userMenu: "ユーザープロフィール",
+  groupMenu: "グループトークのメニュー",
+  chatMenu: "トーク画面のメニュー（ヘッダー「…」）",
+  chatListItem: "トーク一覧の各行",
+  squareMenu: "Square一覧の各行",
+  squareChatMenu: "SquareChat一覧の各行／Squareトークのメニュー",
+};
 
 export interface ExtButton {
   id: string;
@@ -94,6 +129,13 @@ export interface ExtOption {
   max?: number;
 }
 
+export interface ExtCustomTab {
+  id: string;
+  label: string;
+  /** https icon URL (referrerpolicy=no-referrer; fallback on error). */
+  iconUrl: string;
+}
+
 export interface ExtManifest {
   manifestVersion: 1;
   id: string;
@@ -107,8 +149,12 @@ export interface ExtManifest {
   ui?: {
     panel?: { entry: string; title: string; width?: number; height?: number };
     buttons?: ExtButton[];
+    /** Custom tabs in the GNB rail / mobile bottom bar (ui.customTab). */
+    customTabs?: ExtCustomTab[];
   };
   scopes: Scope[];
+  /** LIFF apps this extension may request tokens for (liff.token scope). */
+  liff?: { apps: { liffId: string; scopes: string[] }[] };
   /** Allowed hosts for the `network` scope (exact host or "*.example.com"). */
   networkHosts?: string[];
   options?: Record<string, ExtOption>;
@@ -172,7 +218,9 @@ export type ExtEventType =
   | "button.clicked"
   | "options.changed"
   | "panel.opened"
-  | "panel.closed";
+  | "panel.closed"
+  | "log.entry"
+  | "tab.clicked";
 
 /** Scope required to receive each event type (null = always delivered). */
 export const EVENT_SCOPES: Record<ExtEventType, Scope | null> = {
@@ -192,6 +240,8 @@ export const EVENT_SCOPES: Record<ExtEventType, Scope | null> = {
   "options.changed": null,
   "panel.opened": null,
   "panel.closed": null,
+  "log.entry": "debug.logs",
+  "tab.clicked": "ui.customTab",
 };
 
 export interface ButtonContext {
@@ -199,10 +249,21 @@ export interface ButtonContext {
   chatMid?: string;
   messageId?: string;
   userMid?: string;
+  squareMid?: string;
+  squareChatMid?: string;
   /** True when the room is a Square chat (chatMid is a squareChatMid). */
   square?: boolean;
   /** Normalized Message (linejs-types shape) for messageMenu. */
   message?: unknown;
+  /** Normalized target data (linejs-types shape) for the location. */
+  target?: {
+    kind: "message" | "user" | "chat" | "group" | "square" | "squareChat";
+    data: unknown;
+  };
+  user?: unknown;
+  chat?: unknown;
+  squareData?: unknown;
+  squareChat?: unknown;
 }
 
 /** Guest <-> host wire messages (MessageChannel). */

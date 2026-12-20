@@ -151,6 +151,11 @@ export const SDK_SOURCE = `
       setTheme: (variables) => call("ui.setTheme", { variables }),
       clearTheme: () => call("ui.clearTheme"),
       setTabsVisibility: (visibility) => call("ui.setTabsVisibility", { visibility }),
+      // Custom tab (ui.customTab scope): {id, label, iconUrl(https)}.
+      // Clicks arrive as "tab.clicked" events; a declared panel opens too.
+      addTab: (tab) => call("ui.addTab", { tab }),
+      removeTab: (tabId) => call("ui.removeTab", { tabId }),
+      setTabBadge: (tabId, count) => call("ui.setTabBadge", { tabId, count }),
     },
     clipboard: {
       writeText: (text) => call("clipboard.writeText", { text }),
@@ -164,6 +169,24 @@ export const SDK_SOURCE = `
     },
     assets: {
       getDataUrl: (path) => call("assets.getDataUrl", { path }),
+    },
+    debug: {
+      // Raw thrift struct (debug.raw scope). target: {kind:"message",chatMid,messageId,square?}
+      // | {kind:"user",mid} | {kind:"profile"} | {kind:"chat"|"group",chatMid}
+      // | {kind:"square",squareMid} | {kind:"squareChat",squareChatMid}
+      getRaw: (target) => call("debug.getRaw", { target }),
+      // Masked log entries (debug.logs scope); live entries arrive as
+      // "log.entry" events via lineext.on("log.entry", handler).
+      getLogs: (limit) => call("debug.getLogs", { limit }),
+    },
+    liff: {
+      // Request a LIFF token (liff.token scope). liffId/scopes must be
+      // within the manifest liff.apps declaration; a runtime approval
+      // dialog is shown. options: {liffId?, scopes?, context?: {chatMid?,
+      // squareChatMid?}, includeContextToken?}
+      // Resolves {liffId, accessToken, idToken?, scopes, context, ...}
+      // where context is LIFF SDK getContext()-shaped JSON.
+      requestToken: (options) => call("liff.requestToken", options || {}),
     },
   };
 })();

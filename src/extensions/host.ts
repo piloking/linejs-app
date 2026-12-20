@@ -1,4 +1,20 @@
-import type { BackendEvent, LineBackend, MessageDto, NoteScope } from "../backend/types";
+import {
+  LiffConsentRequiredError,
+  type BackendEvent,
+  type LineBackend,
+  type MessageDto,
+  type NoteScope,
+  type RawTarget,
+} from "../backend/types";
+import { logEvent, logStore } from "../debug/log";
+import {
+  buildLiffContext,
+  hasLiffGrant,
+  LIFF_SCOPE_DESCRIPTIONS,
+  rememberLiffGrant,
+  type LiffContextRequest,
+} from "./liff";
+import { sanitizeRaw } from "./raw";
 import { coerceOption, defaultOptions, parseManifest } from "./manifest";
 import {
   toLineChat,
@@ -19,6 +35,7 @@ import {
   type BeforeSendResult,
   type ButtonContext,
   type DisplayNameResult,
+  type ExtCustomTab,
   type ExtEventType,
   type GuestMessage,
   type GuestTransport,
@@ -29,9 +46,23 @@ import {
 } from "./types";
 import { readZip } from "./zip";
 
+export interface LiffApprovalInput {
+  extName: string;
+  liffId: string;
+  scopes: string[];
+  contextMid?: string;
+  contextKind?: string;
+  includeContextToken: boolean;
+  runtimeLabel: string;
+}
+
 export interface HostUi {
   toast(text: string, extName: string): void;
   confirm(input: { title: string; body?: string }, extName: string): Promise<boolean>;
+  /** LIFF token approval dialog; falls back to confirm() when absent. */
+  confirmLiff?(input: LiffApprovalInput): Promise<{ approved: boolean; remember: boolean }>;
+  /** Open an external URL (LIFF consent page) after user approval. */
+  openExternal?(url: string): void;
   openPanel(extId: string): void;
   closePanel(extId: string): void;
   applyTheme(extId: string, variables: Record<string, string> | null): void;
@@ -49,6 +80,8 @@ export interface HostOptions {
   ui: HostUi;
   createTransport: TransportFactory;
   hookTimeoutMs?: number;
+  /** "Chrome拡張版" / "ブックマークレット版" for approval dialogs. */
+  runtimeLabel?: string;
   /** fetch implementation for network scope / sticker images (tests). */
   fetchFn?: typeof fetch;
 }
@@ -109,6 +142,12 @@ const METHOD_SCOPES: Record<string, Scope | null> = {
   "clipboard.writeImage": "clipboard.write",
   "network.fetch": "network",
   "notifications.show": "notifications",
+  "debug.getRaw": "debug.raw",
+  "debug.getLogs": "debug.logs",
+  "liff.requestToken": "liff.token",
+  "ui.addTab": "ui.customTab",
+  "ui.removeTab": "ui.customTab",
+  "ui.setTabBadge": "ui.customTab",
 };
 
 const isSquareChatMid = (mid: string) => mid.startsWith("m") || mid.startsWith("t");
@@ -124,6 +163,8 @@ export class ExtensionHost {
   #createTransport: TransportFactory;
   #hookTimeoutMs: number;
   #fetchFn: typeof fetch;
+  #runtimeLabel: string;
+  #unsubscribeLog: (() => void) | null = null;
   #records = new Map<string, InstalledExtension>();
   #running = new Map<string, Running>();
   #listeners = new Set<() => void>();
@@ -132,6 +173,8 @@ export class ExtensionHost {
   #nameCache = new Map<string, string>();
   #renderCache = new Map<string, RenderMessageResult>();
   openPanelId: string | null = null;
+  #dynamicTabs = new Map<string, ExtCustomTab[]>();
+  #tabBadges = new Map<string, number>();
 
   constructor(options: HostOptions) {
     this.#backend = options.backend;
@@ -140,6 +183,7 @@ export class ExtensionHost {
     this.#createTransport = options.createTransport;
     this.#hookTimeoutMs = options.hookTimeoutMs ?? 2000;
     this.#fetchFn = options.fetchFn ?? ((...args) => fetch(...args));
+    this.#runtimeLabel = options.runtimeLabel ?? "linejs-app";
   }
 
   subscribe(listener: () => void): () => void {
@@ -160,6 +204,11 @@ export class ExtensionHost {
   async start(): Promise<void> {
     for (const record of await this.#store.list()) this.#records.set(record.id, record);
     this.#unsubscribe = this.#backend.subscribe((event) => this.#onBackendEvent(event));
+    // Log subscription for debug.logs extensions (entries are masked
+    // at capture time in debug/log.ts).
+    this.#unsubscribeLog = logStore.subscribe((entry) => {
+      this.broadcastEvent("log.entry", entry);
+    });
     for (const record of this.records()) {
       if (record.enabled) this.#startOne(record);
     }
@@ -168,6 +217,7 @@ export class ExtensionHost {
 
   dispose(): void {
     this.#unsubscribe?.();
+    this.#unsubscribeLog?.();
     for (const id of [...this.#running.keys()]) this.#stopOne(id);
   }
 
@@ -219,6 +269,10 @@ export class ExtensionHost {
     await this.#store.put(record);
     if (enabled) this.#startOne(record);
     else {
+      this.#dynamicTabs.delete(id);
+      for (const key of [...this.#tabBadges.keys()]) {
+        if (key.startsWith(`${id}:`)) this.#tabBadges.delete(key);
+      }
       this.#stopOne(id);
       this.#ui.applyTheme(id, null);
       this.#ui.applyTabsVisibility(id, {});
@@ -228,6 +282,10 @@ export class ExtensionHost {
   }
 
   async uninstall(id: string): Promise<void> {
+    this.#dynamicTabs.delete(id);
+    for (const key of [...this.#tabBadges.keys()]) {
+      if (key.startsWith(`${id}:`)) this.#tabBadges.delete(key);
+    }
     this.#stopOne(id);
     this.#ui.applyTheme(id, null);
     this.#ui.applyTabsVisibility(id, {});
@@ -325,6 +383,7 @@ export class ExtensionHost {
     if (scope && !record.manifest.scopes.includes(scope)) throw new ScopeError(scope, method);
     const p = (params ?? {}) as Record<string, unknown>;
     const backend = this.#backend;
+    logEvent("debug", "ext", `${extId} ${method}`);
 
     switch (method) {
       case "profile.me": return toLineProfile(await backend.getProfile());
@@ -464,8 +523,204 @@ export class ExtensionHost {
       case "notifications.show":
         await this.#ui.notify(str(p.title, "title").slice(0, 200), typeof p.body === "string" ? p.body.slice(0, 1000) : undefined);
         return null;
+      case "ui.addTab": {
+        const tab = validateCustomTab(p.tab);
+        const list = this.#dynamicTabs.get(extId) ?? [];
+        const next = [...list.filter((t) => t.id !== tab.id), tab].slice(0, 4);
+        this.#dynamicTabs.set(extId, next);
+        this.#changed();
+        return null;
+      }
+      case "ui.removeTab": {
+        const tabId = str(p.tabId, "tabId");
+        this.#dynamicTabs.set(extId,
+          (this.#dynamicTabs.get(extId) ?? []).filter((t) => t.id !== tabId));
+        this.#tabBadges.delete(`${extId}:${tabId}`);
+        this.#changed();
+        return null;
+      }
+      case "ui.setTabBadge": {
+        const tabId = str(p.tabId, "tabId");
+        const count = typeof p.count === "number" ? Math.max(0, Math.floor(p.count)) : 0;
+        if (count) this.#tabBadges.set(`${extId}:${tabId}`, count);
+        else this.#tabBadges.delete(`${extId}:${tabId}`);
+        this.#changed();
+        return null;
+      }
+      case "debug.getRaw": return this.#getRaw(p.target as RawTarget);
+      case "debug.getLogs": {
+        const limit = typeof p.limit === "number" ? Math.min(1000, Math.max(1, p.limit)) : 200;
+        return logStore.entries().slice(-limit);
+      }
+      case "liff.requestToken": return this.#requestLiffToken(record, p);
       default: throw new Error(`unknown method: ${method}`);
     }
+  }
+
+
+  async #getRaw(target: RawTarget): Promise<unknown> {
+    if (!target || typeof target !== "object" || typeof target.kind !== "string") {
+      throw new Error("parameter target (RawTarget) is required");
+    }
+    const backend = this.#backend;
+    if (backend.getRawData) {
+      return sanitizeRaw(await backend.getRawData(target));
+    }
+    // Fallback: normalized linejs-types shape from DTOs.
+    switch (target.kind) {
+      case "profile": return sanitizeRaw(toLineProfile(await backend.getProfile()));
+      case "user": {
+        const found = (await backend.listFriends()).find((f) => f.mid === target.mid);
+        if (!found) throw new Error(`user not found: ${target.mid}`);
+        return sanitizeRaw(toLineContact(found));
+      }
+      case "chat":
+      case "group": {
+        const found = (await backend.listChats()).find((c) => c.mid === target.chatMid);
+        if (!found) throw new Error(`chat not found: ${target.chatMid}`);
+        return sanitizeRaw(toLineChat(found));
+      }
+      case "square": {
+        const found = (await backend.listSquares()).find((sq) => sq.mid === target.squareMid);
+        if (!found) throw new Error(`square not found: ${target.squareMid}`);
+        return sanitizeRaw(toLineSquare(found));
+      }
+      case "squareChat": {
+        const found = (await backend.listSquareChats()).find((c) => c.mid === target.squareChatMid);
+        if (!found) throw new Error(`squareChat not found: ${target.squareChatMid}`);
+        return sanitizeRaw(toLineSquareChat(found));
+      }
+      case "message": {
+        const page = target.square
+          ? await backend.listSquareMessages(target.chatMid)
+          : await backend.listMessages(target.chatMid);
+        const found = page.messages.find((m) => m.id === target.messageId);
+        if (!found) throw new Error(`message not found: ${target.messageId}`);
+        return sanitizeRaw(target.square ? toSquareMessage(found) : toLineMessage(found));
+      }
+      default: throw new Error(`unsupported raw target: ${(target as { kind: string }).kind}`);
+    }
+  }
+
+  async #requestLiffToken(
+    record: InstalledExtension,
+    p: Record<string, unknown>,
+  ): Promise<unknown> {
+    const apps = record.manifest.liff?.apps ?? [];
+    const declared = typeof p.liffId === "string"
+      ? apps.find((a) => a.liffId === p.liffId)
+      : apps.length === 1 ? apps[0] : undefined;
+    if (!declared) {
+      throw new Error(
+        typeof p.liffId === "string"
+          ? `liffId not declared in manifest: ${p.liffId}`
+          : "liffId is required (multiple apps declared)",
+      );
+    }
+    const requestedScopes = Array.isArray(p.scopes) && p.scopes.length
+      ? p.scopes.map(String)
+      : [...declared.scopes];
+    for (const scope of requestedScopes) {
+      if (!declared.scopes.includes(scope)) {
+        throw new Error(`liff scope not declared in manifest: ${scope}`);
+      }
+    }
+    const contextReq = (p.context ?? {}) as LiffContextRequest;
+    const contextMid = contextReq.squareChatMid ?? contextReq.chatMid;
+    if (contextMid !== undefined && !/^[ucrmt][A-Za-z0-9_-]{2,127}$/.test(contextMid)) {
+      throw new Error(`invalid context mid: ${contextMid}`);
+    }
+    const includeContextToken = p.includeContextToken === true;
+    const contextKind = !contextMid ? undefined
+      : contextMid.startsWith("u") ? "1:1トーク"
+      : contextMid.startsWith("c") ? "グループ"
+      : contextMid.startsWith("r") ? "複数人トーク"
+      : "SquareChat";
+    const remembered = hasLiffGrant(record.id, declared.liffId, requestedScopes, contextMid ?? "");
+    if (!remembered) {
+      const input: LiffApprovalInput = {
+        extName: record.manifest.name,
+        liffId: declared.liffId,
+        scopes: requestedScopes,
+        contextMid,
+        contextKind,
+        includeContextToken,
+        runtimeLabel: this.#runtimeLabel,
+      };
+      let approved = false;
+      let remember = false;
+      if (this.#ui.confirmLiff) {
+        ({ approved, remember } = await this.#ui.confirmLiff(input));
+      } else {
+        approved = await this.#ui.confirm(
+          {
+            title: "LIFFトークンの要求",
+            body: [
+              `拡張機能「${record.manifest.name}」がLIFFトークンを要求しています。`,
+              `liffId: ${declared.liffId}`,
+              `スコープ: ${requestedScopes.map((sc) => `${sc}（${LIFF_SCOPE_DESCRIPTIONS[sc] ?? sc}）`).join(", ")}`,
+              contextMid ? `文脈: ${contextKind} ${contextMid}` : "文脈: なし",
+              `渡す情報: accessToken${requestedScopes.includes("openid") ? "、idToken" : ""}、context JSON（type/userId/トークID等）${includeContextToken ? "、contextToken生文字列" : ""}`,
+              `実行形態: ${this.#runtimeLabel}`,
+            ].join("\n"),
+          },
+          record.manifest.name,
+        );
+      }
+      if (!approved) throw new Error("liff token request denied by user");
+      if (remember) {
+        rememberLiffGrant({
+          extId: record.id,
+          liffId: declared.liffId,
+          scopes: requestedScopes,
+          contextMid: contextMid ?? "",
+          grantedAt: Date.now(),
+        });
+      }
+    }
+    let view;
+    try {
+      view = await this.#backend.issueLiffView(declared.liffId, contextMid);
+    } catch (e) {
+      if (e instanceof LiffConsentRequiredError) {
+        // Never consent silently: ask, open the consent page, and let
+        // the extension retry after the user completes consent.
+        if (e.consentUrl && this.#ui.openExternal) {
+          const open = await this.#ui.confirm(
+            {
+              title: "LIFFアプリの同意が必要です",
+              body: `「${record.manifest.name}」のLIFFアプリ（${declared.liffId}）はLINE側の同意が必要です。同意ページを開きますか？同意後に拡張が再要求します。`,
+            },
+            record.manifest.name,
+          );
+          if (open) this.#ui.openExternal(e.consentUrl);
+        }
+        throw new Error(
+          `CONSENT_REQUIRED: LIFFアプリの同意が必要です${e.channelId ? ` (channelId: ${e.channelId})` : ""}${e.consentUrl ? ` consentUrl: ${e.consentUrl}` : ""}`,
+        );
+      }
+      throw e;
+    }
+    const ownMid = await this.#backend.getProfile().then((pr) => pr.mid).catch(() => undefined);
+    const context = buildLiffContext({ view, requested: contextReq, ownMid });
+    logEvent("info", "liff",
+      `${record.id} liff token issued liffId=${declared.liffId} scopes=${requestedScopes.join(",")} context=${context.type}`);
+    return {
+      liffId: declared.liffId,
+      accessToken: view.accessToken,
+      // idToken only when openid was requested (minimum disclosure).
+      ...(requestedScopes.includes("openid") && view.idToken ? { idToken: view.idToken } : {}),
+      scopes: view.scopes.length ? view.scopes : requestedScopes,
+      requestedScopes,
+      context,
+      // Raw contextToken only on explicit request (dialog discloses it);
+      // featureToken is never handed to extensions.
+      ...(includeContextToken && view.contextToken ? { contextToken: view.contextToken } : {}),
+      endpointUrl: view.url,
+      appName: view.appName,
+      channelId: view.channelId,
+      accessTokenExpiresIn: view.accessTokenExpiresIn,
+    };
   }
 
   async #stickerImage(stickerId: string, animated: boolean): Promise<{ mime: string; dataBase64: string; animated: boolean }> {
@@ -538,6 +793,41 @@ export class ExtensionHost {
       }
     }
     return out;
+  }
+
+  /** Custom tabs from enabled extensions (manifest + API-added), install order. */
+  customTabs(): { extId: string; extName: string; tabId: string; label: string; iconUrl: string; badge: number }[] {
+    const out: ReturnType<ExtensionHost["customTabs"]> = [];
+    for (const record of this.records()) {
+      if (!record.enabled) continue;
+      const tabs = [
+        ...(record.manifest.ui?.customTabs ?? []),
+        ...(this.#dynamicTabs.get(record.id) ?? []),
+      ];
+      const seen = new Set<string>();
+      for (const tab of tabs) {
+        if (seen.has(tab.id)) continue;
+        seen.add(tab.id);
+        out.push({
+          extId: record.id, extName: record.manifest.name, tabId: tab.id,
+          label: tab.label, iconUrl: tab.iconUrl,
+          badge: this.#tabBadges.get(`${record.id}:${tab.id}`) ?? 0,
+        });
+      }
+    }
+    return out;
+  }
+
+  clickTab(extId: string, tabId: string): void {
+    const record = this.#records.get(extId);
+    if (!record?.enabled) return;
+    this.#sendEvent(extId, "tab.clicked", { tabId });
+    if (record.manifest.ui?.panel) {
+      this.openPanelId = extId;
+      this.#ui.openPanel(extId);
+      this.#sendEvent(extId, "panel.opened", {});
+      this.#changed();
+    }
   }
 
   #onBackendEvent(event: BackendEvent): void {
@@ -700,6 +990,21 @@ export function mimeOf(path: string): string {
     svg: "image/svg+xml", webp: "image/webp", css: "text/css", js: "text/javascript",
     html: "text/html", json: "application/json", txt: "text/plain", md: "text/markdown",
   }[ext ?? ""] ?? "application/octet-stream";
+}
+
+export function validateCustomTab(value: unknown): ExtCustomTab {
+  const t = value as Record<string, unknown> | null;
+  if (!t || typeof t !== "object") throw new Error("tab is required");
+  if (typeof t.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(t.id)) {
+    throw new Error("tab.id is invalid");
+  }
+  if (typeof t.label !== "string" || !t.label || t.label.length > 20) {
+    throw new Error("tab.label is required (<=20 chars)");
+  }
+  if (typeof t.iconUrl !== "string" || !/^https:\/\/[^\s]+$/.test(t.iconUrl)) {
+    throw new Error("tab.iconUrl must be an https URL");
+  }
+  return { id: t.id, label: t.label, iconUrl: t.iconUrl };
 }
 
 const THEME_VAR_RE = /^--[a-z][a-z0-9-]{0,63}$/;

@@ -6,7 +6,7 @@ import { Avatar, ErrorBox, LockIcon, PopupShell, ProfileModal, Spinner, type Pro
 import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay, tt } from "./format";
 import type { ExtensionHost } from "../extensions/host";
 import { renderMarkdown } from "../extensions/markdown";
-import { toLineMessage, toSquareMessage } from "../extensions/normalize";
+import { toLineChat, toLineMessage, toLineSquareChat, toSquareMessage } from "../extensions/normalize";
 import type { RenderMessageResult } from "../extensions/types";
 import { Picker } from "./Picker";
 import { loadMediaBlob, MediaStage, MessageMedia, seedLocalMedia } from "./Media";
@@ -40,6 +40,7 @@ interface Props {
   extHost?: ExtensionHost | null;
   extTick?: number;
   nameOverrides?: Map<string, string>;
+  squareMid?: string;
 }
 
 const REACTIONS = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
@@ -88,14 +89,16 @@ function LinkifiedText({ text, onNotice }: { text: string; onNotice: (t: string)
   );
 }
 
-export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides }: Props) {
+export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides, squareMid }: Props) {
   const [messages, setMessages] = useState<MessageDto[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [error, setError] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
-  const [picker, setPicker] = useState<"none" | "sticker" | "emoji">("none");
+  const [picker, setPicker] = useState<"none" | "sticker" | "emoji" | "combination">("none");
+  const [paidPickerFor, setPaidPickerFor] = useState<string | null>(null);
+  const [emojiPackages, setEmojiPackages] = useState<{ packageId: string; name: string; stickers: { stickerId: string; imageUrl: string }[] }[]>([]);
   const [replyTo, setReplyTo] = useState<MessageDto | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -682,7 +685,13 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             {(extHost?.buttonsFor("chatHeader") ?? []).map((b) => (
               <button key={`${b.extId}:${b.buttonId}`} type="button" class="btn btn-ghost btn-small ext-touch-btn"
                 title={b.extName}
-                onClick={() => extHost?.clickButton(b.extId, b.buttonId, { location: "chatHeader", chatMid, square: kind === "square" })}>
+                onClick={() => extHost?.clickButton(b.extId, b.buttonId, {
+                  location: "chatHeader", chatMid, square: kind === "square",
+                  squareChatMid: kind === "square" ? chatMid : undefined, squareMid,
+                  chat: chat ? toLineChat(chat) : undefined,
+                  target: { kind: kind === "square" ? "squareChat" : chat?.type === "group" ? "group" : "chat",
+                    data: chat ? toLineChat(chat) : { chatMid } },
+                })}>
                 {b.label}
               </button>
             ))}
@@ -729,6 +738,50 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); toggleMuted(); }}>
               {muted ? "通知をオンにする（この端末内のみ）" : "通知をオフにする（この端末内のみ）"}
             </button>
+            {(extHost?.buttonsFor("chatMenu") ?? []).map((b) => (
+              <button key={`${b.extId}:${b.buttonId}`} type="button" role="menuitem" title={b.extName}
+                onClick={() => {
+                  setHeaderMenu(false);
+                  extHost?.clickButton(b.extId, b.buttonId, {
+                    location: "chatMenu", chatMid, square: kind === "square",
+                    squareChatMid: kind === "square" ? chatMid : undefined, squareMid,
+                    chat: chat ? toLineChat(chat) : undefined,
+                    target: { kind: kind === "square" ? "squareChat" : chat?.type === "group" ? "group" : "chat",
+                      data: chat ? toLineChat(chat) : { chatMid } },
+                  });
+                }}>{b.label}</button>
+            ))}
+            {kind === "talk" && chat?.type === "group" &&
+              (extHost?.buttonsFor("groupMenu") ?? []).map((b) => (
+              <button key={`${b.extId}:${b.buttonId}`} type="button" role="menuitem" title={b.extName}
+                onClick={() => {
+                  setHeaderMenu(false);
+                  extHost?.clickButton(b.extId, b.buttonId, {
+                    location: "groupMenu", chatMid,
+                    chat: chat ? toLineChat(chat) : undefined,
+                    target: { kind: "group", data: chat ? toLineChat(chat) : { chatMid } },
+                  });
+                }}>{b.label}</button>
+            ))}
+            {kind === "square" &&
+              (extHost?.buttonsFor("squareChatMenu") ?? []).map((b) => (
+              <button key={`${b.extId}:${b.buttonId}`} type="button" role="menuitem" title={b.extName}
+                onClick={() => {
+                  setHeaderMenu(false);
+                  extHost?.clickButton(b.extId, b.buttonId, {
+                    location: "squareChatMenu", chatMid, square: true,
+                    squareChatMid: chatMid, squareMid,
+                    squareChat: toLineSquareChat({
+                      mid: chatMid, squareMid: squareMid ?? "", name: title,
+                      unreadCount: chat?.unreadCount ?? 0,
+                    }),
+                    target: { kind: "squareChat", data: toLineSquareChat({
+                      mid: chatMid, squareMid: squareMid ?? "", name: title,
+                      unreadCount: chat?.unreadCount ?? 0,
+                    }) },
+                  });
+                }}>{b.label}</button>
+            ))}
             <button
               type="button"
               role="menuitem"
@@ -775,8 +828,13 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           const showDate = !prev || !sameDay(prev.createdAt, m.createdAt);
           const own = m.fromMid === profile.mid;
           const quoted = m.replyToId ? byId.get(m.replyToId) : undefined;
-          const reactionCounts = new Map<string, number>();
-          for (const r of m.reactions ?? []) reactionCounts.set(r.reaction, (reactionCounts.get(r.reaction) ?? 0) + 1);
+          const reactionCounts = new Map<string, { count: number; paid?: { imageUrl: string; productId: string; emojiId: string } }>();
+          for (const r of m.reactions ?? []) {
+            const key = r.paid ? `paid:${r.paid.productId}:${r.paid.emojiId}` : r.reaction;
+            const cur = reactionCounts.get(key) ?? { count: 0, paid: r.paid };
+            cur.count += 1;
+            reactionCounts.set(key, cur);
+          }
           if (m.kind === "system") {
             return (
               <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item" data-message-id={m.id} data-mid={m.fromMid}>
@@ -839,7 +897,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                   {reactionCounts.size > 0 && (
                     <div class="reactions">
                       {[...reactionCounts.entries()].map(([reaction, count]) => (
-                        <span key={reaction} class="reaction-chip">{reaction}{count > 1 ? ` ${count}` : ""}</span>
+                        <span key={reaction} class="reaction-chip">
+                          {count.paid
+                            ? <img class="paid-reaction-img" src={count.paid.imageUrl} alt="LINE絵文字リアクション" referrerPolicy="no-referrer" />
+                            : reaction}
+                          {count.count > 1 ? ` ${count.count}` : ""}
+                        </span>
                       ))}
                     </div>
                   )}
@@ -850,6 +913,42 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                           <button key={r} type="button" aria-label={`リアクション ${r}`} onClick={() => void act(() => backend.react(chatMid, m.id, r), "リアクションできませんでした")}>{r}</button>
                         ))}
                       </div>
+                      {kind === "talk" && (
+                        <button type="button" aria-expanded={paidPickerFor === m.id}
+                          onClick={() => {
+                            setPaidPickerFor(paidPickerFor === m.id ? null : m.id);
+                            if (!emojiPackages.length) {
+                              void backend.listStickerPackages()
+                                .then((list) => setEmojiPackages(list.filter((pkg) => pkg.emoji)))
+                                .catch(() => setEmojiPackages([]));
+                            }
+                          }}>
+                          LINE絵文字でリアクション
+                        </button>
+                      )}
+                      {kind === "talk" && paidPickerFor === m.id && (
+                        <div class="paid-reaction-picker" aria-label="LINE絵文字リアクション">
+                          {emojiPackages.length === 0 && <span class="muted">保有LINE絵文字がありません</span>}
+                          {emojiPackages.flatMap((pkg) => pkg.stickers.map((st) => (
+                            <button key={`${pkg.packageId}:${st.stickerId}`} type="button"
+                              aria-label={`絵文字リアクション ${st.stickerId}`}
+                              onClick={() => {
+                                setPaidPickerFor(null); setMenuFor(null);
+                                void act(() => backend.react(chatMid, m.id, {
+                                  paid: { productId: pkg.packageId, emojiId: st.stickerId },
+                                }), "リアクションできませんでした");
+                              }}>
+                              <img src={st.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+                            </button>
+                          )))}
+                        </div>
+                      )}
+                      {(m.reactions ?? []).some((r) => r.mid === profile.mid) && (
+                        <button type="button"
+                          onClick={() => { setMenuFor(null); void act(() => backend.react(chatMid, m.id, { cancel: true }), "リアクションを取り消せませんでした"); }}>
+                          リアクションを取り消す
+                        </button>
+                      )}
                       <button type="button" onClick={() => { setReplyTo(m); setMenuFor(null); textareaRef.current?.focus(); }}>返信</button>
                       {m.text && (
                         <button type="button" onClick={() => void act(async () => { await navigator.clipboard.writeText(m.text ?? ""); }, "コピーできませんでした")}>
@@ -872,6 +971,10 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                               userMid: m.fromMid,
                               square: kind === "square",
                               message: kind === "square" ? toSquareMessage(m).message : toLineMessage(m),
+                              squareChatMid: kind === "square" ? chatMid : undefined,
+                              squareMid,
+                              target: { kind: "message",
+                                data: kind === "square" ? toSquareMessage(m) : toLineMessage(m) },
                             });
                           }}>
                           {b.label}
@@ -909,6 +1012,18 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           onSendSticker={(packageId, stickerId) => void sendSticker(packageId, stickerId)}
           onInsertEmoji={insertEmoji}
           onInsertLineEmoji={insertLineEmoji}
+          onSendCombination={(layouts) => {
+            void (async () => {
+              try {
+                if (!backend.createCombinationSticker) throw new Error("複合スタンプはこのバックエンドで未対応です");
+                const created = await backend.createCombinationSticker(layouts);
+                appendOwn(await backend.sendSticker(chatMid, created.packageId ?? layouts[0].packageId, created.id));
+                setPicker("none");
+              } catch (e) {
+                setNotice(errText(e) || "複合スタンプを送信できませんでした");
+              }
+            })();
+          }}
         />
       )}
 
@@ -954,6 +1069,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           <button type="button" class={`btn btn-ghost composer-btn button-action ${picker === "sticker" ? "active" : ""}`}
             aria-label={tt("chat.btn.sticker", "スタンプ")} aria-expanded={picker === "sticker"}
             onClick={() => setPicker(picker === "sticker" ? "none" : "sticker")}><Icon name="sticker" /></button>
+          {kind === "talk" && (
+            <button type="button" class={`btn btn-ghost composer-btn button-action ${picker === "combination" ? "active" : ""}`}
+              aria-label="スタンプアレンジ" aria-expanded={picker === "combination"}
+              title="スタンプアレンジ（複合スタンプ）"
+              onClick={() => setPicker(picker === "combination" ? "none" : "combination")}>アレンジ</button>
+          )}
           <button type="button" class={`btn btn-ghost composer-btn button-action ${picker === "emoji" ? "active" : ""}`}
             aria-label={tt("chat.btn.emoji", "絵文字")} aria-expanded={picker === "emoji"}
             onClick={() => setPicker(picker === "emoji" ? "none" : "emoji")}><Icon name="emoji" /></button>
@@ -1064,6 +1185,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         <ProfileModal
           user={profileUser}
           onClose={() => setProfileUser(null)}
+          extHost={extHost}
         />
       )}
 

@@ -2,6 +2,8 @@ import { useEffect, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { tt } from "./format";
 import { Icon } from "./icons";
+import type { ExtensionHost } from "../extensions/host";
+import { toLineContact } from "../extensions/normalize";
 
 export function Avatar({ name, pictureUrl, size = 44, mid }: { name: string; pictureUrl?: string; size?: number; mid?: string }) {
   const [broken, setBroken] = useState(false);
@@ -177,10 +179,11 @@ export interface ProfileModalUser {
 /* profileModal-style profile: background_area / info_area (name_box,
    description_box) / action_area / bottom_box. Only fields the DTOs
    actually carry are shown (no cover image / region / birthday). */
-export function ProfileModal({ user, onClose, onOpenChat }: {
+export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
   user: ProfileModalUser;
   onClose: () => void;
   onOpenChat?: (mid: string) => void;
+  extHost?: ExtensionHost | null;
 }) {
   const favorites = useFavoriteFriends();
   const [copied, setCopied] = useState(false);
@@ -255,6 +258,27 @@ export function ProfileModal({ user, onClose, onOpenChat }: {
             >
               {copied ? "midをコピーしました" : "midをコピー"}
             </button>
+            {(extHost?.buttonsFor("userMenu") ?? []).map((b) => (
+              <button key={`${b.extId}:${b.buttonId}`} type="button"
+                class="btn btn-outline profile-action button-action ext-touch-btn"
+                title={b.extName}
+                onClick={() => extHost?.clickButton(b.extId, b.buttonId, {
+                  location: "userMenu",
+                  userMid: user.mid,
+                  user: toLineContact({
+                    mid: user.mid, displayName: user.displayName,
+                    statusMessage: user.statusMessage, pictureUrl: user.pictureUrl,
+                    isFriend: Boolean(user.isFriend),
+                  }),
+                  target: { kind: "user", data: toLineContact({
+                    mid: user.mid, displayName: user.displayName,
+                    statusMessage: user.statusMessage, pictureUrl: user.pictureUrl,
+                    isFriend: Boolean(user.isFriend),
+                  }) },
+                })}>
+                {b.label}
+              </button>
+            ))}
           </div>
           <div class="profile-bottom bottom-box">
             <dl class="profile-meta">

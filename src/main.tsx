@@ -5,6 +5,8 @@ import { setLocale } from "./i18n";
 import { MockBackend } from "./backend/mock";
 import type { LineBackend } from "./backend/types";
 import "./styles.css";
+import { installConsoleCapture } from "./debug/log";
+installConsoleCapture();
 
 async function createBackend(): Promise<LineBackend> {
   const settings = loadSettings();

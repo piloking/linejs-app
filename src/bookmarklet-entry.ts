@@ -13,6 +13,8 @@ import type { LineBackend } from "./backend/types";
 import { loadSettings, loadUi } from "./state/settings";
 import { setLocale } from "./i18n";
 import cssText from "./styles.css?inline";
+import { installConsoleCapture } from "./debug/log";
+installConsoleCapture();
 
 export const ROOT_ID = "linejs-app-root";
 const STYLE_ID = "linejs-app-style";

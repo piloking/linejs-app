@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { BUNDLED_EXTENSIONS } from "../extensions/bundled";
 import type { ExtensionHost } from "../extensions/host";
 import {
+  BUTTON_LOCATION_DESCRIPTIONS,
   DANGEROUS_SCOPES,
   SCOPE_DESCRIPTIONS,
   type ExtManifest,
@@ -88,7 +89,7 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
       </details>
 
       <details class="ext-section" open>
-        <summary>同梱拡張（K2ge3Air機能）</summary>
+        <summary>同梱拡張</summary>
         <div class="ext-section-body">
           {BUNDLED_EXTENSIONS.map((bundled) => (
             <div key={bundled.id} class="ext-row">
@@ -155,6 +156,25 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
             </ul>
             {pending.manifest.networkHosts && (
               <p class="muted">通信先host: {pending.manifest.networkHosts.join(", ")}</p>
+            )}
+            {pending.manifest.liff?.apps && (
+              <p class="muted">
+                LIFFアプリ宣言: {pending.manifest.liff.apps
+                  .map((a) => `${a.liffId}（${a.scopes.join(", ")}）`).join(" / ")}
+                。実行時にも承認ダイアログが出ます。
+              </p>
+            )}
+            {pending.manifest.ui?.customTabs && (
+              <p class="muted">
+                カスタムタブ: {pending.manifest.ui.customTabs
+                  .map((t) => `${t.label}（${t.iconUrl}）`).join(" / ")}
+              </p>
+            )}
+            {pending.manifest.ui?.buttons && pending.manifest.ui.buttons.length > 0 && (
+              <p class="muted">
+                追加メニュー: {[...new Set(pending.manifest.ui.buttons.map((b) => b.location))]
+                  .map((loc) => BUTTON_LOCATION_DESCRIPTIONS[loc]).join("、")}
+              </p>
             )}
         </PopupShell>
       )}

@@ -75,8 +75,31 @@ assets/...           任意（lineext.assets.getDataUrl で取得）
 }
 ```
 
-ボタン location: `messageMenu`（メッセージメニュー）/ `chatHeader`
-（トークルームのヘッダ）/ `friendMenu`（友だち一覧の行）。
+ボタン location（追加メニュー）: `messageMenu`（メッセージ操作）/
+`chatHeader`（トーク画面ヘッダー）/ `friendMenu`（友だち一覧の行）/
+`userMenu`（ユーザープロフィール）/ `groupMenu`（グループトークの
+メニュー）/ `chatMenu`（トーク画面ヘッダー「…」メニュー）/
+`chatListItem`（トーク一覧の行）/ `squareMenu`（Square一覧の行）/
+`squareChatMenu`（SquareChat一覧の行・Squareトークのメニュー）。
+クリック時は `button.clicked` イベントで context
+（`chatMid` / `messageId` / `userMid` / `squareMid` /
+`squareChatMid` / `square` と、linejs-types形の対象データ
+`message` / `user` / `chat` / `squareData` / `squareChat` /
+`target: {kind, data}`）が渡る。
+
+カスタムタブ（`ui.customTab` スコープ）: manifest の
+`ui.customTabs: [{id, label, iconUrl}]`（iconUrlはhttpsのみ、
+referrerpolicy=no-referrer、失敗時は頭文字表示）で左サイドバー／
+スマホ下部タブに独自タブを追加できる。host API
+`lineext.ui.addTab({id,label,iconUrl})` / `removeTab(tabId)` /
+`setTabBadge(tabId, count)` でも追加・削除・バッジ更新が可能。
+クリックで panel が開き `tab.clicked` イベントが届く。
+無効化・削除でタブも消える。`ui.tabs`（表示/非表示）とは別権限。
+
+LIFF宣言（`liff.token` スコープ）: manifest に
+`liff: {apps: [{liffId, scopes: ["profile","openid",...]}]}` を
+宣言する（インストール承認に表示）。実行時APIの引数はこの宣言の
+範囲内でのみ有効（宣言外の liffId / スコープは拒否）。
 
 ### 実行形態の決定規則
 
@@ -125,9 +148,14 @@ assets/...           任意（lineext.assets.getDataUrl で取得）
 | `clipboard.write` | クリップボード書き込み（テキスト/画像） |
 | `network` | 外部fetch（manifestに許可hostを列挙、host経由） |
 | `notifications` | ブラウザ通知 |
+| `debug.raw` | 生thriftデータ取得（chunksは長さのみ、要注） |
+| `debug.logs` | デバッグログ購読（マスク済み、本文・mid含む、要注） |
+| `liff.token` | LIFFトークン要求（manifest宣言内+実行時承認、要注） |
+| `ui.customTab` | 独自アイコンタブ追加（httpsアイコンURL） |
 
 危険スコープ（`talk.write`, `square.write`, `note.write`,
-`talk.hook.*`, `network`, `clipboard.write`）はインストール時に強調表示する。
+`talk.hook.*`, `network`, `clipboard.write`, `debug.raw`,
+`debug.logs`, `liff.token`）はインストール時に強調表示する。
 
 ## 4. host API（拡張から見える形）
 
@@ -246,7 +274,41 @@ lineext.hook("displayName", ({ kind, mid, name }) => ({ name: "別名" }))
 - Markdown 描画は host 側の安全なサブセット（見出し/太字/斜体/打消し/
   コード/リスト/引用/http(s)リンク）。生 HTML はエスケープされる。
 
-## 5. 同梱拡張（K2ge3Air 機能の対応付け）
+### debug / liff / customTab API（v0.7.0）
+
+```js
+// 生thriftデータ（debug.raw）。target.kind:
+// message{chatMid,messageId,square?} / user{mid} / profile /
+// chat|group{chatMid} / square{squareMid} / squareChat{squareChatMid}
+// 戻り値は linejs-types 形構造体。Int64は {$int64:"..."}、binaryは
+// {$binary:{length,hex,base64}}、chunksは [{$chunk:{length}}]
+// （E2EE鍵材料・暗号文を含むため長さのみ。トークン類はマスク）。
+const raw = await lineext.debug.getRaw({ kind: "message", chatMid, messageId });
+
+// ログ購読（debug.logs）。秘密情報はマスク済みだが本文・midを含む。
+lineext.on("log.entry", (entry) => { /* {ts,level,source,message,detail?} */ });
+const logs = await lineext.debug.getLogs(200);
+
+// LIFFトークン（liff.token）。manifest宣言の範囲内のみ。
+// 実行時に承認ダイアログ（拡張名/liffId/スコープ/文脈/渡す情報/
+// 実行形態）が出る。「次回から確認しない」は設定>ログで取り消し可。
+// CONSENT_REQUIRED 時は同意ページを開くか確認し、エラーで返る
+// （同意後に再要求）。トークンはログ・永続化しない。
+const token = await lineext.liff.requestToken({
+  liffId: "mock-liff-1",              // 省略可（宣言が1件のとき）
+  scopes: ["profile", "openid"],      // 宣言の部分集合
+  context: { chatMid },               // or { squareChatMid }
+  includeContextToken: false,         // trueでのみ生文字列も渡す
+});
+// token: {liffId, accessToken, idToken?(openid時のみ), scopes,
+//   context: {type:"utou|group|room|squareChat|external|none",
+//     viewType, userId, utouId?, groupId?, roomId?, squareChatId?,
+//     chatMid?, squareChatMid?, liffId},  // getContext()相当JSON
+//   contextToken?(要求時のみ), endpointUrl, appName, channelId}
+// featureToken は渡さない。
+```
+
+## 5. 同梱拡張
 
 ソースは `extensions-src/<id>/`、zip は `npm run build:extensions` で
 `extensions-dist/<id>-<version>.lineext.zip` に出力。アプリ内では
@@ -266,6 +328,8 @@ lineext.hook("displayName", ({ kind, mid, name }) => ({ name: "別名" }))
 | スタンプをgifコピー | `sticker-gif`（Worker） | ui.button, clipboard.write, talk.read, ui.toast | APNGを自前でGIF変換（フレーム合成+減色+LZW）。clipboard の image/gif 書込み可否はブラウザ依存で、失敗時はPNGコピーにフォールバックして通知 |
 | Markdown有効化 | `markdown`（Worker） | ui.render | 描画は host 側サブセット |
 | midコピー / midでユーザー検索 | `mid-tools`（panel） | ui.button, ui.panel, clipboard.write, friends.read, ui.toast | 検索は友だち+自分のみ |
+| 生thriftデータ表示 | `raw-thrift`（panel） | ui.button, ui.panel, debug.raw, clipboard.write, ui.toast | 全locationの追加メニューから起動。JSONツリー・検索・コピー・DL、binary hex/base64切替 |
+| LIFFトークン サンプル | `liff-sample`（panel） | ui.panel, ui.customTab, liff.token, ui.toast | カスタムタブ実演込み。mock-liff-1宣言 |
 
 ## 6. スマホUI
 

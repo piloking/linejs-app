@@ -33,6 +33,14 @@ import themeManifest from "../../extensions-src/theme/manifest.json?raw";
 import themePanelHtml from "../../extensions-src/theme/panel.html?raw";
 import themePanelCss from "../../extensions-src/theme/panel.css?raw";
 import themePanelJs from "../../extensions-src/theme/panel.js?raw";
+import rawThriftManifest from "../../extensions-src/raw-thrift/manifest.json?raw";
+import rawThriftPanelHtml from "../../extensions-src/raw-thrift/panel.html?raw";
+import rawThriftPanelCss from "../../extensions-src/raw-thrift/panel.css?raw";
+import rawThriftPanelJs from "../../extensions-src/raw-thrift/panel.js?raw";
+import liffSampleManifest from "../../extensions-src/liff-sample/manifest.json?raw";
+import liffSamplePanelHtml from "../../extensions-src/liff-sample/panel.html?raw";
+import liffSamplePanelCss from "../../extensions-src/liff-sample/panel.css?raw";
+import liffSamplePanelJs from "../../extensions-src/liff-sample/panel.js?raw";
 
 export interface BundledExtension {
   id: string;
@@ -93,6 +101,18 @@ export const BUNDLED_EXTENSIONS: BundledExtension[] = [
   bundled("sticker-gif", "スタンプをgifコピー", "アニメーションスタンプ（APNG）をGIFに変換してコピー", {
     "manifest.json": stickerGifManifest,
     "main.js": stickerGifMain,
+  }),
+  bundled("raw-thrift", "生thriftデータ表示", "追加メニューから生thriftデータ（linejs-types構造体）をJSONツリー表示（chunksは長さのみ）", {
+    "manifest.json": rawThriftManifest,
+    "panel.html": rawThriftPanelHtml,
+    "panel.css": rawThriftPanelCss,
+    "panel.js": rawThriftPanelJs,
+  }),
+  bundled("liff-sample", "LIFFトークン サンプル", "liff.token権限とカスタムタブのサンプル（トークン+context JSON要求）", {
+    "manifest.json": liffSampleManifest,
+    "panel.html": liffSamplePanelHtml,
+    "panel.css": liffSamplePanelCss,
+    "panel.js": liffSamplePanelJs,
   }),
   bundled("theme", "着せ替え（ローカルテーマ）", "ローカルテーマの適用・ランダム切替（ショップDLなし）", {
     "manifest.json": themeManifest,

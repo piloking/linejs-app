@@ -10,8 +10,8 @@
 // list insert a "(emoji)" placeholder and are sent with REPLACE
 // metadata (see backend SendOptions.lineEmojis).
 
-import { useEffect, useMemo, useState } from "preact/hooks";
-import type { LineBackend, StickerPackageDto } from "../backend/types";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { CombinationLayout, LineBackend, StickerPackageDto } from "../backend/types";
 import { Icon } from "./icons";
 
 export interface RecentSticker { packageId: string; stickerId: string; imageUrl: string }
@@ -120,13 +120,14 @@ export function searchEmojis(query: string): string[] {
 
 interface PickerProps {
   backend: LineBackend;
-  mode: "sticker" | "emoji";
+  mode: "sticker" | "emoji" | "combination";
   onSendSticker: (packageId: string, stickerId: string, imageUrl: string) => void;
   onInsertEmoji: (emoji: string) => void;
   onInsertLineEmoji: (productId: string, sticonId: string) => void;
+  onSendCombination?: (layouts: CombinationLayout[]) => void;
 }
 
-export function Picker({ backend, mode, onSendSticker, onInsertEmoji, onInsertLineEmoji }: PickerProps) {
+export function Picker({ backend, mode, onSendSticker, onInsertEmoji, onInsertLineEmoji, onSendCombination }: PickerProps) {
   const [packages, setPackages] = useState<StickerPackageDto[] | null>(null);
   const [tab, setTab] = useState<string>("recent");
   const [recent, setRecent] = useState<RecentSticker[]>(() => loadRecentStickers());
@@ -186,6 +187,16 @@ export function Picker({ backend, mode, onSendSticker, onInsertEmoji, onInsertLi
       </button>
     </span>
   );
+
+  if (mode === "combination") {
+    return (
+      <CombinationCanvas
+        packages={stickerPackages}
+        loading={packages === null}
+        onSend={(layouts) => onSendCombination?.(layouts)}
+      />
+    );
+  }
 
   if (mode === "emoji") {
     const searched = searchEmojis(emojiQuery);
@@ -299,6 +310,143 @@ export function Picker({ backend, mode, onSendSticker, onInsertEmoji, onInsertLi
         />
         <button type="submit" class="btn btn-small btn-outline">追加</button>
       </form>
+    </div>
+  );
+}
+
+/**
+ * Combination sticker (スタンプアレンジ) canvas: up to 6 stickers,
+ * drag to move (pointer events, touch friendly), sliders for scale /
+ * rotation of the selected sticker. Packages with
+ * availableForCombinationSticker=false or useType=FORBIDDEN are
+ * excluded; SAME_PACKAGE packages restrict the canvas to that package.
+ */
+export function CombinationCanvas({ packages, loading, onSend }: {
+  packages: StickerPackageDto[];
+  loading: boolean;
+  onSend: (layouts: CombinationLayout[]) => void;
+}) {
+  const usable = packages.filter(
+    (p) => p.availableForCombinationSticker !== false && p.combinationUseType !== "FORBIDDEN",
+  );
+  const [layouts, setLayouts] = useState<CombinationLayout[]>([]);
+  const [selected, setSelected] = useState(0);
+  const [notice, setNotice] = useState("");
+  const dragRef = useRef<{ index: number; dx: number; dy: number } | null>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+
+  const add = (pkg: StickerPackageDto, stickerId: string, imageUrl: string) => {
+    if (layouts.length >= 6) { setNotice("最大6個までです"); return; }
+    const samePackage = layouts.some((l) => {
+      const owner = usable.find((p) => p.packageId === l.packageId);
+      return owner?.combinationUseType === "SAME_PACKAGE";
+    });
+    if ((samePackage || pkg.combinationUseType === "SAME_PACKAGE") &&
+        layouts.length && layouts[0].packageId !== pkg.packageId) {
+      setNotice("このパッケージは同一パッケージ内でのみ組み合わせできます");
+      return;
+    }
+    setNotice("");
+    const offset = layouts.length * 24;
+    setLayouts([...layouts, {
+      packageId: pkg.packageId, stickerId, imageUrl,
+      x: 90 + offset, y: 70 + offset, width: 140, height: 140, rotation: 0,
+    }]);
+    setSelected(layouts.length);
+  };
+
+  const update = (index: number, patch: Partial<CombinationLayout>) => {
+    setLayouts(layouts.map((l, i) => (i === index ? { ...l, ...patch } : l)));
+  };
+
+  const sel = layouts[selected];
+  return (
+    <div class="picker picker-combination" aria-label="スタンプアレンジ">
+      <div class="combination-canvas" ref={canvasRef} aria-label="アレンジキャンバス">
+        {layouts.map((l, i) => (
+          <img
+            key={i}
+            src={l.imageUrl}
+            alt={`スタンプ ${l.stickerId}`}
+            class={`combination-item ${i === selected ? "selected" : ""}`}
+            style={{
+              left: `${(l.x / 370) * 100}%`, top: `${(l.y / 320) * 100}%`,
+              width: `${(l.width / 370) * 100}%`,
+              transform: `rotate(${l.rotation}deg)`,
+              zIndex: i + 1,
+            }}
+            draggable={false}
+            referrerPolicy="no-referrer"
+            onPointerDown={(e) => {
+              setSelected(i);
+              const rect = canvasRef.current?.getBoundingClientRect();
+              if (!rect) return;
+              dragRef.current = {
+                index: i,
+                dx: ((e.clientX - rect.left) / rect.width) * 370 - l.x,
+                dy: ((e.clientY - rect.top) / rect.height) * 320 - l.y,
+              };
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              const drag = dragRef.current;
+              const rect = canvasRef.current?.getBoundingClientRect();
+              if (!drag || drag.index !== i || !rect) return;
+              update(i, {
+                x: Math.max(0, Math.min(330, ((e.clientX - rect.left) / rect.width) * 370 - drag.dx)),
+                y: Math.max(0, Math.min(280, ((e.clientY - rect.top) / rect.height) * 320 - drag.dy)),
+              });
+            }}
+            onPointerUp={() => { dragRef.current = null; }}
+          />
+        ))}
+        {layouts.length === 0 && (
+          <span class="muted combination-empty">下からスタンプを選んで配置（最大6個）</span>
+        )}
+      </div>
+      {sel && (
+        <div class="combination-controls">
+          <label>大きさ
+            <input type="range" min={40} max={300} value={sel.width} aria-label="大きさ"
+              onInput={(e) => {
+                const v = Number((e.currentTarget as HTMLInputElement).value);
+                update(selected, { width: v, height: v });
+              }} />
+          </label>
+          <label>回転
+            <input type="range" min={-180} max={180} value={sel.rotation} aria-label="回転"
+              onInput={(e) => update(selected, {
+                rotation: Number((e.currentTarget as HTMLInputElement).value),
+              })} />
+          </label>
+          <button type="button" class="btn btn-ghost btn-small"
+            onClick={() => {
+              setLayouts(layouts.filter((_, i) => i !== selected));
+              setSelected(0);
+            }}>取り除く</button>
+        </div>
+      )}
+      <div class="combination-actions">
+        <span class="muted">{layouts.length} / 6</span>
+        {notice && <span role="alert">{notice}</span>}
+        <button type="button" class="btn btn-ghost btn-small" disabled={!layouts.length}
+          onClick={() => { setLayouts([]); setSelected(0); }}>クリア</button>
+        <button type="button" class="btn btn-primary btn-small" disabled={!layouts.length}
+          onClick={() => onSend(layouts)}>アレンジして送信</button>
+      </div>
+      {loading && <div class="muted picker-empty">パッケージを読み込み中...</div>}
+      {!loading && usable.length === 0 && (
+        <div class="muted picker-empty">アレンジ可能なスタンプパッケージがありません</div>
+      )}
+      <div class="picker-grid picker-grid-sticker">
+        {usable.flatMap((pkg) => pkg.stickers.map((st) => (
+          <button key={`${pkg.packageId}:${st.stickerId}`} type="button" class="sticker-cell"
+            aria-label={`アレンジに追加 スタンプ ${st.stickerId}`}
+            onClick={() => add(pkg, st.stickerId, st.imageUrl)}>
+            <img src={st.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+          </button>
+        )))}
+      </div>
     </div>
   );
 }

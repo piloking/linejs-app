@@ -881,3 +881,63 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .liff-frame { flex: 1; width: 100%; border: 0; background: #fff; }
 .liff-confirm-body { white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow: auto; font-size: 12px; }
 .liff-scan-video { width: 100%; border-radius: 8px; background: #000; }
+
+/* v0.7.0: debug log / custom tabs / paid reactions / combination /
+   extension menus. Tokens from APP-UI.md (real app + Chrome ext). */
+.rail { overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+.rail::-webkit-scrollbar { display: none; }
+.nav-custom-list { border-top: 1px solid var(--border-soft); padding-top: 6px; margin-top: 6px; }
+.custom-tab-icon { width: 24px; height: 24px; border-radius: 6px; object-fit: cover; }
+.custom-tab-icon-fallback {
+  width: 24px; height: 24px; border-radius: 6px; display: inline-flex;
+  align-items: center; justify-content: center; background: var(--active-bg);
+  color: var(--green-dark); font-weight: 700; font-size: 13px;
+}
+.chat-row-wrap { display: flex; align-items: center; }
+.chat-row-wrap > .list-row-button { flex: 1; min-width: 0; }
+.chat-list-ext-btn { flex: none; margin-right: 8px; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.debug-log-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+.debug-log-controls input[type="search"] {
+  flex: 1; min-width: 160px; padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius-pill); background: var(--bg);
+}
+.debug-log-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.debug-log-list {
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--bg-sub); height: 46dvh; overflow: auto; padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+}
+.debug-log-entry { display: flex; gap: 8px; padding: 2px 0; border-bottom: 1px solid var(--border-soft); word-break: break-all; }
+.debug-log-entry time { color: var(--muted); flex: none; }
+.debug-log-level { flex: none; font-weight: 700; min-width: 42px; }
+.level-warn .debug-log-level { color: #b8860b; }
+.level-error .debug-log-level { color: var(--danger); }
+.level-debug .debug-log-level { color: var(--muted); }
+.level-info .debug-log-level { color: var(--green-dark); }
+.debug-log-source { flex: none; color: var(--muted-strong); }
+.debug-log-detail { color: var(--muted); }
+.paid-reaction-img { width: 20px; height: 20px; vertical-align: middle; object-fit: contain; }
+.paid-reaction-picker { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; max-width: 280px; }
+.paid-reaction-picker button { width: 40px; height: 40px; border-radius: 8px; }
+.paid-reaction-picker button:hover { background: var(--active-bg); }
+.paid-reaction-picker img { width: 32px; height: 32px; object-fit: contain; }
+.picker-combination { display: flex; flex-direction: column; gap: 8px; }
+.combination-canvas {
+  position: relative; width: min(370px, 100%); aspect-ratio: 370 / 320;
+  margin: 0 auto; background: var(--bg-room); border-radius: var(--radius-lg);
+  overflow: hidden; touch-action: none;
+}
+.combination-item { position: absolute; cursor: grab; user-select: none; -webkit-user-drag: none; }
+.combination-item.selected { outline: 2px dashed var(--green); outline-offset: 2px; }
+.combination-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+.combination-controls, .combination-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.combination-controls input[type="range"] { accent-color: var(--green); }
+@media (max-width: 760px) {
+  /* Real-app bottom tab bar: custom tabs join the row, overflow scrolls. */
+  .rail { overflow-x: auto; overflow-y: hidden; }
+  .nav-custom-list { border-top: none; border-left: 1px solid var(--border-soft); padding: 0 0 0 4px; margin: 0; flex: none; }
+  .nav-custom-list .nav-list-item { flex: none; display: flex; }
+  .rail-custom-tab { min-width: 56px; }
+  .debug-log-list { height: 40dvh; }
+  .combination-canvas { width: 100%; }
+}

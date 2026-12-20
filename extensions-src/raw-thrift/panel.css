@@ -1,0 +1,13 @@
+body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 12px; color: #1f1f1f; font-size: 13px; }
+h1 { font-size: 16px; }
+.muted { color: #949494; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.controls input[type="search"] { flex: 1; min-width: 140px; padding: 7px 10px; border: 1px solid #dfdfdf; border-radius: 999px; }
+.controls button { padding: 6px 10px; border: 1px solid #dfdfdf; border-radius: 999px; background: #fff; cursor: pointer; }
+.tree { font-family: ui-monospace, Menlo, monospace; font-size: 12px; overflow: auto; }
+.node { margin-left: 14px; }
+.toggle { cursor: pointer; color: #07b53b; user-select: none; }
+.key { color: #4270ed; }
+.str { color: #0a7d33; word-break: break-all; }
+.num { color: #b35c00; }
+.hit { background: #fff3b0; }
