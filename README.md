@@ -724,6 +724,13 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
 - **i18nキー化**: 資産ja値と完全一致する表示文字列167箇所・79種を
   tt(key, fallback)化。オープンチャット表記もキー使用。
 
+## 2026-12-21 追加（v0.8.8）
+
+- getMessageBoxes初回同期リクエストに `withUnreadCount: true` と
+  `lastMessagesPerMessageBoxCount: 1` を明示。サーバー既定で
+  最終メッセージ実オブジェクトが省略されると一覧プレビュー・
+  並び順が欠けるため。
+
 ## 既知の制限
 
 - OBS: Chrome拡張版は `host_permissions` で直接通信（既定direct）。

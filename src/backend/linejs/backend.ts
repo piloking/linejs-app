@@ -538,7 +538,14 @@ export class LinejsBackend implements LineBackend {
     if (this.#boxesInFlight) return this.#boxesInFlight;
     const base = this.#requireReady();
     this.#boxesInFlight = (async () => {
-      const boxes = await base.talk.getMessageBoxes({ messageBoxListRequest: {} });
+      const boxes = await base.talk.getMessageBoxes({
+        messageBoxListRequest: {
+          withUnreadCount: true,
+          // Keep the real last-message object per box for list
+          // preview/sort; without this the server default may omit it.
+          lastMessagesPerMessageBoxCount: 1,
+        },
+      });
       const map = new Map<string, LINETypes.ExtendedMessageBox>();
       for (const box of boxes.messageBoxes ?? []) map.set(box.id, box);
       this.#boxesCache = map;
