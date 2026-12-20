@@ -19,36 +19,43 @@
 <h1>linejs-app ブックマークレット</h1>
 <p>LINE Chrome拡張UIのPreact再実装（バックエンドはlinejs）を、
 <code>legy-jp.line-apps.com</code> のHTMLエラーページ上で起動するための
-ブックマークレット配布ページです。バージョン: <strong>0.8.0</strong></p>
+ブックマークレット配布ページです。バージョン: <strong>0.8.1</strong></p>
 
 <h2>登録</h2>
 <p>下のリンクをブックマークバーへドラッグ＆ドロップしてください。</p>
-<p><a class="drag" href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.0.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.0</a></p>
+<p><a class="drag" href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.1.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.1</a></p>
 <p class="note">ドラッグできない場合は、下の文字列（通常の
 <code>javascript:</code> URL）をコピーして、ブックマークのURL欄に貼り付けてください。</p>
-<textarea rows="5" readonly onclick="this.select()">javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.0.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()</textarea>
+<textarea rows="5" readonly onclick="this.select()">javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.1.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()</textarea>
 
 <h2>使い方</h2>
 <ol>
   <li><code>https://legy-jp.line-apps.com/sn</code> など、起動ホストの
       HTMLエラーページを開く。</li>
   <li>登録したブックマークをクリックするとアプリが起動する
-      （bundle: <code>https://piloking.github.io/linejs-app/linejs-app-0.8.0.js</code>）。</li>
+      （bundle: <code>https://piloking.github.io/linejs-app/linejs-app-0.8.1.js</code>）。</li>
   <li>もう一度クリックすると閉じて元のページに戻る。</li>
 </ol>
 
 <h2>Chrome拡張版</h2>
-<p>OBS・LEGY・LIFF等をCORS回避で直接通信できるChrome拡張版です。</p>
+<p>OBS・LEGY・LIFF等をCORS回避で直接通信できるChrome拡張版です。
+通常のChromeへのインストールはzip版を使ってください。</p>
 <ul>
-  <li><a href="linejs-app-0.8.0.crx" download>linejs-app-0.8.0.crx</a>
-      （CRX3。Chromeの拡張機能ページ <code>chrome://extensions</code> を開き、
-      開発者モードを有効にしてファイルをドラッグ＆ドロップ）</li>
-  <li><a href="linejs-app-extension-0.8.0.zip" download>linejs-app-extension-0.8.0.zip</a>
-      （CRXの中身である拡張機能ファイル一式。展開して
-      <code>chrome://extensions</code> の「パッケージ化されていない拡張機能を読み込む」で
-      展開先フォルダを指定）</li>
+  <li><a href="linejs-app-extension-0.8.1.zip" download>linejs-app-extension-0.8.1.zip</a>
+      （推奨。CRXの中身である拡張機能ファイル一式。展開して
+      <code>chrome://extensions</code> で開発者モードを有効にし、
+      「パッケージ化されていない拡張機能を読み込む」で展開先フォルダを指定。
+      manifestの公開鍵により拡張機能IDはCRX版と同一になります）</li>
+  <li><a href="linejs-app-0.8.1.crx" download>linejs-app-0.8.1.crx</a>
+      （CRX3、開発者署名済み。ポリシー配布
+      <code>ExtensionInstallForcelist</code>＋
+      <a href="updates.xml">updates.xml</a> 用、またはChromium系ブラウザ用）</li>
 </ul>
-<p class="note">ストア外CRXはChromeの仕様で無効化される場合があります。その場合はzip版を使ってください。</p>
+<p class="note">注意: ChromeはChrome Web Storeの署名（publisher proof）が無い
+.crxの直接インストールを仕様で拒否します。ドラッグ＆ドロップすると
+<code>CRX_REQUIRED_PROOF_MISSING</code>（proof-missing）になりますが、
+これはファイル破損ではなくChromeの制限です（開発者署名自体は正常で、
+生成時に自己検証しています）。通常はzip版をunpacked読み込みしてください。</p>
 
 <h2>仕組み・注意</h2>
 <ul>

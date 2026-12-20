@@ -58,6 +58,24 @@ for (const name of [`linejs-app-${version}.crx`, `linejs-app-extension-${version
   console.log(`copied ${name}`);
 }
 
+// Self-hosted update manifest for policy-installed CRX
+// (ExtensionInstallForcelist / ExtensionInstallSources). Chrome refuses
+// direct .crx installs without a Web Store publisher proof
+// (CRX_REQUIRED_PROOF_MISSING), but a policy force-install pointing at
+// this updates.xml installs and auto-updates the developer-signed CRX.
+// The appid must stay the ID derived from the signing key
+// (extension/manifest.json "key" pins the same ID for unpacked installs).
+const EXTENSION_ID = "fhfgppnobeaaphipihfaaibnhhijcnpf";
+const updatesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
+  <app appid="${EXTENSION_ID}">
+    <updatecheck codebase="https://piloking.github.io/linejs-app/linejs-app-${version}.crx" version="${version}" />
+  </app>
+</gupdate>
+`;
+writeFileSync(join(outDir, "updates.xml"), updatesXml);
+console.log("wrote updates.xml (policy install / self-hosted update)");
+
 const loader = buildLoader(bundleUrl);
 writeFileSync(join(outDir, "loader.txt"), loader + "\n");
 

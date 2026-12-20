@@ -6,7 +6,7 @@
 // The signing key is generated on first use (RSA-2048, mode 0600) and must
 // stay outside the repository: the extension ID is derived from it, so keep
 // using the same key for updates. Never commit the private key.
-import { createHash, createSign, generateKeyPairSync, createPrivateKey, createPublicKey } from "node:crypto";
+import { createHash, createSign, createVerify, generateKeyPairSync, createPrivateKey, createPublicKey } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -122,12 +122,76 @@ const proof = Buffer.concat([field(1, publicKeyDer), field(2, signature)]);
 // CrxFileHeader: field 2 = sha256_with_rsa proof, field 10000 = signed_header_data
 const header = Buffer.concat([field(2, proof), field(10000, signedHeaderData)]);
 
+// The manifest "key" (public key, base64 SPKI DER) pins the extension ID
+// for unpacked (zip) installs to the same ID as this CRX. If it drifted
+// from the signing key, unpacked and CRX installs would be different
+// extensions (separate storage), so fail the build instead.
+if (manifest.key !== publicKeyDer.toString("base64")) {
+  console.error("manifest.key does not match the CRX signing key; update extension/manifest.json");
+  process.exit(1);
+}
+
 const prefix = Buffer.alloc(12);
 prefix.write("Cr24", 0, "ascii");
 prefix.writeUInt32LE(3, 4);
 prefix.writeUInt32LE(header.length, 8);
+const crx = Buffer.concat([prefix, header, zip]);
+
+// Self-verify the assembled CRX3 before writing: re-parse the header
+// protobuf, check the sha256_with_rsa proof (field 2) and
+// signed_header_data (field 10000), that crx_id is the first 16 bytes of
+// sha256(public_key), and that the signature verifies over
+// "CRX3 SignedData\0" + uint32le(len) + signed_header_data + zip.
+// Note: this proves the file is a well-formed developer-signed CRX3.
+// Chrome still refuses direct .crx installs without a Chrome Web Store
+// publisher proof (CRX_REQUIRED_PROOF_MISSING); that is a Chrome policy
+// restriction, not a file defect. See README for install routes.
+{
+  const readVarint = (buf, i) => {
+    let result = 0, shift = 0;
+    for (;;) {
+      const b = buf[i++];
+      result |= (b & 0x7f) << shift;
+      if (!(b & 0x80)) return [result >>> 0, i];
+      shift += 7;
+    }
+  };
+  const parseFields = (buf) => {
+    const out = new Map();
+    let i = 0;
+    while (i < buf.length) {
+      let tag; [tag, i] = readVarint(buf, i);
+      if ((tag & 7) !== 2) throw new Error(`unexpected wire type ${tag & 7}`);
+      let len; [len, i] = readVarint(buf, i);
+      out.set(tag >> 3, buf.subarray(i, i + len));
+      i += len;
+    }
+    return out;
+  };
+  const failVerify = (msg) => { console.error(`CRX self-verify failed: ${msg}`); process.exit(1); };
+  if (crx.subarray(0, 4).toString("ascii") !== "Cr24" || crx.readUInt32LE(4) !== 3) failVerify("bad magic/version");
+  const headerLen = crx.readUInt32LE(8);
+  const top = parseFields(crx.subarray(12, 12 + headerLen));
+  const proofFields = top.get(2) && parseFields(top.get(2));
+  if (!proofFields?.get(1) || !proofFields?.get(2)) failVerify("sha256_with_rsa proof missing");
+  const shd = top.get(10000);
+  if (!shd) failVerify("signed_header_data missing");
+  const shdId = parseFields(shd).get(1);
+  const expectId = createHash("sha256").update(proofFields.get(1)).digest().subarray(0, 16);
+  if (!shdId?.equals(expectId)) failVerify("crx_id does not match public_key");
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32LE(shd.length);
+  const signed = Buffer.concat([Buffer.from("CRX3 SignedData\0"), lenBuf, shd, crx.subarray(12 + headerLen)]);
+  const ok = createVerify("sha256").update(signed).verify(
+    createPublicKey({ key: proofFields.get(1), format: "der", type: "spki" }),
+    proofFields.get(2),
+  );
+  if (!ok) failVerify("signature does not verify");
+  console.log("CRX self-verify: OK (proof, crx_id, signature)");
+}
+
 mkdirSync(dirname(outPath), { recursive: true });
-writeFileSync(outPath, Buffer.concat([prefix, header, zip]));
+writeFileSync(outPath, crx);
 console.log(`wrote ${outPath} (${prefix.length + header.length + zip.length} bytes)`);
 // The CRX payload is a plain store-method zip of dist-extension/; also
 // emit it standalone for unpacked (developer mode) loading and for

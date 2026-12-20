@@ -130,11 +130,22 @@ repoには入れない。今後の更新も同じ鍵を使う）。
 生成は `npm run build:crx`（`scripts/build-crx.mjs`、CRX3を
 Node標準のみで自前実装、追加依存なし）。
 
-CRXのインストール: Chromeはストア外CRXの通常インストールを
-制限しているため、`chrome://extensions` でデベロッパーモードを
-有効にしてCRXファイルをドラッグ＆ドロップする（環境によっては
-ポリシーでブロックされる。その場合は `dist-extension/` の
-パッケージ化されていない読み込みを使う）。
+CRXのインストール（proof-missingについて）: 生成CRXは開発者署名
+（sha256_with_rsa proof・crx_id・署名）を生成時に自己検証済みの
+正常なCRX3だが、ChromeはChrome Web Storeの署名（publisher proof）が
+無い.crxの直接インストールを仕様で拒否する。ドラッグ＆ドロップすると
+`CRX_REQUIRED_PROOF_MISSING` になるのはファイル破損ではなくこの制限
+（旧versionのCRXも同様で、壊れていたわけではない）。入れ方は次の通り。
+
+- 通常（推奨）: zipを展開し、`chrome://extensions` で開発者モードを
+  有効にして「パッケージ化されていない拡張機能を読み込む」。
+  manifestの `key`（署名鍵の公開鍵）により拡張機能IDはCRX版と
+  同一（`fhfgppnobeaaphipihfaaibnhhijcnpf`）になる。
+- ポリシー配布: `ExtensionInstallForcelist` に
+  `fhfgppnobeaaphipihfaaibnhhijcnpf;https://piloking.github.io/linejs-app/updates.xml`
+  を設定するとCRXがインストールされ、updates.xml経由で自動更新される
+  （manifestの `update_url` も同じURL）。
+- Chromium系ブラウザではCRXのドラッグ＆ドロップが通る場合がある。
 
 ## 設定項目（接続設定）
 
@@ -506,6 +517,16 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   旧JSON文字列形式からの移行処理は組み込んでいない。
 - **保有スタンプshopId修正**: `sticker`→`stickershop`/`sticonshop`、
   offset1000刻み、locale実形、数値キー/名前付き両形パース。
+
+## 2026-12-20 追加（v0.8.1）
+
+- **CRX proof-missing対応**: CRX自体は正常な開発者署名CRX3
+  （生成時にproof・crx_id・署名を自己検証）で、ChromeがWeb Store
+  署名の無い.crx直接インストールを拒否する仕様が原因。manifestに
+  `key`（公開鍵）を追加しzipのunpacked読み込みでも拡張機能IDが
+  CRX版と同一になるようにした。`update_url`＋Pagesの`updates.xml`
+  でポリシー配布（ExtensionInstallForcelist）にも対応。配信ページと
+  READMEの入れ方を修正（通常はzip版が推奨）。
 
 ## 既知の制限
 

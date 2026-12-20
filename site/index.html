@@ -38,17 +38,24 @@
 </ol>
 
 <h2>Chrome拡張版</h2>
-<p>OBS・LEGY・LIFF等をCORS回避で直接通信できるChrome拡張版です。</p>
+<p>OBS・LEGY・LIFF等をCORS回避で直接通信できるChrome拡張版です。
+通常のChromeへのインストールはzip版を使ってください。</p>
 <ul>
-  <li><a href="linejs-app-__VERSION__.crx" download>linejs-app-__VERSION__.crx</a>
-      （CRX3。Chromeの拡張機能ページ <code>chrome://extensions</code> を開き、
-      開発者モードを有効にしてファイルをドラッグ＆ドロップ）</li>
   <li><a href="linejs-app-extension-__VERSION__.zip" download>linejs-app-extension-__VERSION__.zip</a>
-      （CRXの中身である拡張機能ファイル一式。展開して
-      <code>chrome://extensions</code> の「パッケージ化されていない拡張機能を読み込む」で
-      展開先フォルダを指定）</li>
+      （推奨。CRXの中身である拡張機能ファイル一式。展開して
+      <code>chrome://extensions</code> で開発者モードを有効にし、
+      「パッケージ化されていない拡張機能を読み込む」で展開先フォルダを指定。
+      manifestの公開鍵により拡張機能IDはCRX版と同一になります）</li>
+  <li><a href="linejs-app-__VERSION__.crx" download>linejs-app-__VERSION__.crx</a>
+      （CRX3、開発者署名済み。ポリシー配布
+      <code>ExtensionInstallForcelist</code>＋
+      <a href="updates.xml">updates.xml</a> 用、またはChromium系ブラウザ用）</li>
 </ul>
-<p class="note">ストア外CRXはChromeの仕様で無効化される場合があります。その場合はzip版を使ってください。</p>
+<p class="note">注意: ChromeはChrome Web Storeの署名（publisher proof）が無い
+.crxの直接インストールを仕様で拒否します。ドラッグ＆ドロップすると
+<code>CRX_REQUIRED_PROOF_MISSING</code>（proof-missing）になりますが、
+これはファイル破損ではなくChromeの制限です（開発者署名自体は正常で、
+生成時に自己検証しています）。通常はzip版をunpacked読み込みしてください。</p>
 
 <h2>仕組み・注意</h2>
 <ul>
