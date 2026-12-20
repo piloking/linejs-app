@@ -90,22 +90,25 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
               <button
                 key={square.mid}
                 type="button"
-                class="list-row list-row-button chat-row"
+                data-mid={square.mid}
+                class="list-row list-row-button chat-row chatlist-item"
+                aria-label={`${square.name}${unread ? `、未読${unread}件` : ""}`}
                 onClick={() => navigate(squarePath(square.mid))}
               >
-                <Avatar name={square.name} pictureUrl={square.pictureUrl} size={52} />
-                <span class="list-row-main">
-                  <span class="list-row-name">
-                    {square.name}
+                <Avatar name={square.name} pictureUrl={square.pictureUrl} size={52} mid={square.mid} />
+                <span class="list-row-main info">
+                  <span class="list-row-name title-box">
+                    <strong>{square.name}</strong>
                     {square.memberCount != null && <span class="member-count">{square.memberCount}</span>}
                   </span>
-                  <span class="list-row-sub">
+                  <span class="list-row-sub description">
+                    {chats.some((c) => c.mentioned) && <span class="mention-mark mention" aria-hidden="true">@</span>}
                     {last ? `${last.name}: ${last.lastMessageText ?? ""}` : "チャットがありません"}
                   </span>
                 </span>
                 <span class="list-row-side">
-                  <span class="list-row-time">{formatListTime(last?.lastMessageAt)}</span>
-                  <UnreadBadge count={unread} />
+                  <time class="list-row-time date" dateTime={last?.lastMessageAt ? new Date(last.lastMessageAt).toISOString() : undefined}>{formatListTime(last?.lastMessageAt)}</time>
+                  <span class="message-count"><UnreadBadge count={unread} /></span>
                 </span>
               </button>
             );
@@ -115,17 +118,22 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
             <button
               key={chat.mid}
               type="button"
-              class={`list-row list-row-button chat-row ${activeChatMid === chat.mid ? "active" : ""}`}
+              data-mid={chat.mid}
+              class={`list-row list-row-button chat-row chatlist-item ${activeChatMid === chat.mid ? "active" : ""}`}
+              aria-label={`${chat.name}${chat.unreadCount ? `、未読${chat.unreadCount}件` : ""}${chat.mentioned ? "、メンションあり" : ""}`}
               onClick={() => navigate(squareChatPath(squareMid, chat.mid))}
             >
-              <Avatar name={chat.name} size={52} />
-              <span class="list-row-main">
-                <span class="list-row-name">{chat.name}</span>
-                {chat.lastMessageText && <span class="list-row-sub">{chat.lastMessageText}</span>}
+              <Avatar name={chat.name} size={52} mid={chat.mid} />
+              <span class="list-row-main info">
+                <span class="list-row-name title-box"><strong>{chat.name}</strong></span>
+                <span class="list-row-sub description">
+                  {chat.mentioned && <span class="mention-mark mention" aria-hidden="true">@</span>}
+                  {chat.lastMessageText ?? ""}
+                </span>
               </span>
               <span class="list-row-side">
-                <span class="list-row-time">{formatListTime(chat.lastMessageAt)}</span>
-                <UnreadBadge count={chat.unreadCount} />
+                <time class="list-row-time date" dateTime={chat.lastMessageAt ? new Date(chat.lastMessageAt).toISOString() : undefined}>{formatListTime(chat.lastMessageAt)}</time>
+                <span class="message-count"><UnreadBadge count={chat.unreadCount} /></span>
               </span>
             </button>
           ))}

@@ -8,6 +8,7 @@ import {
   type InstalledExtension,
 } from "../extensions/types";
 import { errText } from "./format";
+import { PopupShell } from "./components";
 
 interface PendingInstall {
   manifest: ExtManifest;
@@ -118,9 +119,20 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
       </details>
 
       {pending && (
-        <div class="ext-modal-backdrop" role="dialog" aria-modal="true" aria-label="拡張のインストール確認">
-          <div class="ext-modal">
-            <h3>{pending.existing ? "拡張の更新" : "拡張のインストール"}</h3>
+        <PopupShell
+          title={pending.existing ? "拡張の更新" : "拡張のインストール"}
+          onClose={() => setPending(null)}
+          footer={(
+            <>
+              <button type="button" class="btn btn-outline ext-touch-btn button-cancel" disabled={busy} onClick={() => setPending(null)}>
+                キャンセル
+              </button>
+              <button type="button" class="btn btn-primary ext-touch-btn button-confirm" disabled={busy} onClick={() => void approve()}>
+                承認して{pending.existing ? "更新" : "インストール"}
+              </button>
+            </>
+          )}
+        >
             <p>
               <strong>{pending.manifest.name}</strong> v{pending.manifest.version}
               {pending.existing && <>（現在 v{pending.existing.manifest.version}）</>}
@@ -144,16 +156,7 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
             {pending.manifest.networkHosts && (
               <p class="muted">通信先host: {pending.manifest.networkHosts.join(", ")}</p>
             )}
-            <div class="settings-actions">
-              <button type="button" class="btn btn-primary ext-touch-btn" disabled={busy} onClick={() => void approve()}>
-                承認して{pending.existing ? "更新" : "インストール"}
-              </button>
-              <button type="button" class="btn btn-ghost ext-touch-btn" disabled={busy} onClick={() => setPending(null)}>
-                キャンセル
-              </button>
-            </div>
-          </div>
-        </div>
+        </PopupShell>
       )}
     </div>
   );

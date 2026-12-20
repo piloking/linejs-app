@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { BackendEvent, ChatDto, LineBackend, MessageDto, ProfileDto, UserDto } from "../backend/types";
 import type { ConnectionSettings } from "../backend/types";
 import type { UiSettings } from "../state/settings";
-import { Avatar, ErrorBox, LockIcon, Spinner } from "./components";
+import { Avatar, ErrorBox, LockIcon, PopupShell, ProfileModal, Spinner, type ProfileModalUser } from "./components";
 import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay, tt } from "./format";
 import type { ExtensionHost } from "../extensions/host";
 import { renderMarkdown } from "../extensions/markdown";
@@ -62,6 +62,14 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [selectedMentions, setSelectedMentions] = useState<{ mid: string; name: string }[]>([]);
   const [pendingLineEmojis, setPendingLineEmojis] = useState<{ productId: string; sticonId: string }[]>([]);
   const [cursorPos, setCursorPos] = useState(0);
+  const [profileUser, setProfileUser] = useState<ProfileModalUser | null>(null);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [memberList, setMemberList] = useState<UserDto[] | null>(null);
+  const [headerMenu, setHeaderMenu] = useState(false);
+  const [mediaId, setMediaId] = useState<string | null>(null);
+  const [atBottom, setAtBottom] = useState(true);
+  const [pendingNew, setPendingNew] = useState(0);
+  const [mutedLocal, setMutedLocal] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const stickBottomRef = useRef(true);
   const lastSeqRef = useRef(incoming[incoming.length - 1]?.seq ?? 0);
@@ -82,6 +90,38 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   }, [members, friends, profile, chat]);
 
   const title = chat?.name ?? friends.find((f) => f.mid === chatMid)?.displayName ?? (chatMid === profile.mid ? profile.displayName : chatMid.slice(0, 12));
+  const muted = chat?.muted ?? mutedLocal;
+  const toggleMuted = () => {
+    const next = !muted;
+    setMutedLocal(next);
+    try {
+      if (next) localStorage.setItem(`linejs-app:muted:${chatMid}`, "1");
+      else localStorage.removeItem(`linejs-app:muted:${chatMid}`);
+    } catch { /* ignore */ }
+    setNotice(next
+      ? "通知オフ表示にしました（この端末内のみ。サーバーの通知設定は変更していません）"
+      : "通知オン表示に戻しました（この端末内のみ）");
+  };
+  const userOf = useCallback((mid: string): ProfileModalUser => {
+    if (mid === profile.mid) return { ...profile, isSelf: true };
+    const found = members?.find((f) => f.mid === mid) ?? friends.find((f) => f.mid === mid);
+    if (found) return { ...found, displayName: nameOf(mid) };
+    return {
+      mid,
+      displayName: nameOf(mid),
+      pictureUrl: avatarOf(mid),
+      isFriend: false,
+    };
+  }, [members, friends, profile, nameOf, avatarOf]);
+  const openMembers = async () => {
+    setHeaderMenu(false);
+    setMembersOpen(true);
+    if (members?.length) { setMemberList(members); return; }
+    setMemberList(null);
+    try {
+      setMemberList(backend.listChatMembers ? await backend.listChatMembers(chatMid) : []);
+    } catch { setMemberList([]); }
+  };
 
   const markReadThroughHooks = useCallback((messageId: string) => {
     const send = extHost
@@ -114,7 +154,11 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   }, [backend, chatMid, kind, markReadLatest]);
 
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => { setReplyTo(null); setMenuFor(null); setPicker("none"); }, [chatMid]);
+  useEffect(() => { setReplyTo(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setPendingNew(0); setAtBottom(true); }, [chatMid]);
+  useEffect(() => {
+    try { setMutedLocal(localStorage.getItem(`linejs-app:muted:${chatMid}`) === "1"); }
+    catch { setMutedLocal(false); }
+  }, [chatMid]);
 
   // Live events forwarded from App's single backend.subscribe() (queued:
   // synchronous event pairs must not overwrite each other).
@@ -132,6 +176,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         if (ev.message.fromMid !== profile.mid) {
           markReadThroughHooks(ev.message.id);
           onRead(chatMid);
+          if (!stickBottomRef.current) setPendingNew((n) => n + 1);
         }
       } else if (ev.type === "message-updated" && ev.message.chatMid === chatMid) {
         setMessages((prev) => prev?.map((m) => (m.id === ev.message.id ? ev.message : m)) ?? prev);
@@ -181,7 +226,11 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     estimateHeight: estimateMessageHeight,
     stickBottomRef,
     onNearTop: () => { void loadOlderRef.current(); },
-    onScrollState: ({ atBottom }) => { stickBottomRef.current = atBottom; },
+    onScrollState: ({ atBottom: bottom }) => {
+      stickBottomRef.current = bottom;
+      setAtBottom(bottom);
+      if (bottom) setPendingNew(0);
+    },
   });
 
   const appendOwn = (m: MessageDto) => {
@@ -339,6 +388,28 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     }
   };
 
+  // Media viewer gallery: loaded image/video/audio/file + sticker
+  // messages, in room order (mediaViewPopup prev/next + gallery).
+  const mediaItems = useMemo(
+    () => (messages ?? []).filter((m) => !m.unsent && (
+      (m.kind === "sticker" && m.sticker) ||
+      ["image", "video", "audio", "file"].includes(m.kind)
+    )),
+    [messages],
+  );
+  const mediaIndex = mediaId ? mediaItems.findIndex((m) => m.id === mediaId) : -1;
+  const mediaCurrent = mediaIndex >= 0 ? mediaItems[mediaIndex] : undefined;
+  useEffect(() => {
+    if (!mediaCurrent) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMediaId(null);
+      if (e.key === "ArrowLeft" && mediaIndex > 0) setMediaId(mediaItems[mediaIndex - 1].id);
+      if (e.key === "ArrowRight" && mediaIndex < mediaItems.length - 1) setMediaId(mediaItems[mediaIndex + 1].id);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [mediaCurrent, mediaIndex, mediaItems]);
+
   const renderBody = (m: MessageDto) => {
     const deco = decorations.get(m.id);
     const badges = deco?.badges?.length ? (
@@ -370,24 +441,32 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     }
     if (m.kind === "sticker" && m.sticker) {
       return (
-        <img class="sticker-img" src={m.sticker.imageUrl} alt="スタンプ" loading="lazy" referrerPolicy="no-referrer" />
+        <button type="button" class="sticker-view button-view" aria-label="スタンプを拡大表示" onClick={() => setMediaId(m.id)}>
+          <img class="sticker-img thumbnail" src={m.sticker.imageUrl} alt="スタンプ" loading="lazy" referrerPolicy="no-referrer" />
+        </button>
       );
     }
     if (["image", "video", "audio", "file"].includes(m.kind)) {
       return (
         <span class="media-placeholder">
           {m.media?.previewUrl && m.kind === "image" && (
-            <img class="media-preview" src={m.media.previewUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+            <button type="button" class="media-view-button button-view" aria-label="画像を拡大表示" onClick={() => setMediaId(m.id)}>
+              <img class="media-preview thumbnail" src={m.media.previewUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+            </button>
           )}
           <span class="media-kind">{KIND_LABEL[m.kind] ?? m.kind}</span>
           {m.media?.fileName && <span class="media-name">{m.media.fileName}</span>}
           <span class="media-meta">
             {[formatSize(m.media?.size), formatDuration(m.media?.durationSec)].filter(Boolean).join(" / ")}
           </span>
-          {conn.obsMode === "disabled" ? (
+          <span class="media-actions">
+            <button type="button" class="btn btn-small btn-outline" onClick={() => setMediaId(m.id)}>表示</button>
+            {conn.obsMode !== "disabled" && (
+              <button type="button" class="btn btn-small btn-outline" onClick={() => void download(m)}>ダウンロード</button>
+            )}
+          </span>
+          {conn.obsMode === "disabled" && (
             <span class="media-note">OBS無効のためメディア本体を取得できません（設定 &gt; 接続設定で変更できます）</span>
-          ) : (
-            <button type="button" class="btn btn-small btn-outline" onClick={() => void download(m)}>ダウンロード</button>
           )}
           {m.text && <span class="media-caption">{m.text}</span>}
         </span>
@@ -433,31 +512,99 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   };
 
   return (
-    <section class="talk-room" aria-label={title} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-      <header class="room-header">
-        <button type="button" class="btn btn-ghost room-back" onClick={onBack} aria-label="戻る"><Icon name="back" /></button>
-        <Avatar name={title} pictureUrl={chat?.pictureUrl ?? avatarOf(chatMid)} size={36} />
-        <div class="room-title">
-          <span class="room-name">{title}</span>
-          {subtitle && <span class="room-sub">{subtitle}</span>}
-          {chat?.memberCount != null && chat.type !== "user" && <span class="room-sub">{chat.memberCount}人</span>}
-          {kind === "talk" && chat?.type === "group" && <span class="room-sub">{tt("chat.group.msg.e2ee.guide", "Letter Sealingが適用されています").replace("\n", "")}</span>}
+    <section class="talk-room chatroom" aria-label={title} data-mid={chatMid} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+      <header class="room-header chatroom-header header">
+        <div class="room-header-inner inner">
+          <button type="button" class="btn btn-ghost room-back" onClick={onBack} aria-label="戻る"><Icon name="back" /></button>
+          <button
+            type="button"
+            class="room-name-button button-name"
+            aria-label={chat?.type === "user" || kind === "square" && !chat?.memberCount ? `${title}のプロフィール` : `${title}のメンバー`}
+            onClick={() => {
+              if (chat?.type === "user") setProfileUser(userOf(chatMid));
+              else void openMembers();
+            }}
+          >
+            <Avatar name={title} pictureUrl={chat?.pictureUrl ?? avatarOf(chatMid)} size={36} mid={chatMid} />
+            <span class="room-title">
+              <strong class="room-name name">
+                {title}
+                {chat?.memberCount != null && chat.type !== "user" && <span class="member-count"> {chat.memberCount}</span>}
+                {muted && <span class="mute-mark icon-mute" role="img" aria-label="通知オフ" title="通知オフ"><Icon name="mute" size={14} /></span>}
+              </strong>
+              {subtitle && <span class="room-sub">{subtitle}</span>}
+              {chat?.memberCount != null && chat.type !== "user" && <span class="room-sub">{chat.memberCount}人</span>}
+              {kind === "talk" && chat?.type === "group" && <span class="room-sub">{tt("chat.group.msg.e2ee.guide", "Letter Sealingが適用されています").replace("\n", "")}</span>}
+            </span>
+          </button>
+          <div class="room-actions action-group">
+            {(extHost?.buttonsFor("chatHeader") ?? []).map((b) => (
+              <button key={`${b.extId}:${b.buttonId}`} type="button" class="btn btn-ghost btn-small ext-touch-btn"
+                title={b.extName}
+                onClick={() => extHost?.clickButton(b.extId, b.buttonId, { location: "chatHeader", chatMid, square: kind === "square" })}>
+                {b.label}
+              </button>
+            ))}
+            {onOpenNotes && (
+              <button type="button" class="btn btn-ghost btn-small room-notes-btn" onClick={onOpenNotes} aria-label="ノート">
+                <Icon name="note" size={16} /> <span class="room-action-label">ノート</span>
+              </button>
+            )}
+            <button
+              type="button"
+              class={`btn btn-ghost room-icon-btn button-alarm ${muted ? "active" : ""}`}
+              aria-pressed={muted}
+              aria-label={muted ? "通知をオンにする（この端末内のみ）" : "通知をオフにする（この端末内のみ）"}
+              title={muted ? "通知オフ（この端末内のみ）" : "通知オン"}
+              onClick={toggleMuted}
+            >
+              <Icon name="mute" size={18} />
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost room-icon-btn button-more"
+              aria-label="その他の操作"
+              aria-expanded={headerMenu}
+              aria-haspopup="menu"
+              onClick={() => setHeaderMenu(!headerMenu)}
+            >
+              <Icon name="more" size={20} />
+            </button>
+          </div>
         </div>
-        {(extHost?.buttonsFor("chatHeader") ?? []).map((b) => (
-          <button key={`${b.extId}:${b.buttonId}`} type="button" class="btn btn-ghost btn-small ext-touch-btn"
-            title={b.extName}
-            onClick={() => extHost?.clickButton(b.extId, b.buttonId, { location: "chatHeader", chatMid, square: kind === "square" })}>
-            {b.label}
-          </button>
-        ))}
-        {onOpenNotes && (
-          <button type="button" class="btn btn-ghost btn-small room-notes-btn" onClick={onOpenNotes}>
-            <Icon name="note" size={16} /> ノート
-          </button>
+        {headerMenu && (
+          <div class="room-header-menu msg-menu" role="menu" aria-label="その他の操作">
+            <button type="button" role="menuitem" onClick={() => void openMembers()}>
+              メンバー{chat?.memberCount != null && chat.type !== "user" ? `（${chat.memberCount}人）` : ""}
+            </button>
+            {chat?.type === "user" && (
+              <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); setProfileUser(userOf(chatMid)); }}>
+                プロフィール
+              </button>
+            )}
+            {onOpenNotes && (
+              <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); onOpenNotes(); }}>ノート</button>
+            )}
+            <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); toggleMuted(); }}>
+              {muted ? "通知をオンにする（この端末内のみ）" : "通知をオフにする（この端末内のみ）"}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setHeaderMenu(false);
+                void navigator.clipboard?.writeText(chatMid)
+                  .then(() => setNotice("chatMidをコピーしました"))
+                  .catch(() => setNotice(chatMid));
+              }}
+            >
+              chatMidをコピー
+            </button>
+          </div>
         )}
       </header>
 
-      <div class="room-scroll" ref={virtual.scrollRef}>
+      <div class="room-scroll content-area" ref={virtual.scrollRef} role="log" aria-label={`${title}のメッセージ`}>
         {error && <ErrorBox message={error} onRetry={() => void load()} />}
         {messages === null && <Spinner />}
         {cursor && (
@@ -491,30 +638,41 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           for (const r of m.reactions ?? []) reactionCounts.set(r.reaction, (reactionCounts.get(r.reaction) ?? 0) + 1);
           if (m.kind === "system") {
             return (
-              <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item">
-                {showDate && <div class="date-separator"><span>{formatDateLabel(m.createdAt)}</span></div>}
-                <div class="system-msg"><span>{m.text ?? ""}</span></div>
+              <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item" data-message-id={m.id} data-mid={m.fromMid}>
+                {showDate && <div class="date-separator date-wrap"><span class="date">{formatDateLabel(m.createdAt)}</span></div>}
+                <div class="system-msg system-message"><span class="text">{m.text ?? ""}</span></div>
               </div>
             );
           }
           return (
-            <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item">
-              {showDate && <div class="date-separator"><span>{formatDateLabel(m.createdAt)}</span></div>}
-              <div class={`msg-row ${own ? "own" : "other"}`}>
-                {!own && <Avatar name={nameOf(m.fromMid)} pictureUrl={avatarOf(m.fromMid)} size={36} />}
-                <div class="msg-col">
-                  {!own && (kind === "square" || chat?.type !== "user") && <div class="msg-sender">{nameOf(m.fromMid)}</div>}
+            <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item" data-message-id={m.id} data-mid={m.fromMid}>
+              {showDate && <div class="date-separator date-wrap"><span class="date">{formatDateLabel(m.createdAt)}</span></div>}
+              <div class={`msg-row message ${own ? "own reverse" : "other"}`} data-message-id={m.id} data-mid={m.fromMid}>
+                {!own && (
+                  <button type="button" class="msg-avatar button-profile" data-mid={m.fromMid}
+                    aria-label={`${nameOf(m.fromMid)}のプロフィール`}
+                    onClick={() => setProfileUser(userOf(m.fromMid))}>
+                    <Avatar name={nameOf(m.fromMid)} pictureUrl={avatarOf(m.fromMid)} size={36} mid={m.fromMid} />
+                  </button>
+                )}
+                <div class="msg-col content">
+                  {!own && (kind === "square" || chat?.type !== "user") && (
+                    <button type="button" class="msg-sender username button-username" data-mid={m.fromMid}
+                      onClick={() => setProfileUser(userOf(m.fromMid))}>
+                      {nameOf(m.fromMid)}
+                    </button>
+                  )}
                   <div class="msg-line">
                     {own && (
-                      <span class="msg-meta">
+                      <span class="msg-meta meta">
                         {m.readByCount != null && m.readByCount > 0 && (
                           <span class="read-count">{tt("chat.msg.read", "既読")}{m.readByCount > 1 ? ` ${m.readByCount}` : ""}</span>
                         )}
-                        <span class="msg-time">{formatTime(m.createdAt)}</span>
+                        <time class="msg-time send-time" dateTime={new Date(m.createdAt).toISOString()}>{formatTime(m.createdAt)}</time>
                         {m.e2eeState === "decrypted" && <LockIcon title="Letter Sealingで復号済み" />}
                       </span>
                     )}
-                    <div class={`bubble ${own ? "bubble-own" : "bubble-other"} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""} ${m.kind === "flex" && !m.unsent ? "bubble-flex" : ""}`}>
+                    <div class={`bubble content-inner ${own ? "bubble-own" : "bubble-other"} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""} ${m.kind === "flex" && !m.unsent ? "bubble-flex" : ""}`}>
                       {m.replyToId && (
                         <div class="reply-quote">
                           <span class="reply-quote-name">{quoted ? nameOf(quoted.fromMid) : "返信先"}</span>
@@ -524,8 +682,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                       {renderBody(m)}
                     </div>
                     {!own && (
-                      <span class="msg-meta">
-                        <span class="msg-time">{formatTime(m.createdAt)}</span>
+                      <span class="msg-meta meta">
+                        <time class="msg-time send-time" dateTime={new Date(m.createdAt).toISOString()}>{formatTime(m.createdAt)}</time>
                         {m.e2eeState === "decrypted" && <LockIcon title="Letter Sealingで復号済み" />}
                       </span>
                     )}
@@ -589,6 +747,18 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         </div>
       </div>
 
+      {!atBottom && (
+        <button
+          type="button"
+          class={`scroll-down-btn ${pendingNew > 0 ? "button-new-message" : "button-scroll-down"}`}
+          aria-label={pendingNew > 0 ? `新着${pendingNew}件へ移動` : "一番下へ移動"}
+          onClick={() => { stickBottomRef.current = true; setPendingNew(0); setAtBottom(true); virtual.scrollToBottom(); }}
+        >
+          {pendingNew > 0 ? <span class="new-message-label">新着 {pendingNew}件</span> : null}
+          <span aria-hidden="true">↓</span>
+        </button>
+      )}
+
       {notice && <div class="room-notice" role="alert">{notice}<button type="button" aria-label="閉じる" onClick={() => setNotice("")}><Icon name="close" size={16} /></button></div>}
 
       {picker !== "none" && (
@@ -619,39 +789,177 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         </div>
       )}
 
-      <div class="composer">
-        <button type="button" class={`btn btn-ghost composer-btn ${picker === "sticker" ? "active" : ""}`}
-          aria-label={tt("chat.btn.sticker", "スタンプ")} aria-expanded={picker === "sticker"}
-          onClick={() => setPicker(picker === "sticker" ? "none" : "sticker")}><Icon name="sticker" /></button>
-        <button type="button" class={`btn btn-ghost composer-btn ${picker === "emoji" ? "active" : ""}`}
-          aria-label={tt("chat.btn.emoji", "絵文字")} aria-expanded={picker === "emoji"}
-          onClick={() => setPicker(picker === "emoji" ? "none" : "emoji")}><Icon name="emoji" /></button>
-        <textarea
-          ref={textareaRef}
-          class="composer-input"
-          rows={1}
-          value={text}
-          placeholder={tt("chat.input.placeholder", "メッセージを入力")}
-          onInput={(e) => {
-            const el = e.currentTarget as HTMLTextAreaElement;
-            setText(el.value);
-            setCursorPos(el.selectionStart ?? el.value.length);
-          }}
-          onClick={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}
-          onKeyUp={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}
-          onKeyDown={onKeyDown}
-          onFocus={(e) => {
-            const el = e.currentTarget as HTMLTextAreaElement;
-            setTimeout(() => el.scrollIntoView({ block: "nearest" }), 250);
-          }}
-        />
-        <button type="button" class="btn btn-primary composer-send" disabled={!text.trim() || sending} onClick={() => void send()}>
-          {sending ? "送信中" : <><Icon name="send" size={16} /> 送信</>}
+      <div class="composer editor-area">
+        <div class="composer-actions action-group">
+          <button type="button" class={`btn btn-ghost composer-btn button-action ${picker === "sticker" ? "active" : ""}`}
+            aria-label={tt("chat.btn.sticker", "スタンプ")} aria-expanded={picker === "sticker"}
+            onClick={() => setPicker(picker === "sticker" ? "none" : "sticker")}><Icon name="sticker" /></button>
+          <button type="button" class={`btn btn-ghost composer-btn button-action ${picker === "emoji" ? "active" : ""}`}
+            aria-label={tt("chat.btn.emoji", "絵文字")} aria-expanded={picker === "emoji"}
+            onClick={() => setPicker(picker === "emoji" ? "none" : "emoji")}><Icon name="emoji" /></button>
+        </div>
+        <div class="textarea-wrap">
+          <textarea
+            ref={textareaRef}
+            class="composer-input textarea"
+            rows={1}
+            value={text}
+            placeholder={tt("chat.input.placeholder", "メッセージを入力")}
+            aria-label={tt("chat.input.placeholder", "メッセージを入力")}
+            onInput={(e) => {
+              const el = e.currentTarget as HTMLTextAreaElement;
+              setText(el.value);
+              setCursorPos(el.selectionStart ?? el.value.length);
+            }}
+            onClick={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}
+            onKeyUp={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}
+            onKeyDown={onKeyDown}
+            onFocus={(e) => {
+              const el = e.currentTarget as HTMLTextAreaElement;
+              setTimeout(() => el.scrollIntoView({ block: "nearest" }), 250);
+            }}
+          />
+        </div>
+        <button type="button" class="btn btn-primary composer-send" aria-label="送信" disabled={!text.trim() || sending} onClick={() => void send()}>
+          {sending ? "送信中" : <><Icon name="send" size={16} /> <span class="composer-send-label">送信</span></>}
         </button>
       </div>
       <div class="composer-hint">
         {ui.sendKey === "enter" ? "Enterで送信 / Shift+Enterで改行" : "Ctrl+Enterで送信 / Enterで改行"}
       </div>
+
+      {profileUser && (
+        <ProfileModal
+          user={profileUser}
+          onClose={() => setProfileUser(null)}
+        />
+      )}
+
+      {membersOpen && (
+        <PopupShell
+          title={`メンバー${memberList ? `（${memberList.length}人）` : ""}`}
+          onClose={() => setMembersOpen(false)}
+          footer={(
+            <button type="button" class="btn btn-outline button-cancel" onClick={() => setMembersOpen(false)}>閉じる</button>
+          )}
+        >
+          {memberList === null && <Spinner />}
+          {memberList !== null && memberList.length === 0 && (
+            <p class="muted">メンバー一覧を取得できませんでした。</p>
+          )}
+          <ul class="member-list">
+            {(memberList ?? []).map((member) => (
+              <li key={member.mid} data-mid={member.mid}>
+                <button
+                  type="button"
+                  class="member-row"
+                  aria-label={`${nameOf(member.mid)}のプロフィール`}
+                  onClick={() => { setMembersOpen(false); setProfileUser(userOf(member.mid)); }}
+                >
+                  <Avatar name={member.displayName} pictureUrl={member.pictureUrl} size={40} mid={member.mid} />
+                  <span class="member-row-main">
+                    <strong>{nameOf(member.mid)}</strong>
+                    {member.statusMessage && <span class="muted">{member.statusMessage}</span>}
+                  </span>
+                  {member.mid === profile.mid && <span class="profile-self-badge">自分</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </PopupShell>
+      )}
+
+      {mediaCurrent && (
+        <div class="popup-backdrop media-view-backdrop" onClick={() => setMediaId(null)}>
+          <div
+            class="media-viewer media-view popup"
+            role="dialog"
+            aria-modal="true"
+            aria-label="メディア表示"
+            data-message-id={mediaCurrent.id}
+            data-mid={mediaCurrent.fromMid}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header class="media-viewer-header view-control">
+              <div class="media-info">
+                <strong class="media-info-name name">{nameOf(mediaCurrent.fromMid)}</strong>
+                <time class="media-info-meta meta" dateTime={new Date(mediaCurrent.createdAt).toISOString()}>
+                  {formatDateLabel(mediaCurrent.createdAt)} {formatTime(mediaCurrent.createdAt)}
+                </time>
+              </div>
+              <span class="media-counter" aria-label={`${mediaItems.length}件中${mediaIndex + 1}件目`}>
+                {mediaIndex + 1} / {mediaItems.length}
+              </span>
+              <button type="button" class="popup-close button-close" aria-label="閉じる" onClick={() => setMediaId(null)}>
+                <Icon name="close" size={18} />
+              </button>
+            </header>
+            <div class="media-viewer-body media-view-inner">
+              <button
+                type="button"
+                class="media-nav button-prev"
+                aria-label="前のメディア"
+                disabled={mediaIndex <= 0}
+                onClick={() => setMediaId(mediaItems[mediaIndex - 1].id)}
+              >‹</button>
+              <div class="media-stage">
+                {mediaCurrent.kind === "sticker" && mediaCurrent.sticker ? (
+                  <img class="media-stage-img" src={mediaCurrent.sticker.imageUrl} alt="スタンプ" referrerPolicy="no-referrer" />
+                ) : mediaCurrent.media?.previewUrl ? (
+                  <img class="media-stage-img" src={mediaCurrent.media.previewUrl} alt={mediaCurrent.media.fileName ?? "画像"} referrerPolicy="no-referrer" />
+                ) : (
+                  <div class="media-stage-placeholder">
+                    <Icon name="mediaDefault" size={48} />
+                    <strong>{KIND_LABEL[mediaCurrent.kind] ?? mediaCurrent.kind}</strong>
+                    {mediaCurrent.media?.fileName && <span>{mediaCurrent.media.fileName}</span>}
+                    <span class="muted">
+                      {[formatSize(mediaCurrent.media?.size), formatDuration(mediaCurrent.media?.durationSec)].filter(Boolean).join(" / ")}
+                    </span>
+                    {conn.obsMode === "disabled"
+                      ? <span class="muted">OBS無効のためメディア本体を表示できません（設定 &gt; 接続設定で変更できます）</span>
+                      : <span class="muted">プレビューはありません。ダウンロードして確認してください。</span>}
+                  </div>
+                )}
+                {mediaCurrent.text && <p class="media-caption">{mediaCurrent.text}</p>}
+              </div>
+              <button
+                type="button"
+                class="media-nav button-next"
+                aria-label="次のメディア"
+                disabled={mediaIndex >= mediaItems.length - 1}
+                onClick={() => setMediaId(mediaItems[mediaIndex + 1].id)}
+              >›</button>
+            </div>
+            <div class="media-gallery gallery-list" role="listbox" aria-label="メディア一覧">
+              {mediaItems.map((item, i) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={i === mediaIndex}
+                  aria-label={`${i + 1}件目のメディア`}
+                  class={`media-thumb ${i === mediaIndex ? "active" : ""}`}
+                  onClick={() => setMediaId(item.id)}
+                >
+                  {item.sticker?.imageUrl || item.media?.previewUrl
+                    ? <img src={item.sticker?.imageUrl ?? item.media?.previewUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+                    : <span>{KIND_LABEL[item.kind] ?? item.kind}</span>}
+                </button>
+              ))}
+            </div>
+            <footer class="media-viewer-footer footer">
+              <div class="button-group">
+                <button type="button" class="btn btn-outline button-cancel" onClick={() => setMediaId(null)}>閉じる</button>
+                {(conn.obsMode !== "disabled" || mediaCurrent.kind === "sticker") && (
+                  <button type="button" class="btn btn-primary button-confirm" onClick={() => void download(mediaCurrent)}>
+                    ダウンロード
+                  </button>
+                )}
+              </div>
+            </footer>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

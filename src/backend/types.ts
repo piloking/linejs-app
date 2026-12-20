@@ -59,6 +59,10 @@ export interface ChatDto {
   lastMessageText?: string;
   lastMessageAt?: number;
   pinned?: boolean;
+  /** Notification muted (group/room: Chat.notificationDisabled). */
+  muted?: boolean;
+  /** Last message mentions the logged-in user (chatlistItem mention). */
+  mentioned?: boolean;
 }
 
 export type MessageKind =
@@ -129,7 +133,7 @@ export function applyChatSort(chats: ChatDto[], mode: ChatSortMode): ChatDto[] {
 }
 
 export interface SquareDto { mid: string; name: string; pictureUrl?: string; memberCount?: number }
-export interface SquareChatDto { mid: string; squareMid: string; name: string; unreadCount: number; lastMessageText?: string; lastMessageAt?: number }
+export interface SquareChatDto { mid: string; squareMid: string; name: string; unreadCount: number; lastMessageText?: string; lastMessageAt?: number; mentioned?: boolean }
 
 /** Note (ノート) scope: a group chat, or a Square chat. */
 export interface StickerPackageDto {

@@ -10,7 +10,7 @@ import { TalkRoom, type IncomingEvent } from "./ui/TalkRoom";
 import { SquareRoom, SquaresList } from "./ui/Square";
 import { NotesPage } from "./ui/Notes";
 import { Settings } from "./ui/Settings";
-import { Spinner, UnreadBadge } from "./ui/components";
+import { PopupShell, ProfileModal, Spinner, UnreadBadge } from "./ui/components";
 import { errText, tt } from "./ui/format";
 import { ExtensionHost } from "./extensions/host";
 import { createExtensionStore } from "./extensions/store";
@@ -40,6 +40,7 @@ export function App({ backend }: { backend: LineBackend }) {
     title: string; body?: string; extName: string; resolve: (ok: boolean) => void;
   } | null>(null);
   const [hiddenTabs, setHiddenTabs] = useState<Set<string>>(new Set());
+  const [ownProfileOpen, setOwnProfileOpen] = useState(false);
   const [nameOverrides, setNameOverrides] = useState<Map<string, string>>(new Map());
   const panelContainerRef = useRef<HTMLDivElement>(null);
   const themeByExtRef = useRef(new Map<string, Record<string, string>>());
@@ -348,23 +349,25 @@ export function App({ backend }: { backend: LineBackend }) {
         ))}
       </div>
       {confirmReq && (
-        <div class="ext-modal-backdrop" role="dialog" aria-modal="true" aria-label={confirmReq.title}>
-          <div class="ext-modal">
-            <h3>{confirmReq.title}</h3>
-            {confirmReq.body && <p class="ext-confirm-body">{confirmReq.body}</p>}
-            <p class="muted">拡張機能「{confirmReq.extName}」からの確認です。</p>
-            <div class="settings-actions">
-              <button type="button" class="btn btn-primary ext-touch-btn"
-                onClick={() => { confirmReq.resolve(true); setConfirmReq(null); }}>
-                OK
-              </button>
-              <button type="button" class="btn btn-ghost ext-touch-btn"
+        <PopupShell
+          title={confirmReq.title}
+          onClose={() => { confirmReq.resolve(false); setConfirmReq(null); }}
+          footer={(
+            <>
+              <button type="button" class="btn btn-outline ext-touch-btn button-cancel"
                 onClick={() => { confirmReq.resolve(false); setConfirmReq(null); }}>
                 キャンセル
               </button>
-            </div>
-          </div>
-        </div>
+              <button type="button" class="btn btn-primary ext-touch-btn button-confirm"
+                onClick={() => { confirmReq.resolve(true); setConfirmReq(null); }}>
+                OK
+              </button>
+            </>
+          )}
+        >
+          {confirmReq.body && <p class="ext-confirm-body">{confirmReq.body}</p>}
+          <p class="muted">拡張機能「{confirmReq.extName}」からの確認です。</p>
+        </PopupShell>
       )}
     </>
   );
@@ -468,27 +471,65 @@ export function App({ backend }: { backend: LineBackend }) {
 
   return (
     <div class={`app-shell ${roomOpen ? "room-open" : ""}`} data-theme={ui.theme} data-locale-tick={localeTick}>
-      <nav class="rail" aria-label="メインタブ">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            class={`rail-tab ${activeTab === t.id ? "active" : ""}`}
-            aria-current={activeTab === t.id ? "page" : undefined}
-            onClick={() => navigate(`#/${t.id}`)}
-          >
-            <span class="rail-icon" aria-hidden="true"><Icon name={t.icon} size={24} /></span>
-            <span class="rail-label">{t.label}</span>
-            {t.badge ? <UnreadBadge count={t.badge} /> : null}
-          </button>
-        ))}
+      <nav class="rail gnb" aria-label="メインナビゲーション">
+        <ul class="nav-list">
+          {tabs.filter((t) => t.id !== "settings").map((t) => (
+            <li key={t.id} class="nav-list-item">
+              <button
+                type="button"
+                class={`rail-tab button-action ${activeTab === t.id ? "active" : ""}`}
+                data-tooltip={t.label}
+                aria-label={t.badge ? `${t.label}（未読${t.badge}件）` : t.label}
+                aria-current={activeTab === t.id ? "page" : undefined}
+                onClick={() => navigate(`#/${t.id}`)}
+              >
+                <span class="rail-icon icon" aria-hidden="true"><Icon name={t.icon} size={24} /></span>
+                <span class="rail-label">{t.label}</span>
+                {t.badge ? <UnreadBadge count={t.badge} /> : null}
+              </button>
+            </li>
+          ))}
+        </ul>
         <div class="rail-spacer" />
-        <div class="rail-profile" title={profile.displayName}>
-          {profile.pictureUrl
-            ? <img class="avatar" src={profile.pictureUrl} alt="" width={36} height={36} referrerPolicy="no-referrer" />
-            : <span class="avatar avatar-fallback" style={{ width: 36, height: 36 }}>{profile.displayName.charAt(0)}</span>}
-        </div>
+        <ul class="nav-bottom-list">
+          {tabs.filter((t) => t.id === "settings").map((t) => (
+            <li key={t.id} class="nav-list-item">
+              <button
+                type="button"
+                class={`rail-tab button-action ${activeTab === t.id ? "active" : ""}`}
+                data-tooltip={t.label}
+                aria-label={t.label}
+                aria-current={activeTab === t.id ? "page" : undefined}
+                onClick={() => navigate(`#/${t.id}`)}
+              >
+                <span class="rail-icon icon" aria-hidden="true"><Icon name={t.icon} size={24} /></span>
+                <span class="rail-label">{t.label}</span>
+              </button>
+            </li>
+          ))}
+          <li class="nav-list-item rail-profile-item">
+            <button
+              type="button"
+              class="rail-profile button-action"
+              data-tooltip={profile.displayName}
+              data-mid={profile.mid}
+              aria-label={`${profile.displayName}のプロフィール`}
+              onClick={() => setOwnProfileOpen(true)}
+            >
+              {profile.pictureUrl
+                ? <img class="avatar thumbnail" src={profile.pictureUrl} alt="" width={36} height={36} referrerPolicy="no-referrer" />
+                : <span class="avatar avatar-fallback thumbnail" style={{ width: 36, height: 36 }} aria-hidden="true">{profile.displayName.charAt(0)}</span>}
+              <span class="rail-label">{profile.displayName}</span>
+            </button>
+          </li>
+        </ul>
       </nav>
+      {ownProfileOpen && (
+        <ProfileModal
+          user={{ ...profile, isSelf: true }}
+          onClose={() => setOwnProfileOpen(false)}
+        />
+      )}
 
       <div class="main-area">
         {!connected && <div class="connection-banner" role="alert">接続が切れています。再接続を待っています…</div>}

@@ -8,6 +8,7 @@ import { Avatar } from "./components";
 import { ExtensionsPage } from "./Extensions";
 import type { ExtensionHost } from "../extensions/host";
 import { errText, tt } from "./format";
+import { APP_VERSION } from "../version";
 
 interface Props {
   backend: LineBackend;
@@ -89,25 +90,28 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
   );
 
   return (
-    <section class="settings-page" aria-label={tt("chat.menu.settings", "設定")}>
-      <nav class="settings-nav" aria-label={tt("chat.menu.settings", "設定")}>
+    <section class="settings-page setting-popup" aria-label={tt("chat.menu.settings", "設定")}>
+      <nav class="settings-nav menu" aria-label={tt("chat.menu.settings", "設定")}>
         <h1>{tt("chat.menu.settings", "設定")}</h1>
-        {NAV.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            class={`${tab === item.id ? "active" : ""} ${item.id === "connection" ? "settings-nav-connection" : ""}`}
-            aria-current={tab === item.id ? "page" : undefined}
-            onClick={() => navigate(`#/settings/${item.id}`)}
-          >
-            {item.label()}
-          </button>
-        ))}
+        <ul class="settings-menu-list menu-list">
+          {NAV.map((item) => (
+            <li key={item.id} class="menu-list-item">
+              <button
+                type="button"
+                class={`button-menu ${tab === item.id ? "active" : ""} ${item.id === "connection" ? "settings-nav-connection" : ""}`}
+                aria-current={tab === item.id ? "page" : undefined}
+                onClick={() => navigate(`#/settings/${item.id}`)}
+              >
+                {item.label()}
+              </button>
+            </li>
+          ))}
+        </ul>
       </nav>
 
-      <div class="settings-body">
+      <div class="settings-body contents">
         {tab === "basic" && (
-          <div class="settings-pane">
+          <div class="settings-pane setting-group">
             <h2>{tt("setting.maintab.basicSetting", "基本設定")}</h2>
             {profile && (
               <div class="settings-profile">
@@ -148,7 +152,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
         )}
 
         {tab === "chats" && (
-          <div class="settings-pane">
+          <div class="settings-pane setting-group">
             <h2>{tt("setting.maintab.chat", "トーク")}</h2>
             {sendKeyField}
             <p class="muted">トーク背景・フォルダ等の公式設定は未対応です。</p>
@@ -156,7 +160,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
         )}
 
         {tab === "friends" && (
-          <div class="settings-pane">
+          <div class="settings-pane setting-group">
             <h2>{tt("setting.maintab.contact", "友だち管理")}</h2>
             <label class="check-row">
               <input type="checkbox" disabled />
@@ -168,7 +172,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
         )}
 
         {tab === "notifications" && (
-          <div class="settings-pane">
+          <div class="settings-pane setting-group">
             <h2>{tt("setting.maintab.alarm", "通知")}</h2>
             <label class="check-row">
               <input type="checkbox" checked={ui.notifications} onChange={(e) => onUiChange({ ...ui, notifications: (e.currentTarget as HTMLInputElement).checked })} />
@@ -185,7 +189,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
         )}
 
         {tab === "shortcuts" && (
-          <div class="settings-pane">
+          <div class="settings-pane setting-group">
             <h2>{tt("setting.shortcut.lable", "ショートカット")}</h2>
             {sendKeyField}
             <table class="shortcut-table">
@@ -199,12 +203,12 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
         )}
 
         {tab === "about_line" && (
-          <div class="settings-pane">
+          <div class="settings-pane setting-group">
             <h2>{tt("menu.menubar.line.about", "LINE情報")}</h2>
             <dl class="about-list">
               <dt>クライアント</dt><dd>linejs-app（Preact再実装、非公式）</dd>
               <dt>バックエンド</dt><dd>{backend.kind}</dd>
-              <dt>バージョン</dt><dd>0.1.1</dd>
+              <dt>バージョン</dt><dd>{APP_VERSION}</dd>
               {profile && (<><dt>ログイン中</dt><dd>{profile.displayName}（<span class="mono">{profile.mid}</span>）</dd></>)}
             </dl>
             <p class="muted">E2EE（Letter Sealing）の復号はlinejsバックエンドが担当し、UIは復号済みDTOのみを受け取ります。</p>
@@ -214,7 +218,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
         {tab === "extensions" && <ExtensionsPage host={extHost} />}
 
         {tab === "connection" && (
-          <div class="settings-pane">
+          <div class="settings-pane setting-group">
             <h2>接続設定</h2>
             <p class="muted">現在の有効エンドポイント: <span class="mono">{effectiveEndpoint(draft)}</span></p>
 
@@ -297,17 +301,19 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
 
             {saveError && <div class="error-box" role="alert">{saveError}</div>}
             {savedMsg && <div class="notice-box" role="status">{savedMsg}</div>}
-            <div class="settings-actions">
-              <button type="button" class="btn btn-primary" disabled={saving} onClick={() => void save()}>
-                {saving ? "保存中..." : tt("common.btn.save", "保存")}
-              </button>
-              {kindChanged && savedMsg && (
-                <button type="button" class="btn btn-outline" onClick={() => location.reload()}>再読み込み</button>
-              )}
-              <button type="button" class="btn btn-ghost" onClick={() => { setDraft(conn); setSavedMsg(""); setSaveError(""); }}>
-                {tt("common.btn.cancel", "キャンセル")}
-              </button>
-            </div>
+            <footer class="settings-footer footer">
+              <div class="button-group">
+                <button type="button" class="btn btn-outline button-cancel" onClick={() => { setDraft(conn); setSavedMsg(""); setSaveError(""); }}>
+                  {tt("common.btn.cancel", "キャンセル")}
+                </button>
+                {kindChanged && savedMsg && (
+                  <button type="button" class="btn btn-outline" onClick={() => location.reload()}>再読み込み</button>
+                )}
+                <button type="button" class="btn btn-primary button-confirm" disabled={saving} onClick={() => void save()}>
+                  {saving ? "保存中..." : tt("common.btn.save", "保存")}
+                </button>
+              </div>
+            </footer>
           </div>
         )}
       </div>

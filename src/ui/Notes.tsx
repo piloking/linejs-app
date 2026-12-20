@@ -177,14 +177,16 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                 />
               </label>
               {notice && <div class="error-box" role="alert">{notice}</div>}
-              <div class="settings-actions">
-                <button type="submit" class="btn btn-primary" disabled={busy || !formTitle.trim() || !formBody.trim()}>
-                  {busy ? "保存中..." : "保存"}
-                </button>
-                <button type="button" class="btn btn-outline" disabled={busy} onClick={back}>
-                  キャンセル
-                </button>
-              </div>
+              <footer class="settings-footer footer">
+                <div class="button-group">
+                  <button type="button" class="btn btn-outline button-cancel" disabled={busy} onClick={back}>
+                    キャンセル
+                  </button>
+                  <button type="submit" class="btn btn-primary button-confirm" disabled={busy || !formTitle.trim() || !formBody.trim()}>
+                    {busy ? "保存中..." : "保存"}
+                  </button>
+                </div>
+              </footer>
             </form>
           )}
         </div>

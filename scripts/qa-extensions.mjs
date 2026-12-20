@@ -6,6 +6,7 @@
 // Screenshots go to /tmp/linejs-app-qa/ (internal verification only).
 import { createServer } from "node:http";
 import { readFile, mkdir } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchQaBrowser } from "../../browser-ide/scripts/qa-browser.mjs";
@@ -50,8 +51,8 @@ async function installBundled(page, name) {
   await page.waitForSelector(".ext-page", { timeout: 10000 });
   const row = page.locator(".ext-row", { hasText: name }).first();
   await row.getByRole("button", { name: /インストール/ }).click();
-  await page.waitForSelector(".ext-modal", { timeout: 10000 });
-  const modalText = await page.locator(".ext-modal").innerText();
+  await page.waitForSelector(".popup[role=dialog]", { timeout: 10000 });
+  const modalText = await page.locator(".popup[role=dialog]").innerText();
   await page.getByRole("button", { name: /承認して/ }).click();
   await page.waitForSelector(".notice-box", { timeout: 10000 });
   return modalText;
@@ -100,9 +101,9 @@ async function installBundled(page, name) {
     await page.locator(".composer-input").fill("**太字** テスト");
     await page.getByRole("button", { name: "送信", exact: true }).click();
     // send-confirm: group has 5 members -> confirm dialog appears.
-    const confirmVisible = await page.locator(".ext-modal").waitFor({ timeout: 8000 }).then(() => true).catch(() => false);
+    const confirmVisible = await page.locator(".popup[role=dialog]").waitFor({ timeout: 8000 }).then(() => true).catch(() => false);
     check("send-confirm dialog for 5-member group", confirmVisible);
-    if (confirmVisible) await page.locator(".ext-modal").getByRole("button", { name: "OK" }).click();
+    if (confirmVisible) await page.locator(".popup[role=dialog]").getByRole("button", { name: "OK" }).click();
     await page.waitForSelector(".md-body strong", { timeout: 10000 });
     check("markdown rendered", true);
 
@@ -132,8 +133,8 @@ async function installBundled(page, name) {
     // Send another message and wait for the mock peers' read receipts.
     await page.locator(".composer-input").fill("既読テスト");
     await page.getByRole("button", { name: "送信", exact: true }).click();
-    const confirm2 = await page.locator(".ext-modal").waitFor({ timeout: 5000 }).then(() => true).catch(() => false);
-    if (confirm2) await page.locator(".ext-modal").getByRole("button", { name: "OK" }).click();
+    const confirm2 = await page.locator(".popup[role=dialog]").waitFor({ timeout: 5000 }).then(() => true).catch(() => false);
+    if (confirm2) await page.locator(".popup[role=dialog]").getByRole("button", { name: "OK" }).click();
     await page.waitForTimeout(3500);
 
     // read-users panel via chat header button.
@@ -287,13 +288,14 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 800 }
   if (!reachable) {
     console.log(`SKIP legy-mock section (${mockBase} unreachable)`);
   } else {
-    const bundle = await readFile(new URL("../dist-bookmarklet/linejs-app-0.1.0.js", import.meta.url));
+    const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+    const bundle = await readFile(new URL(`../dist-bookmarklet/linejs-app-${version}.js`, import.meta.url));
     const bundleServer = createServer((req, res) => {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "access-control-allow-origin": "*" });
       res.end(bundle);
     });
     await new Promise((r) => bundleServer.listen(0, "127.0.0.1", r));
-    const bundleUrl = `http://127.0.0.1:${bundleServer.address().port}/linejs-app-0.1.0.js`;
+    const bundleUrl = `http://127.0.0.1:${bundleServer.address().port}/linejs-app-${version}.js`;
     const { browser, page } = await launchQaBrowser({ viewport: { width: 1280, height: 800 } });
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));

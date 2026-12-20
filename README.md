@@ -77,6 +77,7 @@ npm test               # 単体テスト（legy-mock無しでも通る）
 cd ~/workspace/legy-mock-proxy && npm start   # http://127.0.0.1:8917
 cd ~/workspace/linejs-app && npm run build:bookmarklet
 node scripts/qa-display.mjs                   # /sn に注入してQRログイン〜送信〜設定まで確認
+node scripts/qa-ui-structure.mjs              # 全画面×3viewport横溢れ+GNB/プロフィール/メディア+legy-mock遷移
 LEGY_MOCK_URL=http://127.0.0.1:8917 npm run test:integration
 ```
 
@@ -215,6 +216,79 @@ CRXのインストール: Chromeはストア外CRXの通常インストールを
   - バンドル影響: bookmarklet bundle 1,888KB（gzip 478KB）。
     アイコン収録（icons.tsx約25KB）+ Flexライブラリが主な増加分。
 
+## 2026-12-20 追加（v0.3.0）
+
+公式LINE Chrome拡張UI構造の静的抽出
+（`~/workspace/line-chrome-ext-analysis/UI-STRUCTURE.md`: CSS Modules
+127モジュール/678クラス、画面別DOM階層、デザイントークン実測値）に
+基づき、UIを公式の構造・見た目へ寄せた。minor bumpの理由は
+画面構造・部品の追加（プロフィールモーダル、メディアビューア、
+GNB、新着ジャンプ等）で、互換を壊す変更は無いため。
+
+- **デザイントークン**: 公式実測値（文字 `#1f1f1f`、罫線
+  `#dfdfdf`/`#efefef`/`#c8c8c8`、補助文字 `#949494`/`#777`、
+  グリーン `#07b53b`/`#06c755`、自分側吹き出し `#c3f69d`、
+  リンク `#4270ed`、角丸 5px/17.5px/50%、フォント12〜14px
+  （`--size: 13px` / `--message-font-size: 14px`）、公式フォント
+  スタック）をCSS変数に反映。ライト既定が公式寄せ、ダークテーマと
+  着せ替え拡張（CSS変数上書き）は従来通り両立する。
+- **GNB風左端ナビ**（デスクトップ）: `nav.gnb > ul.nav-list /
+  ul.nav-bottom-list`、アイコンのみの64pxレール、hover/focusで
+  tooltip（`data-tooltip`）、未読バッジ、下部に設定+自分の
+  プロフィール。スマホ（≤760px）は現行の下部タブバー（ラベル表示）
+  を維持する。
+- **トーク/友だち/Square一覧**: 公式 `chatlistItem` /
+  `friendlistItem` 様式（thumbnail + info + title_box/name_box +
+  description + date + 未読バッジ）。ピン留め、メンバー数、
+  通知オフ（グループは `Chat.notificationDisabled` を
+  `ChatDto.muted` に反映）、メンション表示（最終メッセージの
+  自分宛メンション）、お気に入り表示を追加。友だち行クリックは
+  公式同様プロフィールモーダルを開き、トークは行内ボタン/モーダル
+  内アクションから開く。お気に入りは端末内localStorageのみで
+  サーバー同期はしない（モーダル内に明記）。
+- **トークルーム**: `chatroomHeader` 様式（名前+メンバー数ボタンで
+  メンバー一覧/プロフィール、アラーム、その他メニュー、ノート）、
+  メッセージ行（プロフィール画像/名前ボタン→プロフィール、
+  吹き出し、`meta` の read_count/send_time）、入力欄
+  （textarea_wrap + action_group + 送信ピル）。アラーム切替は
+  サーバーAPI未確認のため端末内表示のみで、その旨を通知表示する。
+  新着ジャンプ/スクロールダウンボタン（`button_new_message` /
+  `button_scroll_down` 様式、新着件数付き）を追加。
+- **プロフィールモーダル**: `profileModal` 様式
+  （background_area / info_area / name_box / description_box /
+  action_area / bottom_box、お気に入りボタン）。DTOで取れる範囲
+  （名前・ステータス・画像・mid・友だち状態）のみ表示し、
+  カバー画像・地域・誕生日等は表示しない。
+- **メディアビューア**: `mediaViewPopup` 様式（前後移動、件数、
+  送信者/日時情報、ギャラリー帯、キーボード←/→/Esc）。
+  読み込み済みメッセージ内の画像/動画/音声/ファイル/スタンプが対象。
+  OBS既定無効の制約は維持し、無効時はプレビュー表示のみで
+  ダウンロードボタンを出さない。
+- **共通骨格**: ポップアップを header/content/footer +
+  `button_cancel`/`button_confirm`（キャンセル→確定の順）に統一
+  （拡張インストール確認、拡張confirm、メンバー一覧、接続設定、
+  ノート編集）。設定画面は `settingPopup` 様式
+  （menu/menu_list/contents/setting_group）。
+- **アクセシビリティ/属性**: aria-label/role（dialog/log/tablist等）
+  を拡充し、メッセージ行に `data-message-id`/`data-mid`、一覧行・
+  アバター・プロフィールに `data-mid` を付与。focus-visible表示追加。
+- 独自機能（Square、ノート、拡張基盤・同梱拡張、スマホ折りたたみ、
+  仮想リスト、ソート切替、スタンプ/絵文字、Flex、mention/replacee、
+  履歴遡り、既読ユーザー等）は維持し、公式に無い画面も同じ
+  トークン・部品様式に統一した。
+- 見送り: フォルダタブ（フォルダ取得/設定API未確認）、
+  トークルームお知らせ・招待バナー（データ源なし）、別ウィンドウ化
+  （ブックマークレット/拡張パネル形態と競合）、日時指定送信・通報
+  （送信/通報API未確認）、VOOMタブ（実体未確認）、ファイル送信
+  モーダル（OBS方針依存）。いずれもAPI/データが確認でき次第の候補。
+- 検証: `npm test` 109 pass / 4 skip（統合はlegy-mock起動時4 pass）、
+  typecheck、headless Chrome QA
+  （`scripts/qa-ui-structure.mjs`: 全16画面×1280×800/390×844/
+  360×800で横溢れなし、GNB/プロフィール/メディア/メンバー/
+  スクロールダウン/ダーク、legy-mock QRログイン〜主要画面遷移・送信）、
+  既存 `qa-features.mjs` / `qa-extensions.mjs` も全pass。
+  bundle 1,920KB（gzip 486KB）。
+
 ## 既知の制限
 
 - OBSは既定無効（諦める）。独自proxy設定時のみ有効。共有proxyは既定にしない。
@@ -223,7 +297,7 @@ CRXのインストール: Chromeはストア外CRXの通常インストールを
   （有効tokenなしではgf/encと同一の404）。ホストは設定で変更可能。
 - push listenはfetch streaming依存。Safari等では再接続ループの可能性
   （polling fallback未実装）。
-- 友だち追加の実検索、メディアアップロードUI、画像ビューアは未実装。
+- 友だち追加の実検索、メディアアップロードUIは未実装。メディアビューアはプレビュー/スタンプ表示のみで、OBS無効時は本体取得不可。
 - Square / ノートは実サーバー未検証（上記）。Square履歴は
   `fetchSquareChatEvents` のBACKWARD走査で、実サーバーでの
   ページング挙動も未確認。

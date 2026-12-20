@@ -3,7 +3,7 @@ import { applyChatSort, type ChatDto, type ChatSortMode, type ProfileDto, type U
 import { useVirtualList } from "./virtual";
 import { Icon } from "./icons";
 import type { ExtensionHost } from "../extensions/host";
-import { Avatar, EmptyState, ErrorBox, SearchBox, Spinner, UnreadBadge, searchPlaceholder } from "./components";
+import { Avatar, EmptyState, ErrorBox, ProfileModal, SearchBox, Spinner, UnreadBadge, searchPlaceholder, useFavoriteFriends, type ProfileModalUser } from "./components";
 import { formatListTime, tt } from "./format";
 
 interface FriendsProps {
@@ -19,14 +19,16 @@ interface FriendsProps {
 
 export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpenChat, extHost, nameOverrides }: FriendsProps) {
   const [query, setQuery] = useState("");
+  const [profileUser, setProfileUser] = useState<ProfileModalUser | null>(null);
+  const favorites = useFavoriteFriends();
   const filtered = useMemo(() => {
     if (!friends) return [];
     const q = query.trim().toLowerCase();
     const list = q
       ? friends.filter((f) => f.displayName.toLowerCase().includes(q) || (f.statusMessage ?? "").toLowerCase().includes(q))
       : friends;
-    return [...list].sort((a, b) => a.displayName.localeCompare(b.displayName, "ja"));
-  }, [friends, query]);
+    return [...list].sort((a, b) => Number(favorites.has(b.mid)) - Number(favorites.has(a.mid)) || a.displayName.localeCompare(b.displayName, "ja"));
+  }, [friends, query, favorites]);
   const friendKeys = useMemo(() => filtered.map((f) => f.mid), [filtered]);
   const estimateFriend = useCallback(() => 72, []);
   const virtual = useVirtualList({ keys: friendKeys, estimateHeight: estimateFriend });
@@ -35,14 +37,20 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
     <section class="list-pane" aria-label={tt("menu.menubar.view.friend", "友だち")}>
       <header class="list-header"><h1>{tt("menu.menubar.view.friend", "友だち")}</h1></header>
       <SearchBox value={query} onInput={setQuery} placeholder={tt("desktop.friendssearch.title.friendssearch", "友だち検索")} />
-      <button type="button" class={`list-row profile-row ${activeMid === profile.mid ? "active" : ""}`} onClick={() => onOpenChat(profile.mid)}>
-        <Avatar name={profile.displayName} pictureUrl={profile.pictureUrl} size={52} />
-        <span class="list-row-main">
-          <span class="list-row-name">{profile.displayName}</span>
-          {profile.statusMessage && <span class="list-row-sub">{profile.statusMessage}</span>}
+      <button type="button" class={`list-row profile-row friendlist-item ${activeMid === profile.mid ? "active" : ""}`}
+        data-mid={profile.mid} aria-label={`${profile.displayName}のプロフィール`}
+        onClick={() => setProfileUser({ ...profile, isSelf: true })}>
+        <Avatar name={profile.displayName} pictureUrl={profile.pictureUrl} size={52} mid={profile.mid} />
+        <span class="list-row-main info">
+          <span class="list-row-name name-box"><strong>{profile.displayName}</strong></span>
+          {profile.statusMessage && <span class="list-row-sub description">{profile.statusMessage}</span>}
         </span>
       </button>
-      <div class="list-section-label">{tt("menu.menubar.view.friend", "友だち")} {friends ? friends.length : ""}</div>
+      <div class="list-section-label category-wrap">
+        <span class="category-title">{tt("menu.menubar.view.friend", "友だち")}</span>
+        {friends && <span class="category-count count">{friends.length}</span>}
+        {favorites.size > 0 && <span class="category-fav">お気に入り {[...favorites].filter((mid) => friends?.some((f) => f.mid === mid)).length}</span>}
+      </div>
       <div class="list-scroll" ref={virtual.scrollRef}>
         {error && <ErrorBox message={error} onRetry={onRetry} />}
         {!friends && !error && <Spinner />}
@@ -50,12 +58,16 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
         <div class="virtual-spacer" style={{ height: virtual.range.totalHeight }}>
           <div class="virtual-window" style={{ transform: `translateY(${virtual.range.offsetTop}px)` }}>
         {filtered.slice(virtual.range.start, virtual.range.end).map((f) => (
-          <div key={f.mid} ref={virtual.measureRef(f.mid)} class={`list-row ${activeMid === f.mid ? "active" : ""}`}>
-            <button type="button" class="list-row-button" onClick={() => onOpenChat(f.mid)}>
-              <Avatar name={f.displayName} pictureUrl={f.pictureUrl} />
-              <span class="list-row-main">
-                <span class="list-row-name">{nameOverrides?.get(f.mid) ?? f.displayName}</span>
-                {f.statusMessage && <span class="list-row-sub">{f.statusMessage}</span>}
+          <div key={f.mid} ref={virtual.measureRef(f.mid)} data-mid={f.mid} class={`list-row friendlist-item item ${activeMid === f.mid ? "active" : ""}`}>
+            <button type="button" class="list-row-button button-friendlist-item" aria-label={`${nameOverrides?.get(f.mid) ?? f.displayName}のプロフィール`}
+              onClick={() => setProfileUser({ ...f, displayName: nameOverrides?.get(f.mid) ?? f.displayName })}>
+              <Avatar name={f.displayName} pictureUrl={f.pictureUrl} size={48} mid={f.mid} />
+              <span class="list-row-main info">
+                <span class="list-row-name name-box">
+                  <strong>{nameOverrides?.get(f.mid) ?? f.displayName}</strong>
+                  {favorites.has(f.mid) && <span class="fav-mark" role="img" aria-label="お気に入り" title="お気に入り"><Icon name="heart" size={13} /></span>}
+                </span>
+                {f.statusMessage && <span class="list-row-sub description">{f.statusMessage}</span>}
               </span>
             </button>
             {(extHost?.buttonsFor("friendMenu") ?? []).map((b) => (
@@ -73,6 +85,9 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
           </div>
         </div>
       </div>
+      {profileUser && (
+        <ProfileModal user={profileUser} onClose={() => setProfileUser(null)} onOpenChat={onOpenChat} />
+      )}
     </section>
   );
 }
@@ -135,19 +150,26 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat }: Chat
           <div class="virtual-window" style={{ transform: `translateY(${virtual.range.offsetTop}px)` }}>
         {filtered.slice(virtual.range.start, virtual.range.end).map((c) => (
           <div key={c.mid} ref={virtual.measureRef(c.mid)} class="virtual-item">
-          <button type="button" class={`list-row list-row-button chat-row ${activeMid === c.mid ? "active" : ""}`} onClick={() => onOpenChat(c.mid)}>
-            <Avatar name={c.name} pictureUrl={c.pictureUrl} size={52} />
-            <span class="list-row-main">
-              <span class="list-row-name">
-                {c.pinned && <span class="pin-mark" title="ピン留め"><Icon name="pin" size={14} /></span>}
-                {c.name}
+          <button type="button" data-mid={c.mid}
+            class={`list-row list-row-button chat-row chatlist-item ${activeMid === c.mid ? "active" : ""}`}
+            aria-label={`${c.name}${c.unreadCount ? `、未読${c.unreadCount}件` : ""}${c.muted ? "、通知オフ" : ""}${c.mentioned ? "、メンションあり" : ""}`}
+            onClick={() => onOpenChat(c.mid)}>
+            <Avatar name={c.name} pictureUrl={c.pictureUrl} size={52} mid={c.mid} />
+            <span class="list-row-main info">
+              <span class="list-row-name title-box">
+                {c.pinned && <span class="pin-mark" role="img" aria-label="ピン留め" title="ピン留め"><Icon name="pin" size={14} /></span>}
+                <strong>{c.name}</strong>
                 {c.memberCount != null && c.type !== "user" && <span class="member-count">{c.memberCount}</span>}
+                {c.muted && <span class="mute-mark icon-mute" role="img" aria-label="通知オフ" title="通知オフ"><Icon name="mute" size={14} /></span>}
               </span>
-              {c.lastMessageText && <span class="list-row-sub">{c.lastMessageText}</span>}
+              <span class="list-row-sub description">
+                {c.mentioned && <span class="mention-mark mention" aria-hidden="true">@</span>}
+                {c.lastMessageText ?? ""}
+              </span>
             </span>
             <span class="list-row-side">
-              <span class="list-row-time">{formatListTime(c.lastMessageAt)}</span>
-              <UnreadBadge count={c.unreadCount} />
+              <time class="list-row-time date" dateTime={c.lastMessageAt ? new Date(c.lastMessageAt).toISOString() : undefined}>{formatListTime(c.lastMessageAt)}</time>
+              <span class="message-count"><UnreadBadge count={c.unreadCount} /></span>
             </span>
           </button>
           </div>

@@ -3,6 +3,7 @@
 // Screenshots go to /tmp/linejs-app-qa/ (internal verification only).
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { mkdirSync } from "node:fs";
 import { launchQaBrowser } from "../../browser-ide/scripts/qa-browser.mjs";
 
@@ -11,13 +12,14 @@ const shotDir = "/tmp/linejs-app-qa";
 mkdirSync(shotDir, { recursive: true });
 
 // Static server for the bookmarklet bundle (cross-origin script load is fine).
-const bundle = await readFile(new URL("../dist-bookmarklet/linejs-app-0.1.0.js", import.meta.url));
+const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const bundle = await readFile(new URL(`../dist-bookmarklet/linejs-app-${version}.js`, import.meta.url));
 const server = createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "access-control-allow-origin": "*" });
   res.end(bundle);
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
-const bundleUrl = `http://127.0.0.1:${server.address().port}/linejs-app-0.1.0.js`;
+const bundleUrl = `http://127.0.0.1:${server.address().port}/linejs-app-${version}.js`;
 
 const { browser, page } = await launchQaBrowser();
 const errors = [];

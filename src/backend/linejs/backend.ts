@@ -515,6 +515,7 @@ export class LinejsBackend implements LineBackend {
             : undefined,
           unreadCount: toNumber(box?.unreadCount) ?? 0,
           pinned: (toNumber(raw.favoriteTimestamp) ?? 0) > 0 || undefined,
+          muted: raw.notificationDisabled || undefined,
           ...(await this.#lastMessageSummary(raw.chatMid, box)),
         });
       }
@@ -557,12 +558,16 @@ export class LinejsBackend implements LineBackend {
   async #lastMessageSummary(
     chatMid: string,
     box: LINETypes.ExtendedMessageBox | undefined,
-  ): Promise<{ lastMessageText?: string; lastMessageAt?: number }> {
+  ): Promise<{ lastMessageText?: string; lastMessageAt?: number; mentioned?: boolean }> {
     const last = box?.lastMessages?.[0];
     if (!last) return {};
     try {
       const dto = await this.#toDto(chatMid, last);
-      return { lastMessageText: summarizeMessage(dto), lastMessageAt: dto.createdAt || undefined };
+      return {
+        lastMessageText: summarizeMessage(dto),
+        lastMessageAt: dto.createdAt || undefined,
+        mentioned: dto.decorations?.some((d) => d.mention?.self) || undefined,
+      };
     } catch {
       return { lastMessageAt: toNumber(last.createdTime) };
     }

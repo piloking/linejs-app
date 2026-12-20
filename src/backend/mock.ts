@@ -172,7 +172,7 @@ export class MockBackend implements LineBackend {
       { mid: "c-aoi", type: "user", name: "佐藤 葵", unreadCount: 2, pinned: true },
       { mid: "c-ken", type: "user", name: "鈴木 健", unreadCount: 0 },
       { mid: "c-misaki", type: "user", name: "高橋 美咲", unreadCount: 1 },
-      { mid: "c-group-dev", type: "group", name: "開発チーム", memberCount: 5, unreadCount: 3 },
+      { mid: "c-group-dev", type: "group", name: "開発チーム", memberCount: 5, unreadCount: 3, muted: true },
       { mid: "c-group-family", type: "group", name: "家族", memberCount: 4, unreadCount: 0 },
       { mid: "c-room-lunch", type: "room", name: "ランチ調整", memberCount: 3, unreadCount: 0 },
     ];
@@ -1049,6 +1049,7 @@ export class MockBackend implements LineBackend {
     if (!chat || !last) return;
     chat.lastMessageText = summaryText(last);
     chat.lastMessageAt = last.createdAt;
+    chat.mentioned = (this.messages.get(chatMid) ?? []).some((m) => m.decorations?.some((d) => d.mention?.self)) || undefined;
   }
 
   private refreshSquareSummary(squareChatMid: string): void {
@@ -1057,6 +1058,7 @@ export class MockBackend implements LineBackend {
     if (!chat || !last) return;
     chat.lastMessageText = summaryText(last);
     chat.lastMessageAt = last.createdAt;
+    chat.mentioned = (this.squareMessages.get(squareChatMid) ?? []).some((m) => m.decorations?.some((d) => d.mention?.self)) || undefined;
   }
 
   private beginLogin(): void {

@@ -1,14 +1,16 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
 import { tt } from "./format";
 import { Icon } from "./icons";
 
-export function Avatar({ name, pictureUrl, size = 44 }: { name: string; pictureUrl?: string; size?: number }) {
+export function Avatar({ name, pictureUrl, size = 44, mid }: { name: string; pictureUrl?: string; size?: number; mid?: string }) {
   const [broken, setBroken] = useState(false);
   const initial = (name || "?").trim().charAt(0).toUpperCase() || "?";
   if (pictureUrl && !broken) {
     return (
       <img
-        class="avatar"
+        class="avatar thumbnail"
+        data-mid={mid}
         style={{ width: size, height: size }}
         src={pictureUrl}
         alt=""
@@ -19,7 +21,7 @@ export function Avatar({ name, pictureUrl, size = 44 }: { name: string; pictureU
     );
   }
   return (
-    <span class="avatar avatar-fallback" style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
+    <span class="avatar avatar-fallback thumbnail" data-mid={mid} style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
       {initial}
     </span>
   );
@@ -27,16 +29,21 @@ export function Avatar({ name, pictureUrl, size = 44 }: { name: string; pictureU
 
 export function SearchBox({ value, onInput, placeholder }: { value: string; onInput: (v: string) => void; placeholder: string }) {
   return (
-    <div class="search-box">
-      <Icon name="search" size={16} />
-      <input
-        type="search"
-        value={value}
-        placeholder={placeholder}
-        onInput={(e) => onInput((e.currentTarget as HTMLInputElement).value)}
-      />
+    <div class="search-box search-input">
+      <label class="search-input-label">
+        <Icon name="search" size={16} />
+        <span class="blind">{placeholder}</span>
+        <input
+          class="input"
+          type="search"
+          value={value}
+          placeholder={placeholder}
+          aria-label={placeholder}
+          onInput={(e) => onInput((e.currentTarget as HTMLInputElement).value)}
+        />
+      </label>
       {value && (
-        <button type="button" class="search-clear" aria-label="クリア" onClick={() => onInput("")}><Icon name="close" size={14} /></button>
+        <button type="button" class="search-clear button-reset" aria-label="検索をクリア" onClick={() => onInput("")}><Icon name="close" size={14} /></button>
       )}
     </div>
   );
@@ -84,3 +91,188 @@ export function LockIcon({ title }: { title: string }) {
 }
 
 export const searchPlaceholder = () => tt("desktop.addchatpopup.placeholder.search", "検索");
+
+/* ---- Official-style popup skeleton (modal: header / content / footer,
+   footerButtonGroup button_cancel + button_confirm) ---- */
+export function PopupShell({ title, onClose, children, footer, wide }: {
+  title: string;
+  onClose: () => void;
+  children: ComponentChildren;
+  footer?: ComponentChildren;
+  wide?: boolean;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div class="popup-backdrop modal-wrap" onClick={onClose}>
+      <div
+        class={`popup modal ${wide ? "popup-wide" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header class="popup-header header">
+          <h2 class="popup-title title">{title}</h2>
+          <button type="button" class="popup-close button-close" aria-label="閉じる" onClick={onClose}>
+            <Icon name="close" size={18} />
+          </button>
+        </header>
+        <div class="popup-content content">{children}</div>
+        {footer && <footer class="popup-footer footer"><div class="button-group">{footer}</div></footer>}
+      </div>
+    </div>
+  );
+}
+
+/* ---- Favorite friends (local only; official profileModal
+   button_favorite + friendlist お気に入り category). The server-side
+   favorite state is not exposed by the adapter, so this never claims
+   to sync. ---- */
+const FAVORITE_KEY = "linejs-app:favoriteFriends";
+const FAVORITE_EVENT = "linejs-app:favorites-changed";
+
+export function loadFavoriteFriends(): Set<string> {
+  try {
+    const raw = localStorage.getItem(FAVORITE_KEY);
+    const list = raw ? (JSON.parse(raw) as unknown) : [];
+    return new Set(Array.isArray(list) ? list.filter((v): v is string => typeof v === "string") : []);
+  } catch { return new Set(); }
+}
+
+export function toggleFavoriteFriend(mid: string): Set<string> {
+  const next = loadFavoriteFriends();
+  if (next.has(mid)) next.delete(mid); else next.add(mid);
+  try { localStorage.setItem(FAVORITE_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
+  window.dispatchEvent(new Event(FAVORITE_EVENT));
+  return next;
+}
+
+export function useFavoriteFriends(): Set<string> {
+  const [favorites, setFavorites] = useState<Set<string>>(() => loadFavoriteFriends());
+  useEffect(() => {
+    const update = () => setFavorites(loadFavoriteFriends());
+    window.addEventListener(FAVORITE_EVENT, update);
+    window.addEventListener("storage", update);
+    return () => {
+      window.removeEventListener(FAVORITE_EVENT, update);
+      window.removeEventListener("storage", update);
+    };
+  }, []);
+  return favorites;
+}
+
+export interface ProfileModalUser {
+  mid: string;
+  displayName: string;
+  statusMessage?: string;
+  pictureUrl?: string;
+  isFriend?: boolean;
+  isSelf?: boolean;
+}
+
+/* profileModal-style profile: background_area / info_area (name_box,
+   description_box) / action_area / bottom_box. Only fields the DTOs
+   actually carry are shown (no cover image / region / birthday). */
+export function ProfileModal({ user, onClose, onOpenChat }: {
+  user: ProfileModalUser;
+  onClose: () => void;
+  onOpenChat?: (mid: string) => void;
+}) {
+  const favorites = useFavoriteFriends();
+  const [copied, setCopied] = useState(false);
+  const favorite = favorites.has(user.mid);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div class="popup-backdrop modal-wrap" onClick={onClose}>
+      <div
+        class="profile-modal modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${user.displayName}のプロフィール`}
+        data-mid={user.mid}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          class="profile-background background-area"
+          style={user.pictureUrl ? { backgroundImage: `url("${user.pictureUrl.replace(/"/g, "%22")}")` } : undefined}
+          aria-hidden="true"
+        />
+        <button type="button" class="popup-close button-close profile-close" aria-label="閉じる" onClick={onClose}>
+          <Icon name="close" size={18} />
+        </button>
+        {!user.isSelf && (
+          <button
+            type="button"
+            class={`profile-favorite button-favorite ${favorite ? "active" : ""}`}
+            aria-pressed={favorite}
+            aria-label={favorite ? "お気に入りから外す" : "お気に入りに追加"}
+            title={favorite ? "お気に入りから外す" : "お気に入りに追加"}
+            onClick={() => toggleFavoriteFriend(user.mid)}
+          >
+            <Icon name="heart" size={20} />
+          </button>
+        )}
+        <div class="profile-content content">
+          <div class="profile-info info-area">
+            <Avatar name={user.displayName} pictureUrl={user.pictureUrl} size={88} mid={user.mid} />
+            <div class="profile-name-box name-box">
+              <strong class="profile-name">{user.displayName}</strong>
+              {user.isSelf && <span class="profile-self-badge">自分</span>}
+              {favorite && <span class="profile-fav-badge">お気に入り</span>}
+            </div>
+            <div class="profile-description-box description-box">
+              {user.statusMessage
+                ? <p class="profile-status description">{user.statusMessage}</p>
+                : <p class="profile-status description muted">ステータスメッセージはありません</p>}
+            </div>
+          </div>
+          <div class="profile-actions action-area">
+            {onOpenChat && !user.isSelf && (
+              <button
+                type="button"
+                class="btn btn-primary profile-action button-action"
+                onClick={() => { onClose(); onOpenChat(user.mid); }}
+              >
+                <Icon name="chats" size={18} /> {tt("buddy.btn.chat", "トーク")}
+              </button>
+            )}
+            <button
+              type="button"
+              class="btn btn-outline profile-action button-action"
+              onClick={() => {
+                void navigator.clipboard?.writeText(user.mid)
+                  .then(() => setCopied(true))
+                  .catch(() => setCopied(false));
+              }}
+            >
+              {copied ? "midをコピーしました" : "midをコピー"}
+            </button>
+          </div>
+          <div class="profile-bottom bottom-box">
+            <dl class="profile-meta">
+              <dt>mid</dt>
+              <dd class="mono">{user.mid}</dd>
+              {!user.isSelf && (
+                <>
+                  <dt>友だち</dt>
+                  <dd>{user.isFriend ? "友だち" : "友だち一覧にいません"}</dd>
+                </>
+              )}
+            </dl>
+            <p class="muted profile-note">
+              お気に入りはこの端末内だけの表示です（サーバーには同期しません）。
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
