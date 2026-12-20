@@ -2,8 +2,10 @@
 //
 // Mapping basis: LINE Android 26.18.2 scheme router survey
 // (~/workspace/line-apk-census/LINE-URI.md). line:// hosts that have a
-// linejs-app surface become in-app routes; everything else (auth
-// approval au/*, channel permission allowCh, LIFF app/*, pay, VOOM
+// linejs-app surface become in-app routes; LIFF app/* opens the LIFF
+// overlay (extension: in-app iframe + bridge; bookmarklet: external
+// fallback dialog). Everything else (auth approval au/*, channel
+// permission allowCh, pay, VOOM
 // home/*, call, ...) is reported as unsupported and never opened —
 // in particular a sender-supplied link must not be able to drive a
 // login/channel approval or a payment. http/https opens in a new tab
@@ -12,14 +14,27 @@
 
 import { navigate } from "./router";
 
+export interface LiffLaunch {
+  liffId: string;
+  /** Extra path after the liffId (permanent-link style), if any. */
+  path?: string;
+  /** Query string (without "?") to carry to the endpoint, if any. */
+  query?: string;
+}
+
 export type LinkAction =
   | { kind: "external"; href: string }
+  | { kind: "liff"; launch: LiffLaunch }
   | { kind: "route"; path: string; notice?: string; prefillLineId?: string }
   | { kind: "draft"; text: string }
   | { kind: "notice"; message: string };
 
 export const PENDING_DRAFT_KEY = "linejs-app:pending-draft";
 export const PENDING_LINE_ID_KEY = "linejs-app:pending-line-id";
+/** window CustomEvent the app shell listens for to open the LIFF overlay. */
+export const OPEN_LIFF_EVENT = "linejs-app:open-liff";
+
+const LIFF_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{2,}$/;
 
 const MID_RE = /^[ucr][0-9a-f]{32}$/i;
 const SQUARE_CHAT_MID_RE = /^m[0-9a-f]{32}$/i;
@@ -87,7 +102,22 @@ function resolveLineUri(url: URL): LinkAction {
     case "logincallback":
     case "botuseagreement":
       return notice("認証・承認リンクはlinejs-appでは開きません");
-    case "app":
+    case "app": {
+      if (a && LIFF_ID_RE.test(a)) {
+        const targetUri = param("target_uri");
+        return {
+          kind: "liff",
+          launch: {
+            liffId: a,
+            path: segments.length > 1 ? `/${segments.slice(1).join("/")}` : undefined,
+            query: targetUri
+              ? new URLSearchParams({ "liff.state": targetUri }).toString()
+              : url.search.replace(/^\?/, "") || undefined,
+          },
+        };
+      }
+      return unsupported("LIFFアプリ");
+    }
     case "liff":
     case "picker":
       return unsupported("LIFFアプリ");
@@ -258,6 +288,21 @@ export function resolveLink(raw: string): LinkAction {
       return resolveLineUri(new URL(`line://ti/${segments.slice(1).join("/")}`));
     }
   }
+  if (url.hostname === "liff.line.me" || url.hostname === "miniapp.line.me") {
+    const segments = url.pathname.split("/").filter(Boolean).map((seg) => {
+      try { return decodeURIComponent(seg); } catch { return seg; }
+    });
+    if (segments[0] && LIFF_ID_RE.test(segments[0])) {
+      return {
+        kind: "liff",
+        launch: {
+          liffId: segments[0],
+          path: segments.length > 1 ? `/${segments.slice(1).join("/")}` : undefined,
+          query: url.search.replace(/^\?/, "") || undefined,
+        },
+      };
+    }
+  }
   return { kind: "external", href: url.href };
 }
 
@@ -285,6 +330,12 @@ export function handleLink(raw: string, onNotice?: (text: string) => void): void
       try { sessionStorage.setItem(PENDING_DRAFT_KEY, action.text); } catch { /* ignore */ }
       navigate("#/chats");
       onNotice?.("送信テキストを保持しました。トークを開くと入力欄に入ります（送信は手動）");
+      return;
+    }
+    case "liff": {
+      window.dispatchEvent(
+        new CustomEvent<LiffLaunch>(OPEN_LIFF_EVENT, { detail: action.launch }),
+      );
       return;
     }
     case "notice":

@@ -870,3 +870,14 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   .media-video, .media-audio { max-width: 72vw; }
   .media-loading { width: 60vw; }
 }
+
+/* LIFF overlay */
+.liff-overlay { position: fixed; inset: 0; z-index: 120; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.liff-panel { background: var(--bg); color: var(--text); border-radius: 12px; width: min(560px, 100%); height: min(760px, 100%); display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+.liff-header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.liff-header-sub { color: var(--muted); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.liff-body { padding: 18px; overflow: auto; }
+.liff-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+.liff-frame { flex: 1; width: 100%; border: 0; background: #fff; }
+.liff-confirm-body { white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow: auto; font-size: 12px; }
+.liff-scan-video { width: 100%; border-radius: 8px; background: #000; }

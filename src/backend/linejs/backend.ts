@@ -13,11 +13,12 @@
 import { BaseClient, continueRequest, type Device } from "@evex-dev/linejs/base";
 import { ShopService } from "@evex-dev/linejs/service";
 import type * as LINETypes from "@evex-dev/linejs-types";
-import { compareChatsByUnread } from "../types";
+import { compareChatsByUnread, LiffConsentRequiredError } from "../types";
 import type {
   BackendEvent,
   ChatDto,
   ConnectionSettings,
+  LiffViewDto,
   LineBackend,
   LoginEvents,
   MediaTransferOptions,
@@ -1104,6 +1105,37 @@ export class LinejsBackend implements LineBackend {
       this.#obsControl.signal = prevSignal;
       this.#obsControl.onProgress = prevProgress;
     };
+  }
+
+  async issueLiffView(liffId: string, chatMid?: string): Promise<LiffViewDto> {
+    const base = this.#requireReady();
+    try {
+      const res = await base.liff.issueLiffView({ liffId, chatMid });
+      return {
+        liffId: res.liffId || liffId,
+        url: res.view.url,
+        appName: res.view.appName || undefined,
+        accessToken: res.accessToken,
+        idToken: res.idToken || undefined,
+        contextToken: res.contextToken || undefined,
+        featureToken: res.featureToken || undefined,
+        scopes: res.scopes ?? [],
+        features: (res.features ?? []).map(Number),
+        channelId: res.channelId || undefined,
+      };
+    } catch (e) {
+      // Consent is never performed silently: surface it so the UI can
+      // ask the user and open the consent page explicitly.
+      const data = (e as { data?: { liffException?: { code?: string; payload?: { consentRequired?: { channelId?: string; consentUrl?: string } } } } }).data;
+      const ex = data?.liffException;
+      if (ex?.code === "CONSENT_REQUIRED") {
+        throw new LiffConsentRequiredError(
+          ex.payload?.consentRequired?.consentUrl,
+          ex.payload?.consentRequired?.channelId,
+        );
+      }
+      throw e;
+    }
   }
 
   async downloadMedia(message: MessageDto, options?: MediaTransferOptions): Promise<Blob> {

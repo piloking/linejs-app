@@ -85,11 +85,10 @@ describe("resolveLink", () => {
     expect(resolveLink("line://share?text=hi")).toEqual({ kind: "draft", text: "hi" });
   });
 
-  it("auth/approval/LIFF/pay/call links are never opened", () => {
+  it("auth/approval/pay/call links are never opened", () => {
     for (const raw of [
       "line://au/q/secret",
       "line://allowCh?channelId=1&shouldIssueChannelToken=true",
-      "line://app/1234567890-abcdefgh",
       "line://pay/transfer",
       "line://call/dialpad",
       "line://home/profile",
@@ -117,5 +116,19 @@ describe("resolveLink", () => {
       kind: "external",
       href: "https://line.me/S/sticker/777",
     });
+  });
+});
+
+describe("LIFF links", () => {
+  it("line://app/<liffId> and liff.line.me resolve to a LIFF launch", () => {
+    expect(resolveLink("line://app/1234567890-abcdefgh")).toEqual({
+      kind: "liff",
+      launch: { liffId: "1234567890-abcdefgh", path: undefined, query: undefined },
+    });
+    expect(resolveLink("https://liff.line.me/1234567890-abcdefgh/path?x=1")).toEqual({
+      kind: "liff",
+      launch: { liffId: "1234567890-abcdefgh", path: "/path", query: "x=1" },
+    });
+    expect(resolveLink("line://picker?liffId=x").kind).toBe("notice");
   });
 });

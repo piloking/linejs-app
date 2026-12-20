@@ -318,7 +318,7 @@ minor bumpの理由はOBSメディア送受信と拡張版の直接通信とい�
   基づきアプリ内遷移へ変換する（nv/*タブ、ti/pトーク/友だち追加、
   square/group/ノート、msg/text・shareは入力欄へ事前入力のみで
   自動送信しない、stickerは公式Webショップ）。認証・承認
-  （au/*・allowCh）、LIFF（app/*）、決済、通話、VOOM等は未対応表示で
+  （au/*・allowCh）、決済、通話、VOOM等は未対応表示で
   開かない。javascript:/data:等も開かない。Flexの
   message/postbackは従来通り送信しない（送信者のFlexが自分として
   動作するのを防ぐため）。`line.me/R/*`・`/S/sticker/*`・`/ti/*`
@@ -331,6 +331,43 @@ minor bumpの理由はOBSメディア送受信と拡張版の直接通信とい�
 - **実サーバー未検証**: OBSの実仕様（大容量上限、encrypted access
   token要否、Square reqseqの実挙動）、legy-jp/enc受理、
   実Chromeでの拡張動作・ホスト権限プロンプト。
+
+## 2026-12-20 追加（v0.5.0）
+
+minor bumpの理由はLIFF内蔵表示という機能追加のため。
+
+- **LIFF内蔵表示（Chrome拡張版）**: `line://app/<liffId>` /
+  `https://liff.line.me/<liffId>` リンク（メッセージ/Flex内）から起動。
+  ユーザー確認→`issueLiffView`（/LIFF1、linejs利用）で
+  view.url/accessToken/idToken/contextToken/featureToken/scopesを取得
+  →エンドポイントoriginとスコープを表示→確認後に表示。
+  同意必須（CONSENT_REQUIRED）は自動同意せず、同意画面を開く導線を出す。
+- **表示とブリッジ**: iframeへhashでトークンを渡しSDKをin-client認識させる。
+  `window._liff` ブリッジ（`extension/liff-bridge.js`）は
+  `chrome.scripting.registerContentScripts`（MAIN world）で
+  エンドポイントoriginにだけ注入し、閉じたら解除。
+  iframe埋め込みヘッダ（X-Frame-Options/CSP）は
+  `declarativeNetRequestWithHostAccess` の動的ルールで
+  自タブ＋そのoriginのsub_frameに限って除去し、閉じたら削除。
+  ホスト権限は表示時にそのoriginだけ `chrome.permissions.request`。
+  追加permissionsは `scripting` と
+  `declarativeNetRequestWithHostAccess` のみ（上記用途限定）。
+- **ブリッジAPI範囲**: closeWindow / openWindow（外部遷移は確認付き）/
+  scanCode・scanCodeV2（getUserMedia+BarcodeDetector、カメラ権限は
+  ブラウザ確認）に対応。calendar / iap / shareTargetPicker（ブリッジ分）/
+  ショートカット等は明示エラー応答。featureToken不一致は拒否。
+  fetch系API（getProfile/sendMessages等）はSDKがapi.line.meを直接叩く。
+  ただし送信系fetch（message/v3/share・shareTargetPicker）はブリッジが
+  捕捉してユーザー確認を挟み、拒否時は送信しない。
+  トークンはログ・永続化しない。LIFF frameから本体token/E2EE鍵には触れない。
+  複数LIFFは同時に1つ（新規起動で置換）。
+- **ブックマークレット版**: 内蔵表示不可のため外部ブラウザモード
+  （liff.line.meを新規タブ）へのフォールバックをダイアログで明示。
+  トークン発行はしない。
+- **実サーバー未検証**: 実liffIdでのissueLiffView・同意フロー・
+  エンドポイント埋め込み可否・SDK実動作・api.line.meのCORS、
+  実Chromeでの注入/DNR/権限プロンプト。legy-mock-proxyの
+  issueLiffView mock＋テストLIFFページ相手にQA済み。
 
 ## 既知の制限
 

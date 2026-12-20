@@ -33,7 +33,13 @@ const extensionDir = resolve(repoRoot, argValue("--extension") ?? "extension");
 const outDir = resolve(repoRoot, argValue("--out") ?? "dist-extension");
 const skipBuild = process.argv.includes("--skip-build");
 
-const REQUIRED_PERMISSIONS = ["storage", "notifications", "downloads", "system.display"];
+// scripting + declarativeNetRequestWithHostAccess are for LIFF in-app
+// display only (bridge injection + framing-header strip, scoped to the
+// LIFF endpoint origin at runtime; see src/ui/Liff.tsx).
+const REQUIRED_PERMISSIONS = [
+  "storage", "notifications", "downloads", "system.display",
+  "scripting", "declarativeNetRequestWithHostAccess",
+];
 const ALLOWED_HOST_SUFFIXES = [
   "legy.line-apps.com",
   "legy-jp.line-apps.com",
@@ -104,11 +110,14 @@ for (const p of REQUIRED_PERMISSIONS) {
 
 const hostPermissions = manifest.host_permissions ?? [];
 if (hostPermissions.length === 0) errors.push("host_permissions is required");
-// optional_host_permissions is only for user-configured endpoints/proxy,
-// requested at runtime via chrome.permissions.request (never default).
+// optional_host_permissions is only for user-configured endpoints/proxy
+// and LIFF endpoint origins, requested at runtime via
+// chrome.permissions.request (never default). http is localhost-only
+// (legy-mock-proxy development).
+const ALLOWED_OPTIONAL = ["https://*/*", "http://127.0.0.1/*", "http://localhost/*"];
 for (const pattern of manifest.optional_host_permissions ?? []) {
-  if (pattern !== "https://*/*") {
-    errors.push(`optional_host_permissions must be exactly https://*/*: ${pattern}`);
+  if (!ALLOWED_OPTIONAL.includes(pattern)) {
+    errors.push(`optional_host_permissions not in allowlist: ${pattern}`);
   }
 }
 for (const pattern of hostPermissions) {
@@ -134,6 +143,9 @@ for (const file of referenced) {
   if (!existsSync(join(outDir, file))) {
     errors.push(`manifest references missing file: ${file}`);
   }
+}
+if (!existsSync(join(outDir, "liff-bridge.js"))) {
+  errors.push("liff-bridge.js (LIFF bridge content script) missing in output");
 }
 if (!existsSync(join(outDir, "index.html"))) {
   errors.push("index.html (app page) missing in output");

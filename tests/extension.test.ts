@@ -19,7 +19,11 @@ describe("extension manifest", () => {
     expect(manifest.background.service_worker).toBe("service-worker.js");
     expect(manifest.action).toBeTruthy();
     expect([...manifest.permissions].sort()).toEqual(
-      ["downloads", "notifications", "storage", "system.display"].sort(),
+      [
+        "downloads", "notifications", "storage", "system.display",
+        // LIFF in-app display: bridge injection + framing-header strip.
+        "scripting", "declarativeNetRequestWithHostAccess",
+      ].sort(),
     );
     expect(manifest.host_permissions).not.toContain("*://*/*");
     for (const pattern of manifest.host_permissions) {
@@ -37,8 +41,12 @@ describe("extension manifest", () => {
     ]) {
       expect(manifest.host_permissions).toContain(`https://${host}/*`);
     }
-    // Custom endpoints/proxy are optional, requested at save time only.
-    expect(manifest.optional_host_permissions).toEqual(["https://*/*"]);
+    // Custom endpoints/proxy/LIFF origins are optional, requested at
+    // runtime only; http is localhost-only for mock development.
+    expect(manifest.optional_host_permissions).toEqual([
+      "https://*/*", "http://127.0.0.1/*", "http://localhost/*",
+    ]);
+    expect(existsSync(join(repoRoot, "extension/liff-bridge.js"))).toBe(true);
   });
 
   it("referenced files exist under extension/", () => {

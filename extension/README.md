@@ -45,3 +45,12 @@ Chrome の `chrome://extensions` でデベロッパーモードを有効にし�
 | `linejs-app:cache-sticker` | `{ url }`（stickershop のみ） |
 | `linejs-app:cache-stickers` | `{ urls }` |
 | `linejs-app:open-panel` | `{}` |
+
+## LIFF内蔵表示（v0.5.0）
+
+`scripting` と `declarativeNetRequestWithHostAccess` はLIFF表示専用。
+LIFFエンドポイントoriginへのホスト権限は表示時に
+`chrome.permissions.request` で取得し、そのoriginにだけ
+`liff-bridge.js`（window._liffブリッジ）をMAIN worldで注入、
+自タブ＋そのoriginのsub_frameに限ってX-Frame-Options/CSPを除去する。
+LIFFを閉じると注入・ルールとも解除する。

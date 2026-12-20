@@ -225,6 +225,37 @@ export interface SendOptions {
   lineEmojis?: { productId: string; sticonId: string }[];
 }
 
+/**
+ * LIFF view issued by /LIFF1 issueLiffView. Tokens are for the LIFF
+ * app only (hash hand-off to its endpoint); never log or persist them.
+ */
+export interface LiffViewDto {
+  liffId: string;
+  /** LIFF endpoint URL (view.url). */
+  url: string;
+  appName?: string;
+  accessToken: string;
+  idToken?: string;
+  contextToken?: string;
+  featureToken?: string;
+  scopes: string[];
+  /** Numeric feature flags from the server (mapping unverified). */
+  features: number[];
+  channelId?: string;
+}
+
+/** issueLiffView requires user consent (CONSENT_REQUIRED). */
+export class LiffConsentRequiredError extends Error {
+  consentUrl?: string;
+  channelId?: string;
+  constructor(consentUrl?: string, channelId?: string) {
+    super("LIFFアプリの利用には同意が必要です");
+    this.name = "LiffConsentRequiredError";
+    this.consentUrl = consentUrl;
+    this.channelId = channelId;
+  }
+}
+
 export interface LineBackend {
   readonly kind: "linejs" | "mock";
   applySettings(settings: ConnectionSettings): Promise<void>;
@@ -262,6 +293,8 @@ export interface LineBackend {
   createNoteComment(scope: NoteScope, postId: string, text: string): Promise<NoteCommentDto>;
   likeNote(scope: NoteScope, postId: string): Promise<NoteDto>;
   unlikeNote(scope: NoteScope, postId: string): Promise<NoteDto>;
+  /** Issue a LIFF view (endpoint URL + tokens) for in-app display. */
+  issueLiffView(liffId: string, chatMid?: string): Promise<LiffViewDto>;
   downloadMedia(message: MessageDto, options?: MediaTransferOptions): Promise<Blob>;
   uploadMedia(chatMid: string, file: File, options?: MediaTransferOptions): Promise<MessageDto>;
   subscribe(handler: (event: BackendEvent) => void): () => void;

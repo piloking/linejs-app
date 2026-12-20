@@ -9,6 +9,7 @@ import {
   type BackendEvent,
   type ChatDto,
   type ConnectionSettings,
+  type LiffViewDto,
   type LineBackend,
   type LoginEvents,
   type MediaTransferOptions,
@@ -882,6 +883,25 @@ export class MockBackend implements LineBackend {
   }
 
   // ---- OBS media ----------------------------------------------------------
+
+  async issueLiffView(liffId: string, chatMid?: string): Promise<LiffViewDto> {
+    const endpoint = this.settings.endpoint;
+    const base = endpoint.startsWith("http")
+      ? endpoint.replace(/\/$/, "")
+      : "http://127.0.0.1:8917";
+    return {
+      liffId,
+      url: `${base}/liff-app/${encodeURIComponent(liffId)}`,
+      appName: "モックLIFF",
+      accessToken: `mock-liff-access-${liffId}`,
+      idToken: "mock-liff-id-token",
+      contextToken: chatMid ? `mock-liff-context-${chatMid}` : undefined,
+      featureToken: "mock-liff-feature-token",
+      scopes: ["profile", "chat_message.write"],
+      features: [],
+      channelId: "mock-channel",
+    };
+  }
 
   async downloadMedia(message: MessageDto, options?: MediaTransferOptions): Promise<Blob> {
     this.requireReady();

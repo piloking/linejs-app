@@ -1,0 +1,561 @@
+// LIFF in-app display (extension build) + external fallback
+// (bookmarklet build).
+//
+// Flow: user confirms -> backend.issueLiffView (/LIFF1) -> endpoint
+// origin/scopes shown -> user confirms display -> extension requests
+// host permission for the endpoint origin only, registers the
+// window._liff bridge content script (extension/liff-bridge.js, MAIN
+// world) and a tab-scoped declarativeNetRequest rule that strips
+// X-Frame-Options/CSP for that origin's sub_frame loads -> iframe with
+// tokens in the hash (access_token/context_token/feature_token) so the
+// LIFF SDK runs in-client. Bridge calls are answered here; sending
+// fetches from the SDK are held for confirmation by the bridge script.
+// Tokens are never logged or persisted; the LIFF frame cannot reach
+// the linejs-app session token or E2EE keys (cross-origin iframe, no
+// shared storage). One LIFF at a time; closing unregisters everything.
+
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import {
+  LiffConsentRequiredError,
+  type LiffViewDto,
+  type LineBackend,
+} from "../backend/types";
+import { isExtensionRuntime } from "../state/runtime";
+import type { LiffLaunch } from "./links";
+import { PopupShell, Spinner } from "./components";
+import { errText } from "./format";
+
+const BRIDGE_SCRIPT_ID = "linejs-app-liff-bridge";
+const DNR_RULE_ID = 9101;
+
+interface ChromeLiffLike {
+  permissions?: {
+    contains?: (q: { origins: string[] }) => Promise<boolean>;
+    request?: (q: { origins: string[] }) => Promise<boolean>;
+  };
+  scripting?: {
+    registerContentScripts?: (scripts: unknown[]) => Promise<void>;
+    unregisterContentScripts?: (filter: { ids: string[] }) => Promise<void>;
+  };
+  declarativeNetRequest?: {
+    updateDynamicRules?: (options: {
+      removeRuleIds?: number[];
+      addRules?: unknown[];
+    }) => Promise<void>;
+  };
+  tabs?: { getCurrent?: () => Promise<{ id?: number } | undefined> };
+}
+
+const chromeLike = (): ChromeLiffLike | undefined =>
+  (globalThis as { chrome?: ChromeLiffLike }).chrome;
+
+/** Build the iframe URL: endpoint + launch path/query + token hash. */
+export function buildLiffIframeUrl(view: LiffViewDto, launch: LiffLaunch): string {
+  const url = new URL(view.url);
+  if (launch.path) {
+    url.pathname = `${url.pathname.replace(/\/$/, "")}${launch.path}`;
+  }
+  if (launch.query) {
+    for (const [k, v] of new URLSearchParams(launch.query)) {
+      url.searchParams.set(k, v);
+    }
+  }
+  const hash = new URLSearchParams();
+  hash.set("access_token", view.accessToken);
+  if (view.contextToken) hash.set("context_token", view.contextToken);
+  if (view.featureToken) hash.set("feature_token", view.featureToken);
+  if (view.idToken) hash.set("id_token", view.idToken);
+  url.hash = hash.toString();
+  return url.toString();
+}
+
+type Phase =
+  | { name: "confirm" }
+  | { name: "issuing" }
+  | { name: "ready"; view: LiffViewDto; origin: string }
+  | { name: "starting"; view: LiffViewDto; origin: string }
+  | { name: "open"; view: LiffViewDto; origin: string; iframeUrl: string }
+  | { name: "consent"; consentUrl?: string }
+  | { name: "error"; message: string };
+
+interface ConfirmRequest {
+  title: string;
+  body: string;
+  resolve: (ok: boolean) => void;
+}
+
+export function LiffOverlay({
+  backend,
+  launch,
+  chatMid,
+  onClose,
+  extensionOverride,
+}: {
+  backend: LineBackend;
+  launch: LiffLaunch;
+  chatMid?: string;
+  onClose: () => void;
+  /** Test hook: force extension/bookmarklet form. App never passes it. */
+  extensionOverride?: boolean;
+}) {
+  const extension = extensionOverride ?? isExtensionRuntime();
+  const [phase, setPhase] = useState<Phase>({ name: "confirm" });
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [scanReq, setScanReq] = useState<{
+    resolve: (value: string | null) => void;
+  } | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const viewRef = useRef<LiffViewDto | null>(null);
+  const originRef = useRef<string>("");
+  const cleanedRef = useRef(false);
+
+  const cleanupExtension = useCallback(async () => {
+    if (cleanedRef.current) return;
+    cleanedRef.current = true;
+    const chrome = chromeLike();
+    try {
+      await chrome?.scripting?.unregisterContentScripts?.({ ids: [BRIDGE_SCRIPT_ID] });
+    } catch { /* not registered */ }
+    try {
+      await chrome?.declarativeNetRequest?.updateDynamicRules?.({
+        removeRuleIds: [DNR_RULE_ID],
+      });
+    } catch { /* no rule */ }
+  }, []);
+
+  const close = useCallback(() => {
+    void cleanupExtension();
+    onClose();
+  }, [cleanupExtension, onClose]);
+
+  useEffect(() => () => { void cleanupExtension(); }, [cleanupExtension]);
+
+  const askConfirm = useCallback(
+    (title: string, body: string) =>
+      new Promise<boolean>((resolve) => setConfirmReq({ title, body, resolve })),
+    [],
+  );
+
+  const issue = async () => {
+    setPhase({ name: "issuing" });
+    try {
+      const view = await backend.issueLiffView(launch.liffId, chatMid);
+      viewRef.current = view;
+      const origin = new URL(view.url).origin;
+      originRef.current = origin;
+      setPhase({ name: "ready", view, origin });
+    } catch (e) {
+      if (e instanceof LiffConsentRequiredError) {
+        setPhase({ name: "consent", consentUrl: e.consentUrl });
+      } else {
+        setPhase({ name: "error", message: errText(e) });
+      }
+    }
+  };
+
+  const startDisplay = async (view: LiffViewDto, origin: string) => {
+    setPhase({ name: "starting", view, origin });
+    const chrome = chromeLike();
+    try {
+      const pattern = `${origin}/*`;
+      const already = await chrome?.permissions?.contains?.({ origins: [pattern] })
+        .catch(() => false);
+      if (!already) {
+        const granted = await chrome?.permissions?.request?.({ origins: [pattern] });
+        if (!granted) {
+          setPhase({
+            name: "error",
+            message: `LIFFエンドポイント（${origin}）へのホスト権限が許可されなかったため、内蔵表示できません。`,
+          });
+          return;
+        }
+      }
+      cleanedRef.current = false;
+      // Bridge injection for this origin only, while the LIFF is open.
+      await chrome?.scripting?.unregisterContentScripts?.({ ids: [BRIDGE_SCRIPT_ID] })
+        .catch(() => {});
+      await chrome?.scripting?.registerContentScripts?.([{
+        id: BRIDGE_SCRIPT_ID,
+        matches: [pattern],
+        js: ["liff-bridge.js"],
+        runAt: "document_start",
+        world: "MAIN",
+        allFrames: true,
+        persistAcrossSessions: false,
+      }]);
+      // Strip framing headers for this tab + origin sub_frame loads only.
+      const tab = await chrome?.tabs?.getCurrent?.().catch(() => undefined);
+      await chrome?.declarativeNetRequest?.updateDynamicRules?.({
+        removeRuleIds: [DNR_RULE_ID],
+        addRules: [{
+          id: DNR_RULE_ID,
+          priority: 1,
+          action: {
+            type: "modifyHeaders",
+            responseHeaders: [
+              { header: "x-frame-options", operation: "remove" },
+              { header: "content-security-policy", operation: "remove" },
+            ],
+          },
+          condition: {
+            urlFilter: `|${origin}/`,
+            resourceTypes: ["sub_frame"],
+            ...(tab?.id !== undefined ? { tabIds: [tab.id] } : {}),
+          },
+        }],
+      });
+      setPhase({
+        name: "open",
+        view,
+        origin,
+        iframeUrl: buildLiffIframeUrl(view, launch),
+      });
+    } catch (e) {
+      setPhase({ name: "error", message: errText(e) });
+    }
+  };
+
+  // Bridge host: answer window._liff calls relayed by liff-bridge.js.
+  useEffect(() => {
+    if (phase.name !== "open") return;
+    const respond = (apiName: string, callbackId: unknown, data?: unknown, error?: unknown) => {
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          source: "linejs-app-liff-host",
+          type: "response",
+          apiName,
+          callbackId,
+          ...(error ? { error } : { data: data ?? {} }),
+        },
+        originRef.current,
+      );
+    };
+    const unsupported = (apiName: string) => ({
+      code: "NOT_SUPPORTED",
+      message: `${apiName} is not supported in linejs-app`,
+    });
+    const onMessage = async (event: MessageEvent) => {
+      if (event.origin !== originRef.current) return;
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      const data = event.data as {
+        source?: string;
+        type?: string;
+        apiName?: string;
+        featureToken?: string;
+        callbackId?: unknown;
+        params?: Record<string, unknown>;
+        confirmId?: string;
+        url?: string;
+        body?: string;
+      };
+      if (!data || data.source !== "linejs-app-liff-bridge") return;
+      if (data.type === "confirm-send") {
+        const ok = await askConfirm(
+          "LIFFアプリがメッセージを送信しようとしています",
+          `${data.url ?? ""}\n${(data.body ?? "").slice(0, 500)}`,
+        );
+        iframeRef.current?.contentWindow?.postMessage(
+          {
+            source: "linejs-app-liff-host",
+            type: "confirm-result",
+            confirmId: data.confirmId,
+            ok,
+          },
+          originRef.current,
+        );
+        return;
+      }
+      if (data.type !== "call" || !data.apiName) return;
+      const { apiName, callbackId } = data;
+      const expectedToken = viewRef.current?.featureToken;
+      if (expectedToken && data.featureToken !== expectedToken) {
+        respond(apiName, callbackId, undefined, {
+          code: "INVALID_FEATURE_TOKEN",
+          message: "Invalid featureToken for client features",
+        });
+        return;
+      }
+      switch (apiName) {
+        case "closeWindow":
+          respond(apiName, callbackId, {});
+          close();
+          return;
+        case "openWindow": {
+          const url = typeof data.params?.url === "string" ? data.params.url : "";
+          let parsed: URL | null = null;
+          try { parsed = new URL(url); } catch { /* invalid */ }
+          if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
+            respond(apiName, callbackId, undefined, unsupported(apiName));
+            return;
+          }
+          const ok = await askConfirm(
+            "LIFFアプリが外部ページを開こうとしています",
+            parsed.href,
+          );
+          if (ok) window.open(parsed.href, "_blank", "noopener,noreferrer");
+          respond(apiName, callbackId, {}, ok ? undefined : {
+            code: "USER_CANCELLED",
+            message: "User cancelled in linejs-app",
+          });
+          return;
+        }
+        case "scanCode":
+        case "scanCodeV2": {
+          const value = await new Promise<string | null>((resolve) =>
+            setScanReq({ resolve }),
+          );
+          if (value == null) {
+            respond(apiName, callbackId, undefined, {
+              code: "USER_CANCELLED",
+              message: "QR scan cancelled or unavailable in linejs-app",
+            });
+          } else {
+            respond(apiName, callbackId, { value });
+          }
+          return;
+        }
+        default:
+          // calendar.* / iap.* / shareTargetPicker / shortcut /
+          // getAdvertisingId / unknown: explicit error, never faked.
+          respond(apiName, callbackId, undefined, unsupported(apiName));
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [phase.name, askConfirm, close]);
+
+  const externalUrl = `https://liff.line.me/${encodeURIComponent(launch.liffId)}${launch.path ?? ""}`;
+
+  return (
+    <div class="liff-overlay" role="dialog" aria-modal="true" aria-label="LIFF">
+      <div class="liff-panel">
+        <header class="liff-header">
+          <strong>
+            {phase.name === "open" || phase.name === "ready" || phase.name === "starting"
+              ? phase.view.appName ?? "LIFF"
+              : "LIFF"}
+          </strong>
+          <span class="liff-header-sub">
+            {launch.liffId}
+            {(phase.name === "open" || phase.name === "ready" || phase.name === "starting") &&
+              ` / ${phase.origin}`}
+          </span>
+          <button type="button" class="btn btn-ghost" onClick={close}>閉じる</button>
+        </header>
+
+        {phase.name === "confirm" && (
+          <div class="liff-body">
+            {extension ? (
+              <p>
+                LIFFアプリ（{launch.liffId}）を拡張版の内蔵表示で開きます。
+                トークン発行（issueLiffView）後、エンドポイントとスコープを
+                確認してから表示します。
+              </p>
+            ) : (
+              <p>
+                ブックマークレット版ではLIFFの内蔵表示はできません
+                （別オリジンへのブリッジ注入が不可のため）。
+                外部ブラウザモードで開くか、Chrome拡張版を使ってください。
+              </p>
+            )}
+            <div class="liff-actions">
+              {extension ? (
+                <button type="button" class="btn btn-primary" onClick={() => void issue()}>
+                  トークンを発行する
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  onClick={() => window.open(externalUrl, "_blank", "noopener,noreferrer")}
+                >
+                  外部ブラウザで開く
+                </button>
+              )}
+              <button type="button" class="btn" onClick={close}>キャンセル</button>
+            </div>
+          </div>
+        )}
+
+        {phase.name === "issuing" && (
+          <div class="liff-body"><Spinner /> LIFFトークンを発行中…</div>
+        )}
+
+        {phase.name === "ready" && (
+          <div class="liff-body">
+            <p>エンドポイント: {phase.origin}</p>
+            <p>スコープ: {phase.view.scopes.join(", ") || "（なし）"}</p>
+            <p class="muted">
+              表示時にこのオリジンへのホスト権限（ブリッジ注入と
+              iframe埋め込みヘッダ除去のため）をChromeに確認します。
+              LIFFアプリからlinejs-app本体のトークンやE2EE鍵には触れません。
+              メッセージ送信は都度確認します。
+            </p>
+            <div class="liff-actions">
+              <button
+                type="button"
+                class="btn btn-primary"
+                onClick={() => void startDisplay(phase.view, phase.origin)}
+              >
+                表示する
+              </button>
+              <button type="button" class="btn" onClick={close}>キャンセル</button>
+            </div>
+          </div>
+        )}
+
+        {phase.name === "starting" && (
+          <div class="liff-body"><Spinner /> LIFFを表示中…</div>
+        )}
+
+        {phase.name === "open" && (
+          <iframe
+            ref={iframeRef}
+            class="liff-frame"
+            title={phase.view.appName ?? "LIFF"}
+            src={phase.iframeUrl}
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+            allow="camera; geolocation; clipboard-write"
+          />
+        )}
+
+        {phase.name === "consent" && (
+          <div class="liff-body">
+            <p>
+              このLIFFアプリの利用には同意が必要です。
+              同意は自動では行いません。同意画面を開いて同意した後、
+              もう一度開いてください。
+            </p>
+            <div class="liff-actions">
+              {phase.consentUrl && (
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  onClick={() => window.open(phase.consentUrl, "_blank", "noopener,noreferrer")}
+                >
+                  同意画面を開く
+                </button>
+              )}
+              <button type="button" class="btn" onClick={() => void issue()}>
+                同意後に再試行
+              </button>
+              <button type="button" class="btn" onClick={close}>閉じる</button>
+            </div>
+          </div>
+        )}
+
+        {phase.name === "error" && (
+          <div class="liff-body">
+            <p role="alert">{phase.message}</p>
+            <div class="liff-actions">
+              <button
+                type="button"
+                class="btn"
+                onClick={() => window.open(externalUrl, "_blank", "noopener,noreferrer")}
+              >
+                外部ブラウザで開く
+              </button>
+              <button type="button" class="btn" onClick={close}>閉じる</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {confirmReq && (
+        <PopupShell title={confirmReq.title} onClose={() => {
+          confirmReq.resolve(false);
+          setConfirmReq(null);
+        }}>
+          <pre class="liff-confirm-body">{confirmReq.body}</pre>
+          <div class="liff-actions">
+            <button type="button" class="btn btn-primary" onClick={() => {
+              confirmReq.resolve(true);
+              setConfirmReq(null);
+            }}>許可する</button>
+            <button type="button" class="btn" onClick={() => {
+              confirmReq.resolve(false);
+              setConfirmReq(null);
+            }}>拒否する</button>
+          </div>
+        </PopupShell>
+      )}
+
+      {scanReq && (
+        <LiffScanDialog
+          onResult={(value) => {
+            scanReq.resolve(value);
+            setScanReq(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** QR scan via getUserMedia + BarcodeDetector (browser permission prompt). */
+function LiffScanDialog({ onResult }: { onResult: (value: string | null) => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let stream: MediaStream | null = null;
+    let timer = 0;
+    let cancelled = false;
+    const Detector = (globalThis as {
+      BarcodeDetector?: new (options?: { formats?: string[] }) => {
+        detect: (source: CanvasImageSource) => Promise<{ rawValue: string }[]>;
+      };
+    }).BarcodeDetector;
+    if (!Detector || !navigator.mediaDevices?.getUserMedia) {
+      setError("このブラウザではQR読み取り（BarcodeDetector/カメラ）を利用できません。");
+      return;
+    }
+    void (async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment" },
+        });
+        if (cancelled) return;
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        await video.play();
+        const detector = new Detector({ formats: ["qr_code"] });
+        const tick = async () => {
+          if (cancelled) return;
+          try {
+            const codes = await detector.detect(video);
+            if (codes[0]?.rawValue) {
+              onResult(codes[0].rawValue);
+              return;
+            }
+          } catch { /* keep scanning */ }
+          timer = window.setTimeout(() => void tick(), 300);
+        };
+        void tick();
+      } catch {
+        if (!cancelled) setError("カメラを利用できませんでした（権限を確認してください）。");
+      }
+    })();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      stream?.getTracks().forEach((t) => t.stop());
+    };
+  }, [onResult]);
+
+  return (
+    <PopupShell title="QRコード読み取り" onClose={() => onResult(null)}>
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : (
+        <video ref={videoRef} class="liff-scan-video" playsInline muted />
+      )}
+      <div class="liff-actions">
+        <button type="button" class="btn" onClick={() => onResult(null)}>
+          キャンセル
+        </button>
+      </div>
+    </PopupShell>
+  );
+}

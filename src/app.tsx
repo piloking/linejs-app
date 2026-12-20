@@ -10,6 +10,8 @@ import { TalkRoom, type IncomingEvent } from "./ui/TalkRoom";
 import { SquareRoom, SquaresList } from "./ui/Square";
 import { NotesPage } from "./ui/Notes";
 import { Settings } from "./ui/Settings";
+import { LiffOverlay } from "./ui/Liff";
+import { OPEN_LIFF_EVENT, type LiffLaunch } from "./ui/links";
 import { PopupShell, ProfileModal, Spinner, UnreadBadge } from "./ui/components";
 import { errText, tt } from "./ui/format";
 import { ExtensionHost } from "./extensions/host";
@@ -41,6 +43,7 @@ export function App({ backend }: { backend: LineBackend }) {
   } | null>(null);
   const [hiddenTabs, setHiddenTabs] = useState<Set<string>>(new Set());
   const [ownProfileOpen, setOwnProfileOpen] = useState(false);
+  const [liffLaunch, setLiffLaunch] = useState<{ launch: LiffLaunch; chatMid?: string; seq: number } | null>(null);
   const [nameOverrides, setNameOverrides] = useState<Map<string, string>>(new Map());
   const panelContainerRef = useRef<HTMLDivElement>(null);
   const themeByExtRef = useRef(new Map<string, Record<string, string>>());
@@ -54,6 +57,22 @@ export function App({ backend }: { backend: LineBackend }) {
   sessionRef.current = session;
   const uiRef = useRef(ui);
   uiRef.current = ui;
+
+  // LIFF links (message/Flex) dispatch OPEN_LIFF_EVENT; one LIFF at a
+  // time, a new launch replaces the current overlay.
+  useEffect(() => {
+    const onOpenLiff = (e: Event) => {
+      const launch = (e as CustomEvent<LiffLaunch>).detail;
+      if (!launch?.liffId) return;
+      setLiffLaunch({
+        launch,
+        chatMid: routeRef.current.chatMid ?? routeRef.current.squareChatMid,
+        seq: Date.now(),
+      });
+    };
+    window.addEventListener(OPEN_LIFF_EVENT, onOpenLiff);
+    return () => window.removeEventListener(OPEN_LIFF_EVENT, onOpenLiff);
+  }, []);
 
   const profile = session?.status === "ready" ? session.profile : null;
   const squareUnreadTotal = useMemo(
@@ -625,6 +644,15 @@ export function App({ backend }: { backend: LineBackend }) {
         )}
       </div>
       {extOverlay}
+      {liffLaunch && profile && (
+        <LiffOverlay
+          key={liffLaunch.seq}
+          backend={backend}
+          launch={liffLaunch.launch}
+          chatMid={liffLaunch.chatMid}
+          onClose={() => setLiffLaunch(null)}
+        />
+      )}
     </div>
   );
 }
