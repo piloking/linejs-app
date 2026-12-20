@@ -1,15 +1,15 @@
-/* linejs-app UI styles. Design tokens (colors / radii / font stack)
-   referenced from the official LINE Chrome extension's main.css
-   (ext/static/css/main.0e756bd5.css): text #1f1f1f, muted #949494,
-   border #dfdfdf/#efefef, green #06c755 / #07b53b, own-bubble
-   #c3f69d, danger #ff3a44, radius 5px base. Values only — no CSS
-   copied wholesale. Dark theme / custom themes override the vars. */
+/* linejs-app UI styles. Design tokens from the real LINE app APK
+   (APP-UI.md, binary AXML restored): linegreen #4cc764, own-bubble
+   #9de693, talk background #8cabd8, mention #457ed7, linegray
+   scale; radii/font from the official Chrome extension. Values
+   only — no CSS copied wholesale. Dark theme / custom themes
+   override the vars. */
 :root {
-  --green: #06c755;
-  --green-dark: #07b53b;
+  --green: #4cc764;
+  --green-dark: #3fa653;
   --bg: #ffffff;
-  --bg-sub: #f5f5f5;
-  --bg-room: #8fb8d8;
+  --bg-sub: #f7f7f7;
+  --bg-room: #8cabd8;
   --text: #1f1f1f;
   --muted: #949494;
   --muted-strong: #777777;
@@ -18,7 +18,7 @@
   --border-strong: #c8c8c8;
   --link: #4270ed;
   --bubble-other: #ffffff;
-  --bubble-own: #c3f69d;
+  --bubble-own: #9de693;
   --danger: #ff3a44;
   --radius: 5px;
   --radius-lg: 10px;
@@ -35,7 +35,7 @@
 [data-theme="dark"] {
   --bg: #1b1e22;
   --bg-sub: #23272c;
-  --bg-room: #2c3e50;
+  --bg-room: #1a1a1a;
   --text: #eceff1;
   --muted: #9aa3ab;
   --muted-strong: #b7bec5;
@@ -43,7 +43,7 @@
   --border-soft: #2a2f34;
   --border-strong: #454d54;
   --link: #7aa2ff;
-  --bubble-other: #2e343a;
+  --bubble-other: #2a2a2a;
   --bubble-own: #2f7d3b;
   --warning-bg: #3d2f10;
   --error-bg: #402020;
@@ -436,9 +436,9 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .msg-link { color: #0b5cad; text-decoration: underline; word-break: break-all; }
 .bubble-own .msg-link { color: #064e8a; }
 .md-body a { color: #0b5cad; text-decoration: underline; }
-.mention { color: var(--green-dark); font-weight: 600; cursor: pointer; border-radius: 3px; padding: 0 1px; }
+.mention { color: #457ed7; font-weight: 600; cursor: pointer; border-radius: 3px; padding: 0 1px; }
 .mention:hover { text-decoration: underline; }
-.mention-self { background: rgba(6, 199, 85, 0.18); }
+.mention-self { background: rgba(69, 126, 215, 0.18); }
 .bubble-own .mention { color: #047a35; }
 .line-emoji-img { width: 22px; height: 22px; vertical-align: -5px; }
 .flex-message-host { min-width: 220px; max-width: 320px; }
@@ -596,7 +596,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .list-row-time { font-size: 11px; }
 .member-count { font-size: 12px; }
 .mute-mark { display: inline-flex; color: var(--muted); flex: none; }
-.mention-mark { color: var(--green-dark); font-weight: 700; flex: none; }
+.mention-mark { color: #457ed7; font-weight: 700; flex: none; }
 .fav-mark { display: inline-flex; color: var(--danger); flex: none; }
 .sort-switch { padding: 0 14px 8px; }
 .sort-switch button { border-radius: var(--radius-pill); font-size: 12px; min-height: 28px; padding: 4px 11px; }
@@ -855,7 +855,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .media-stage-audio { width: min(480px, 90%); }
 .file-input-hidden { display: none; }
 .talk-room { position: relative; }
-.drop-overlay { position: absolute; inset: 8px; z-index: 40; display: flex; align-items: center; justify-content: center; border: 2px dashed var(--green); border-radius: var(--radius-lg); background: rgba(6, 199, 85, 0.08); font-weight: 700; pointer-events: none; }
+.drop-overlay { position: absolute; inset: 8px; z-index: 40; display: flex; align-items: center; justify-content: center; border: 2px dashed var(--green); border-radius: var(--radius-lg); background: rgba(76, 199, 100, 0.08); font-weight: 700; pointer-events: none; }
 .upload-note { margin: 0 0 10px; line-height: 1.6; }
 .upload-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow: auto; }
 .upload-item { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--border-soft); border-radius: var(--radius-lg); }
@@ -940,4 +940,38 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   .rail-custom-tab { min-width: 56px; }
   .debug-log-list { height: 40dvh; }
   .combination-canvas { width: 100%; }
+}
+
+/* v0.8.0: APK-measured sizes (APP-UI.md §6) + overlay context menus.
+   Desktop keeps the Chrome-extension layout; sizes/colors follow
+   the real app where they do not conflict. */
+.bubble { padding: 6px 12px 8px; }
+.composer { min-height: 51px; background: #fafafa; }
+[data-theme="dark"] .composer { background: var(--bg); }
+.composer-btn { width: 36px; height: 36px; }
+.composer-input { font-size: 15px; }
+.list-row { padding-left: 12px; }
+
+/* Context menus are always overlays: fixed backdrop (outside click
+   closes), menu clamped into the viewport, never in-flow. */
+.menu-backdrop { position: fixed; inset: 0; z-index: 140; background: transparent; }
+.msg-menu-overlay {
+  position: fixed; z-index: 141; margin: 0;
+  width: min(280px, calc(100vw - 16px));
+  max-height: min(70dvh, 520px); overflow-y: auto;
+}
+.room-header-menu { z-index: 141; max-height: min(70dvh, 520px); overflow-y: auto; }
+.msg-menu-reactions { align-items: center; }
+.msg-menu-more-reactions { font-weight: 700; color: var(--muted-strong); }
+
+@media (max-width: 760px) {
+  /* Real-app bottom tab bar: 56px bar, 9px labels, 10px bold badge. */
+  .rail { height: calc(56px + env(safe-area-inset-bottom, 0px)); padding: 0 4px env(safe-area-inset-bottom, 0px); }
+  .rail-tab { min-height: 56px; padding: 4px 2px; gap: 2px; }
+  .rail-label { font-size: 9px; line-height: 1.1; }
+  .rail-tab .badge { font-size: 10px; font-weight: 700; min-width: 16px; height: 16px; }
+  /* iOS Safari zooms inputs under 16px; keep 16px there despite
+     the APK's 15sp. */
+  .composer-input { font-size: 16px; }
+  .msg-menu-overlay { width: min(280px, calc(100vw - 16px)); }
 }

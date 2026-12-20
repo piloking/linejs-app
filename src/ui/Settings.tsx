@@ -242,8 +242,8 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
             <p class="muted">現在の有効エンドポイント: <span class="mono">{effectiveEndpoint(draft)}</span></p>
             <p class="muted">
               {extension
-                ? "Chrome拡張版: host_permissions により通常RPC・LEGY暗号化（gf/enc）・push・Square・ノート・OBSへ直接通信できます。起動ホストとエンドポイントが異なっても問題ありません。device/loginV3はToken V3系（DESKTOPWIN等）も使えます。"
-                : "ブックマークレット版: 起動ページと同一オリジンのRPCのみ通信できます。LEGY暗号化（gf/enc）やOBS直接通信はCORSでブロックされるため、deviceはIOSIPAD（legacy token）等が前提です。"}
+                ? "Chrome拡張版: host_permissions により通常RPC・LEGY暗号化（legyホストの/enc）・push・Square・ノート・OBSへ直接通信できます。起動ホストとエンドポイントが異なっても問題ありません。device/loginV3はToken V3系（DESKTOPWIN等）も使えます。"
+                : "ブックマークレット版: 起動ページと同一オリジンのRPCのみ通信できます。LEGY暗号化は起動ホストと同一オリジンの/encへ向きます。legacy-opaqueトークンではgf/enc・legyホスト/encとも実サーバー404（2026-12-20実測）で、directが正です。暗号化が404の場合は自動でdirectへ落とします。OBS直接通信はCORSでブロックされます。"}
             </p>
 
             <label class="field">
@@ -264,14 +264,14 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
             <label class="field">
               <span>legyMode（LEGY暗号化）</span>
               <select value={draft.legyMode} onChange={(e) => set("legyMode", (e.currentTarget as HTMLSelectElement).value as LegyMode)}>
-                <option value="auto">auto（トークン種別に従う）</option>
+                <option value="auto">auto（トークン種別に従う。legacy-opaqueはdirect）</option>
                 <option value="always">always（常にLEGY）</option>
                 <option value="never">never（LEGYを使わない）</option>
               </select>
             </label>
             <label class="field">
-              <span>legyEndpoint</span>
-              <input value={draft.legyEndpoint} autoComplete="off" onInput={(e) => set("legyEndpoint", (e.currentTarget as HTMLInputElement).value)} />
+              <span>legyEndpoint（空=RPCホストの/encに追従）</span>
+              <input value={draft.legyEndpoint} placeholder={`https://${hostOf(effectiveEndpoint(draft))}/enc`} autoComplete="off" onInput={(e) => set("legyEndpoint", (e.currentTarget as HTMLInputElement).value)} />
             </label>
             <label class="field">
               <span>device</span>

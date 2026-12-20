@@ -160,7 +160,7 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, extHos
             class={`list-row list-row-button chat-row chatlist-item ${activeMid === c.mid ? "active" : ""}`}
             aria-label={`${c.name}${c.unreadCount ? `、未読${c.unreadCount}件` : ""}${c.muted ? "、通知オフ" : ""}${c.mentioned ? "、メンションあり" : ""}`}
             onClick={() => onOpenChat(c.mid)}>
-            <Avatar name={c.name} pictureUrl={c.pictureUrl} size={52} mid={c.mid} />
+            <Avatar name={c.name} pictureUrl={c.pictureUrl} size={48} mid={c.mid} />
             <span class="list-row-main info">
               <span class="list-row-name title-box">
                 {c.pinned && <span class="pin-mark" role="img" aria-label="ピン留め" title="ピン留め"><Icon name="pin" size={14} /></span>}

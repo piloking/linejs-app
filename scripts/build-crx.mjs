@@ -129,5 +129,12 @@ prefix.writeUInt32LE(header.length, 8);
 mkdirSync(dirname(outPath), { recursive: true });
 writeFileSync(outPath, Buffer.concat([prefix, header, zip]));
 console.log(`wrote ${outPath} (${prefix.length + header.length + zip.length} bytes)`);
+// The CRX payload is a plain store-method zip of dist-extension/; also
+// emit it standalone for unpacked (developer mode) loading and for
+// the GitHub Pages download page. Same bytes, so contents match.
+const zipPath = join(root, "releases", `linejs-app-extension-${manifest.version}.zip`);
+mkdirSync(dirname(zipPath), { recursive: true });
+writeFileSync(zipPath, zip);
+console.log(`wrote ${zipPath} (${zip.length} bytes, CRX payload zip)`);
 console.log(`extension ID: ${extensionId}`);
 console.log(`signing key: ${keyPath} (outside repo, do not commit)`);

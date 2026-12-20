@@ -100,7 +100,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [paidPickerFor, setPaidPickerFor] = useState<string | null>(null);
   const [emojiPackages, setEmojiPackages] = useState<{ packageId: string; name: string; stickers: { stickerId: string; imageUrl: string }[] }[]>([]);
   const [replyTo, setReplyTo] = useState<MessageDto | null>(null);
-  const [menuFor, setMenuFor] = useState<string | null>(null);
+  // Message menu: right-click (contextmenu) / long-press overlay.
+  // Position is the pointer point; rendering clamps it into the
+  // viewport and a backdrop closes it (overlay, never in-flow).
+  const [menuFor, setMenuFor] = useState<{ id: string; x: number; y: number } | null>(null);
+  const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => { setMenuFor(null); setPaidPickerFor(null); }, []);
   const [notice, setNotice] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [selectedMentions, setSelectedMentions] = useState<{ mid: string; name: string }[]>([]);
@@ -222,6 +227,15 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { setReplyTo(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setPendingNew(0); setAtBottom(true); setPendingFiles([]); setUploadState(null); }, [chatMid]);
+  // Overlay menus close on Esc (outside click is the backdrop).
+  useEffect(() => {
+    if (!menuFor && !headerMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { closeMenu(); setHeaderMenu(false); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuFor, headerMenu, closeMenu]);
   useEffect(() => {
     try { setMutedLocal(localStorage.getItem(`linejs-app:muted:${chatMid}`) === "1"); }
     catch { setMutedLocal(false); }
@@ -639,6 +653,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     return <span class="msg-text muted">[{KIND_LABEL[m.kind] ?? m.kind}]</span>;
   };
 
+  const menuMessage = menuFor ? (messages ?? []).find((msg) => msg.id === menuFor.id) : undefined;
+
   return (
     <section
       class={`talk-room chatroom ${dragOver ? "drag-over" : ""}`}
@@ -723,6 +739,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           </div>
         </div>
         {headerMenu && (
+          <>
+          <div class="menu-backdrop" onClick={() => setHeaderMenu(false)} />
           <div class="room-header-menu msg-menu" role="menu" aria-label="その他の操作">
             <button type="button" role="menuitem" onClick={() => void openMembers()}>
               メンバー{chat?.memberCount != null && chat.type !== "user" ? `（${chat.memberCount}人）` : ""}
@@ -795,6 +813,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
               chatMidをコピー
             </button>
           </div>
+          </>
         )}
       </header>
 
@@ -846,7 +865,40 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           return (
             <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item" data-message-id={m.id} data-mid={m.fromMid}>
               {showDate && <div class="date-separator date-wrap"><span class="date">{formatDateLabel(m.createdAt)}</span></div>}
-              <div class={`msg-row message ${own ? "own reverse" : "other"}`} data-message-id={m.id} data-mid={m.fromMid}>
+              <div class={`msg-row message ${own ? "own reverse" : "other"}`} data-message-id={m.id} data-mid={m.fromMid}
+                onContextMenu={(e: MouseEvent) => {
+                  e.preventDefault();
+                  setPaidPickerFor(null);
+                  setMenuFor({ id: m.id, x: e.clientX, y: e.clientY });
+                }}
+                onTouchStart={(e: TouchEvent) => {
+                  const t = e.touches[0];
+                  if (!t) return;
+                  const x = t.clientX, y = t.clientY;
+                  longPressRef.current = {
+                    x, y,
+                    timer: window.setTimeout(() => {
+                      setPaidPickerFor(null);
+                      setMenuFor({ id: m.id, x, y });
+                    }, 500),
+                  };
+                }}
+                onTouchMove={(e: TouchEvent) => {
+                  const lp = longPressRef.current;
+                  const t = e.touches[0];
+                  if (lp && t && (Math.abs(t.clientX - lp.x) > 10 || Math.abs(t.clientY - lp.y) > 10)) {
+                    clearTimeout(lp.timer);
+                    longPressRef.current = null;
+                  }
+                }}
+                onTouchEnd={() => {
+                  if (longPressRef.current) clearTimeout(longPressRef.current.timer);
+                  longPressRef.current = null;
+                }}
+                onTouchCancel={() => {
+                  if (longPressRef.current) clearTimeout(longPressRef.current.timer);
+                  longPressRef.current = null;
+                }}>
                 {!own && (
                   <button type="button" class="msg-avatar button-profile" data-mid={m.fromMid}
                     aria-label={`${nameOf(m.fromMid)}のプロフィール`}
@@ -886,13 +938,6 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                         {m.e2eeState === "decrypted" && <LockIcon title="Letter Sealingで復号済み" />}
                       </span>
                     )}
-                    <button
-                      type="button"
-                      class="msg-menu-btn"
-                      aria-label="メッセージ操作"
-                      aria-expanded={menuFor === m.id}
-                      onClick={() => setMenuFor(menuFor === m.id ? null : m.id)}
-                    ><Icon name="more" /></button>
                   </div>
                   {reactionCounts.size > 0 && (
                     <div class="reactions">
@@ -906,82 +951,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                       ))}
                     </div>
                   )}
-                  {menuFor === m.id && (
-                    <div class="msg-menu" role="menu">
-                      <div class="msg-menu-reactions">
-                        {REACTIONS.map((r) => (
-                          <button key={r} type="button" aria-label={`リアクション ${r}`} onClick={() => void act(() => backend.react(chatMid, m.id, r), "リアクションできませんでした")}>{r}</button>
-                        ))}
-                      </div>
-                      {kind === "talk" && (
-                        <button type="button" aria-expanded={paidPickerFor === m.id}
-                          onClick={() => {
-                            setPaidPickerFor(paidPickerFor === m.id ? null : m.id);
-                            if (!emojiPackages.length) {
-                              void backend.listStickerPackages()
-                                .then((list) => setEmojiPackages(list.filter((pkg) => pkg.emoji)))
-                                .catch(() => setEmojiPackages([]));
-                            }
-                          }}>
-                          LINE絵文字でリアクション
-                        </button>
-                      )}
-                      {kind === "talk" && paidPickerFor === m.id && (
-                        <div class="paid-reaction-picker" aria-label="LINE絵文字リアクション">
-                          {emojiPackages.length === 0 && <span class="muted">保有LINE絵文字がありません</span>}
-                          {emojiPackages.flatMap((pkg) => pkg.stickers.map((st) => (
-                            <button key={`${pkg.packageId}:${st.stickerId}`} type="button"
-                              aria-label={`絵文字リアクション ${st.stickerId}`}
-                              onClick={() => {
-                                setPaidPickerFor(null); setMenuFor(null);
-                                void act(() => backend.react(chatMid, m.id, {
-                                  paid: { productId: pkg.packageId, emojiId: st.stickerId },
-                                }), "リアクションできませんでした");
-                              }}>
-                              <img src={st.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
-                            </button>
-                          )))}
-                        </div>
-                      )}
-                      {(m.reactions ?? []).some((r) => r.mid === profile.mid) && (
-                        <button type="button"
-                          onClick={() => { setMenuFor(null); void act(() => backend.react(chatMid, m.id, { cancel: true }), "リアクションを取り消せませんでした"); }}>
-                          リアクションを取り消す
-                        </button>
-                      )}
-                      <button type="button" onClick={() => { setReplyTo(m); setMenuFor(null); textareaRef.current?.focus(); }}>返信</button>
-                      {m.text && (
-                        <button type="button" onClick={() => void act(async () => { await navigator.clipboard.writeText(m.text ?? ""); }, "コピーできませんでした")}>
-                          {tt("chat.menu.copy", "コピー")}
-                        </button>
-                      )}
-                      {own && !m.unsent && (
-                        <button type="button" class="danger" onClick={() => void act(() => backend.unsend(chatMid, m.id), "送信を取り消せませんでした")}>
-                          {tt("chat.menu.msg.unsend", "送信取消")}
-                        </button>
-                      )}
-                      {(extHost?.buttonsFor("messageMenu") ?? []).map((b) => (
-                        <button key={`${b.extId}:${b.buttonId}`} type="button" title={b.extName}
-                          onClick={() => {
-                            setMenuFor(null);
-                            extHost?.clickButton(b.extId, b.buttonId, {
-                              location: "messageMenu",
-                              chatMid,
-                              messageId: m.id,
-                              userMid: m.fromMid,
-                              square: kind === "square",
-                              message: kind === "square" ? toSquareMessage(m).message : toLineMessage(m),
-                              squareChatMid: kind === "square" ? chatMid : undefined,
-                              squareMid,
-                              target: { kind: "message",
-                                data: kind === "square" ? toSquareMessage(m) : toLineMessage(m) },
-                            });
-                          }}>
-                          {b.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+
                 </div>
               </div>
             </div>
@@ -990,6 +960,91 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           </div>
         </div>
       </div>
+
+      {menuFor && menuMessage && ((m) => (
+        <div class="menu-backdrop" onClick={closeMenu} onContextMenu={(e: MouseEvent) => { e.preventDefault(); closeMenu(); }}>
+          <div class="msg-menu msg-menu-overlay" role="menu" aria-label="メッセージ操作"
+            style={{
+              left: Math.max(8, Math.min(menuFor.x, window.innerWidth - 288)),
+              top: Math.max(8, Math.min(menuFor.y, window.innerHeight - 360)),
+            }}
+            onClick={(e: MouseEvent) => e.stopPropagation()}>
+  <div class="msg-menu-reactions">
+    {REACTIONS.map((r) => (
+      <button key={r} type="button" aria-label={`リアクション ${r}`} onClick={() => void act(() => backend.react(chatMid, m.id, r), "リアクションできませんでした")}>{r}</button>
+    ))}
+    {kind === "talk" && (
+      <button type="button" class="msg-menu-more-reactions"
+        aria-label="LINE絵文字でリアクション"
+        title="LINE絵文字でリアクション"
+        aria-expanded={paidPickerFor === m.id}
+        onClick={() => {
+          setPaidPickerFor(paidPickerFor === m.id ? null : m.id);
+          if (!emojiPackages.length) {
+            void backend.listStickerPackages()
+              .then((list) => setEmojiPackages(list.filter((pkg) => pkg.emoji)))
+              .catch(() => setEmojiPackages([]));
+          }
+        }}>…</button>
+    )}
+  </div>
+  {kind === "talk" && paidPickerFor === m.id && (
+    <div class="paid-reaction-picker" aria-label="LINE絵文字リアクション">
+      {emojiPackages.length === 0 && <span class="muted">保有LINE絵文字がありません</span>}
+      {emojiPackages.flatMap((pkg) => pkg.stickers.map((st) => (
+        <button key={`${pkg.packageId}:${st.stickerId}`} type="button"
+          aria-label={`絵文字リアクション ${st.stickerId}`}
+          onClick={() => {
+            setPaidPickerFor(null); setMenuFor(null);
+            void act(() => backend.react(chatMid, m.id, {
+              paid: { productId: pkg.packageId, emojiId: st.stickerId },
+            }), "リアクションできませんでした");
+          }}>
+          <img src={st.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+        </button>
+      )))}
+    </div>
+  )}
+  {(m.reactions ?? []).some((r) => r.mid === profile.mid) && (
+    <button type="button"
+      onClick={() => { setMenuFor(null); void act(() => backend.react(chatMid, m.id, { cancel: true }), "リアクションを取り消せませんでした"); }}>
+      リアクションを取り消す
+    </button>
+  )}
+  <button type="button" onClick={() => { setReplyTo(m); setMenuFor(null); textareaRef.current?.focus(); }}>返信</button>
+  {m.text && (
+    <button type="button" onClick={() => void act(async () => { await navigator.clipboard.writeText(m.text ?? ""); }, "コピーできませんでした")}>
+      {tt("chat.menu.copy", "コピー")}
+    </button>
+  )}
+  {m.fromMid === profile.mid && !m.unsent && (
+    <button type="button" class="danger" onClick={() => void act(() => backend.unsend(chatMid, m.id), "送信を取り消せませんでした")}>
+      {tt("chat.menu.msg.unsend", "送信取消")}
+    </button>
+  )}
+  {(extHost?.buttonsFor("messageMenu") ?? []).map((b) => (
+    <button key={`${b.extId}:${b.buttonId}`} type="button" title={b.extName}
+      onClick={() => {
+        setMenuFor(null);
+        extHost?.clickButton(b.extId, b.buttonId, {
+          location: "messageMenu",
+          chatMid,
+          messageId: m.id,
+          userMid: m.fromMid,
+          square: kind === "square",
+          message: kind === "square" ? toSquareMessage(m).message : toLineMessage(m),
+          squareChatMid: kind === "square" ? chatMid : undefined,
+          squareMid,
+          target: { kind: "message",
+            data: kind === "square" ? toSquareMessage(m) : toLineMessage(m) },
+        });
+      }}>
+      {b.label}
+    </button>
+  ))}
+          </div>
+        </div>
+      ))(menuMessage)}
 
       {!atBottom && (
         <button

@@ -119,8 +119,7 @@ async function installBundled(page, name) {
     // Unsend own message -> unsend-keep shows [取消済] + preserved text.
     await page.waitForTimeout(500);
     const ownRow = page.locator(".msg-row.own").last();
-    await ownRow.hover();
-    await ownRow.locator(".msg-menu-btn").click();
+    await ownRow.click({ button: "right" });
     await page.waitForSelector(".msg-menu", { timeout: 5000 });
     await page.evaluate(() => {
       const btn = [...document.querySelectorAll(".msg-menu button")].find((b) => b.textContent.trim() === "送信取消");
@@ -304,7 +303,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 800 }
       await page.evaluate((endpoint) => {
         localStorage.setItem("linejs-app:settings", JSON.stringify({
           launchHost: new URL(endpoint).host, endpoint, legyMode: "never",
-          legyEndpoint: "https://gf.line.naver.jp/enc", device: "IOSIPAD",
+          legyEndpoint: "", device: "IOSIPAD",
           loginV3: "follow", obsMode: "disabled", obsProxyUrl: "", backendKind: "linejs",
         }));
       }, mockBase);

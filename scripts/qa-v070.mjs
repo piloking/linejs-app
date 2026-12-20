@@ -74,7 +74,7 @@ try {
   const rawText = frame ? await frame.locator("body").innerText().catch(() => "") : "";
   check("raw-thrift panel shows chat struct", rawText.includes("chat") && rawText.length > 50,
     rawText.slice(0, 80).replace(/\n/g, " "));
-  await page.keyboard.press("Escape");
+  await page.locator(".ext-panel button", { hasText: "閉じる" }).first().click().catch(() => {});
   await page.waitForTimeout(400);
 
   // Paid reaction: seed display + send + cancel in group room.
@@ -83,10 +83,9 @@ try {
   await page.waitForTimeout(800);
   check("paid reaction sticon displayed",
     await page.locator(".paid-reaction-img").count() >= 1);
-  const menuBtn = page.locator(".msg-menu-btn").first();
-  await menuBtn.click({ force: true });
+  await page.locator(".msg-row").first().click({ button: "right" });
   await page.waitForTimeout(500);
-  const paidBtn = page.locator("button", { hasText: "LINE絵文字でリアクション" });
+  const paidBtn = page.locator(".msg-menu-more-reactions");
   check("paid reaction picker entry (Talk)", await paidBtn.count() >= 1);
   if (await paidBtn.count()) {
     await paidBtn.first().click();

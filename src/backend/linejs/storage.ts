@@ -2,10 +2,12 @@
 // back to localStorage, then to an in-memory map (private mode / SSR-ish
 // environments where both are unavailable).
 //
-// Values are JSON-serialized so the string | number | boolean | object
-// union of linejs' Storage["Value"] round-trips. Keys are stored verbatim
-// in IndexedDB; in localStorage they are namespaced with a prefix so
-// clear() only removes our own entries.
+// IndexedDB stores values directly via structured clone (no JSON
+// serialization; user direction 2026-12-20, no migration from the old
+// JSON-string form — old entries read back as plain strings). Only the
+// localStorage fallback JSON-serializes, since it holds strings only.
+// Keys are stored verbatim in IndexedDB; in localStorage they are
+// namespaced with a prefix so clear() only removes our own entries.
 //
 // This holds the auth/refresh tokens, certs and E2EE keys linejs persists,
 // plus our own "authToken" entry. Nothing here logs values.
@@ -33,11 +35,11 @@ function deserialize(raw: string | undefined | null): Value | undefined {
 }
 
 interface KvBackend {
-  get(key: string): Promise<string | undefined>;
-  set(key: string, raw: string): Promise<void>;
+  get(key: string): Promise<Value | undefined>;
+  set(key: string, value: Value): Promise<void>;
   delete(key: string): Promise<void>;
   clear(): Promise<void>;
-  entries(): Promise<[string, string][]>;
+  entries(): Promise<[string, Value][]>;
 }
 
 class IndexedDbBackend implements KvBackend {
@@ -73,13 +75,13 @@ class IndexedDbBackend implements KvBackend {
     });
   }
 
-  async get(key: string): Promise<string | undefined> {
-    const value = await this.#run("readonly", (store) => store.get(key));
-    return typeof value === "string" ? value : undefined;
+  async get(key: string): Promise<Value | undefined> {
+    // Structured clone: the stored value comes back as-is.
+    return await this.#run("readonly", (store) => store.get(key)) as Value | undefined;
   }
 
-  async set(key: string, raw: string): Promise<void> {
-    await this.#run("readwrite", (store) => store.put(raw, key));
+  async set(key: string, value: Value): Promise<void> {
+    await this.#run("readwrite", (store) => store.put(value, key));
   }
 
   async delete(key: string): Promise<void> {
@@ -90,7 +92,7 @@ class IndexedDbBackend implements KvBackend {
     await this.#run("readwrite", (store) => store.clear());
   }
 
-  async entries(): Promise<[string, string][]> {
+  async entries(): Promise<[string, Value][]> {
     const db = await this.#open();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
@@ -100,10 +102,10 @@ class IndexedDbBackend implements KvBackend {
       tx.oncomplete = () => {
         const keys = keysRequest.result;
         const values = valuesRequest.result;
-        const out: [string, string][] = [];
+        const out: [string, Value][] = [];
         keys.forEach((key, index) => {
-          if (typeof key === "string" && typeof values[index] === "string") {
-            out.push([key, values[index] as string]);
+          if (typeof key === "string" && values[index] !== undefined) {
+            out.push([key, values[index] as Value]);
           }
         });
         resolve(out);
@@ -118,11 +120,11 @@ class LocalStorageBackend implements KvBackend {
   constructor(storage: globalThis.Storage) {
     this.#storage = storage;
   }
-  async get(key: string): Promise<string | undefined> {
-    return this.#storage.getItem(LS_PREFIX + key) ?? undefined;
+  async get(key: string): Promise<Value | undefined> {
+    return deserialize(this.#storage.getItem(LS_PREFIX + key));
   }
-  async set(key: string, raw: string): Promise<void> {
-    this.#storage.setItem(LS_PREFIX + key, raw);
+  async set(key: string, value: Value): Promise<void> {
+    this.#storage.setItem(LS_PREFIX + key, serialize(value));
   }
   async delete(key: string): Promise<void> {
     this.#storage.removeItem(LS_PREFIX + key);
@@ -135,13 +137,13 @@ class LocalStorageBackend implements KvBackend {
     }
     for (const key of keys) this.#storage.removeItem(key);
   }
-  async entries(): Promise<[string, string][]> {
-    const out: [string, string][] = [];
+  async entries(): Promise<[string, Value][]> {
+    const out: [string, Value][] = [];
     for (let i = 0; i < this.#storage.length; i++) {
       const key = this.#storage.key(i);
       if (key?.startsWith(LS_PREFIX)) {
-        const value = this.#storage.getItem(key);
-        if (value !== null) out.push([key.slice(LS_PREFIX.length), value]);
+        const value = deserialize(this.#storage.getItem(key));
+        if (value !== undefined) out.push([key.slice(LS_PREFIX.length), value]);
       }
     }
     return out;
@@ -149,12 +151,12 @@ class LocalStorageBackend implements KvBackend {
 }
 
 class MemoryBackend implements KvBackend {
-  #map = new Map<string, string>();
-  async get(key: string): Promise<string | undefined> {
+  #map = new Map<string, Value>();
+  async get(key: string): Promise<Value | undefined> {
     return this.#map.get(key);
   }
-  async set(key: string, raw: string): Promise<void> {
-    this.#map.set(key, raw);
+  async set(key: string, value: Value): Promise<void> {
+    this.#map.set(key, value);
   }
   async delete(key: string): Promise<void> {
     this.#map.delete(key);
@@ -162,7 +164,7 @@ class MemoryBackend implements KvBackend {
   async clear(): Promise<void> {
     this.#map.clear();
   }
-  async entries(): Promise<[string, string][]> {
+  async entries(): Promise<[string, Value][]> {
     return [...this.#map.entries()];
   }
 }
@@ -222,12 +224,12 @@ export class BrowserStorage extends BaseStorage {
 
   async set(key: Storage["Key"], value: Value): Promise<void> {
     const backend = await this.#resolveBackend();
-    await backend.set(key, serialize(value));
+    await backend.set(key, value);
   }
 
   async get(key: Storage["Key"]): Promise<Value | undefined> {
     const backend = await this.#resolveBackend();
-    return deserialize(await backend.get(key));
+    return backend.get(key);
   }
 
   async delete(key: Storage["Key"]): Promise<void> {
@@ -242,8 +244,7 @@ export class BrowserStorage extends BaseStorage {
 
   async migrate(storage: BaseStorage): Promise<void> {
     const backend = await this.#resolveBackend();
-    for (const [key, raw] of await backend.entries()) {
-      const value = deserialize(raw);
+    for (const [key, value] of await backend.entries()) {
       if (value !== undefined) await storage.set(key, value);
     }
   }

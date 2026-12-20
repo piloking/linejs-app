@@ -31,7 +31,6 @@ export const EXTENSION_STATIC_HOSTS = new Set([
   "legy.line-apps.com",
   "legy-jp.line-apps.com",
   "legy-backup.line-apps.com",
-  "gf.line.naver.jp",
   "gw.line.naver.jp",
   "obs.line-apps.com",
   "obs.line-scdn.net",

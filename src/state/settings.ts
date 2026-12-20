@@ -9,6 +9,11 @@ const UI_KEY = "linejs-app:ui";
 // flip those to "direct" once. A configured user proxy is kept, and the
 // bookmarklet form is untouched (OBS stays disabled/proxy there).
 const OBS_DIRECT_MIGRATED_KEY = "linejs-app:obs-direct-migrated-v1";
+// One-time migration (2026-12-20): LEGY /enc unified onto the legy
+// (RPC) host; the old gf.line.naver.jp/enc default is cleared so the
+// endpoint follows the RPC host. Explicitly re-entering it later in
+// settings still works (migration runs once).
+const LEGY_HOST_MIGRATED_KEY = "linejs-app:legy-host-migrated-v1";
 
 export interface UiSettings {
   locale: string;
@@ -34,11 +39,20 @@ export const loadSettings = (): ConnectionSettings => {
     // (cross-origin OBS fetch is CORS-blocked there).
     obsMode: extension ? "direct" : "disabled",
     // Extension has no same-origin constraint: a Token V3 device with
-    // LEGY encryption to gf/enc is usable as-is. The bookmarklet keeps
+    // LEGY encryption to the legy host /enc is usable as-is. The bookmarklet keeps
     // IOSIPAD (legacy token, direct same-origin RPC) as its default.
     device: extension ? "DESKTOPWIN" : "IOSIPAD",
   };
   const settings = load(KEY, defaults);
+  try {
+    if (!localStorage.getItem(LEGY_HOST_MIGRATED_KEY)) {
+      localStorage.setItem(LEGY_HOST_MIGRATED_KEY, "1");
+      if (settings.legyEndpoint.trim() === "https://gf.line.naver.jp/enc") {
+        settings.legyEndpoint = "";
+        saveSettings(settings);
+      }
+    }
+  } catch { /* storage unavailable: default already follows RPC host */ }
   if (extension) {
     try {
       if (!localStorage.getItem(OBS_DIRECT_MIGRATED_KEY)) {

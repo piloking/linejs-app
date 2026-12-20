@@ -16,7 +16,6 @@
     "https://legy.line-apps.com/*",
     "https://legy-jp.line-apps.com/*",
     "https://legy-backup.line-apps.com/*",
-    "https://gf.line.naver.jp/*",
     "https://gw.line.naver.jp/*",
     "https://obs.line-apps.com/*",
     "https://obs.line-scdn.net/*",
@@ -38,7 +37,7 @@
     "scripting",
     "declarativeNetRequestWithHostAccess"
   ],
-  "version": "0.7.0",
+  "version": "0.8.0",
   "optional_host_permissions": [
     "https://*/*",
     "http://127.0.0.1/*",

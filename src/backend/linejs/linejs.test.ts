@@ -16,9 +16,14 @@ describe("BrowserStorage", () => {
     const storage = new BrowserStorage();
     await storage.set("authToken", "token-value");
     await storage.set("expire", 12345);
-    await storage.set("reqseq", JSON.stringify({ talk: 3 }));
+    await storage.set("reqseq", { talk: 3 });
+    await storage.set("flag", true);
     expect(await storage.get("authToken")).toBe("token-value");
     expect(await storage.get("expire")).toBe(12345);
+    // Objects round-trip as objects (IndexedDB structured clone; the
+    // localStorage fallback JSON-serializes transparently).
+    expect(await storage.get("reqseq")).toEqual({ talk: 3 });
+    expect(await storage.get("flag")).toBe(true);
     expect(await storage.get("missing")).toBeUndefined();
     await storage.delete("authToken");
     expect(await storage.get("authToken")).toBeUndefined();

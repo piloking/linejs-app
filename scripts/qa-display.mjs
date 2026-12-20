@@ -36,7 +36,7 @@ try {
   await page.evaluate((endpoint) => {
     localStorage.setItem("linejs-app:settings", JSON.stringify({
       launchHost: "127.0.0.1:8917", endpoint, legyMode: "never",
-      legyEndpoint: "https://gf.line.naver.jp/enc", device: "IOSIPAD",
+      legyEndpoint: "", device: "IOSIPAD",
       loginV3: "follow", obsMode: "disabled", obsProxyUrl: "", backendKind: "linejs",
     }));
   }, mockBase);

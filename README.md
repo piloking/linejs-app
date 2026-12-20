@@ -14,7 +14,7 @@ Chrome拡張版も同じUI/adapterを共通化する。
 - `src/backend/linejs/` — LinejsBackend（ブラウザ標準化linejs、E2EEはlinejs担当）
 - `vendor/linejs/` — ブラウザ標準化linejsのvendoring（下記）
 - `src/backend/mock.ts` — MockBackend（UI開発・表示確認用）
-- `src/bookmarklet-entry.ts`, `bookmarklet/` — ブックマークレットloader（scriptタグ生成・base64url data形式）
+- `src/bookmarklet-entry.ts`, `bookmarklet/` — ブックマークレットloader（scriptタグ生成・通常のjavascript:形式）
 - `site/`, `docs/`, `scripts/build-pages.mjs` — GitHub Pages配信（`https://piloking.github.io/linejs-app/` 想定、mainの`docs/`）
 - `extension/`, `scripts/build-extension.mjs` — MV3拡張版
 - `public/i18n/` — 公式拡張の言語パック12言語（流用、ja/en組込・他lazy load）
@@ -97,8 +97,8 @@ emailログインは `mock@example.invalid` / `mock-password`。
 
 - loaderはscriptタグ生成方式（classic script、no-cors）なので
   **配信側にCORSヘッダは不要**。HTTPS必須、起動ページにCSPが無いことが前提、
-  SRIはCORS無しでは使えない。主出力はbase64url data形式
-  （平文版は `make-loader.mjs --plain`、副次形式）。
+  SRIはCORS無しでは使えない。出力は通常の `javascript:` 形式
+  （読めるJSコードそのまま。2026-12-20にbase64url形式から戻した）。
 - 配信は `https://piloking.github.io/linejs-app/linejs-app-<version>.js`
   を想定。方式はmainブランチ `docs/` へのビルド出力
   （`npm run build:pages`）+ Pages source `main` / `/docs`。
@@ -118,7 +118,12 @@ emailログインは `mock@example.invalid` / `mock-password`。
 chrome://extensions の「パッケージ化されていない拡張機能を読み込む」で読む。
 
 CRX形式でも配布する: `releases/linejs-app-<version>.crx`
-（GitHub Releaseのアセットにも添付）。拡張機能IDは
+（GitHub Releaseのアセットにも添付）。Pages配信ページにも
+version付きCRXと、CRXの中身である拡張zip
+（`linejs-app-extension-<version>.zip`、展開してunpacked読み込み用）
+を置き、ダウンロードリンクと入れ方を書いている
+（`npm run build:crx` がzipも生成し、`npm run build:pages` が
+docs/へコピーする。古いversionのCRX/zip/bundleはdocs/に残す）。拡張機能IDは
 `fhfgppnobeaaphipihfaaibnhhijcnpf`（署名鍵から導出。鍵は
 `~/.config/piloking/linejs-app-crx-key.pem` に0600で保管し、
 repoには入れない。今後の更新も同じ鍵を使う）。
@@ -138,7 +143,7 @@ CRXのインストール: Chromeはストア外CRXの通常インストールを
 | launchHost | legy-jp.line-apps.com | ブックマークレット起動ホスト |
 | endpoint | （空=launchHost追従） | `http://127.0.0.1:8917` 形式でlegy-mock指定可 |
 | legyMode | auto | auto/always/never |
-| legyEndpoint | https://gf.line.naver.jp/enc | |
+| legyEndpoint | （空=RPCホストの/encに追従） | gf/encは廃止（下記v0.8.0）。明示指定は可能 |
 | device | 拡張版DESKTOPWIN / ブックマークレット版IOSIPAD | IOSIPAD/DESKTOPWIN/DESKTOPMAC/ANDROIDSECONDARY（CHROMEOSログインはしない） |
 | loginV3 | follow | follow/on/off |
 | obsMode | 拡張版direct / ブックマークレット版disabled | disabled/proxy/direct（directは拡張版のみ） |
@@ -154,9 +159,12 @@ CRXのインストール: Chromeはストア外CRXの通常インストールを
   （`NOTIFIED_CREATE_SQUARE_MEMBER` / `NOTIFIED_CREATE_SQUARE_CHAT_MEMBER`
   等を畳み込む。linejs本体の `Client.fetchJoinedSquareChats` も同じ方式）
   + syncToken永続化 + 3秒poll統合（`src/backend/linejs/square-sync.ts`）で
-  参加中Square/SquareChat一覧を再構成する。**実サーバーのイベント種別・
-  payload形状は未検証**（mock相手のみ確認。mockのrequestLogで
-  getJoined* を呼ばないことをQAで確認済み）。
+  参加中Square/SquareChat一覧を再構成する。実サーバー単発検証
+  （2026-12-20、IOSIPAD legacy-opaque）: fetchMyEvents成功32件
+  （NOTIFIED_CREATE_SQUARE_MEMBER 13 / NOTIFIED_CREATE_SQUARE_CHAT_MEMBER
+  19、syncTokenあり、continuationToken/subscriptionなし）。
+  getJoinedSquareChatsはRequestError（既知）、getJoinedSquaresは
+  成功13件。**イベントの全種別・payload詳細は未検証**。
 - **Talk一覧ソート切替**: 未読順（既定、未読数降順→ピン留め→最終更新降順）/
   最終更新順 / 未読のみ。一覧画面で切替、localStorageに永続化。
   Square一覧は対象外。
@@ -186,9 +194,11 @@ CRXのインストール: Chromeはストア外CRXの通常インストールを
   パッケージID指定追加。所有パッケージはshop service
   （`getOwnedProductSummaries` + `getProductByVersion`、`/TSHOP4`）で
   best-effort取得し、失敗時は空一覧+上記手段にフォールバック。
-  **実サーバーでの所有パッケージ取得可否・wire形状は未検証**
-  （linejs-typesのthrift defに結果構造体が無く数値fidで届く前提の
-  防御的パース）。Unicode絵文字はカテゴリ・検索・最近使った。
+  実サーバー検証済み（2026-12-20）: shopIdは `stickershop`
+  （絵文字は `sticonshop`。`sticker` はRequestError）、offset刻み1000、
+  locale={language: 2文字, country: regionCode}、応答
+  {productList, offset, totalSize}、要素{id, validUntil}。
+  linejs側は数値キー形で返るため両形パース（v0.8.0で修正）。Unicode絵文字はカテゴリ・検索・最近使った。
   LINE絵文字（sticon）は `(emoji)` プレースホルダ+REPLACE metadataで送信。
   画像は従来通りimgタグ直接読み込み（referrerpolicy=no-referrer）。
 - **公式UI資産の流用**（出所: 抽出済み公式LINE Chrome拡張
@@ -457,18 +467,65 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   （保有チェック・canvas寸法・STKPKGID値）、LIFF実liffIdでの
   contextToken形式（mockはJWT形で検証）、E2EE新仕様の実サーバー互換。
 
+## 2026-12-20 追加（v0.8.0）
+
+- **実アプリUI反映候補**（APP-UI.md §6、APK実測値）: トーク背景
+  #8cabd8（ダーク#1a1a1a）、自分吹き出し#9de693、相手吹き出し白/
+  ダーク#2a2a2a、linegreen #4cc764、メンション#457ed7、グレー階調
+  実値化、吹き出しpadding 6/12/8、入力欄min-height 51px・ボタン36px・
+  文字15px（スマホはiOSズーム回避で16px維持）、一覧アバター48px、
+  スマホ下部タブ56px・ラベル9px・バッジ10px太字。色/寸法は全体適用、
+  デスクトップのレイアウト構造（GNBレール+2ペイン）は公式拡張寄せ維持。
+  ダークテーマ・着せ替え（CSS変数）は壊していない。
+- **右クリックメニュー全てオーバーレイ化**: メッセージメニューは
+  fixedオーバーレイ+画面内クランプ+外側クリック/Escで閉じる。
+  ヘッダーメニューも背面クリックで閉じる。ポップアップ/モーダル/
+  ピッカー等は元々オーバーレイ。
+- **メッセージメニューは右クリックで開く**（3点リーダボタン廃止。
+  スマホは長押し500msも維持）。通常リアクション6種の隣に「…」
+  ボタンを置き、そこからLINE絵文字リアクションピッカーを開く
+  （従来の「LINE絵文字でリアクション」ボタンは廃止）。
+- **push/SYNC4毎秒リクエストのバグ修正**: 原因はpush接続がすぐ
+  切れる環境で固定約4秒再接続+Talk SYNC4 3秒poll+Square 3秒pollが
+  重なり毎秒交互に見えたこと。linejs側push再接続を指数バックオフ
+  （4秒→最大120秒、30秒以上生存でリセット）、アプリ側Talk再起動も
+  指数バックオフ（5秒→60秒）、SYNC4/Square pollを10秒間隔・
+  エラー時30秒に変更。pushが壊れた環境では受信遅延最大約10秒。
+- **LEGY宛先をlegyホストに統一**: gf.line.naver.jp/encをやめ、
+  RPCホスト同一ホストの/encを既定にした（legyEndpoint空=追従。
+  旧gf既定値は保存済み設定から一度だけ自動で空に移行。明示指定は
+  残した）。拡張のhost_permissionsからもgfを削除。
+  legacy-opaqueではgf/enc・legy-jp/encとも404（2026-12-20実測）で
+  directが正。暗号化404時は自動directフォールバック。
+- **PagesにCRX/zip追加**: 配信ページからversion付きCRXと拡張zipを
+  ダウンロード可能（入れ方も記載）。build:pagesが追随コピー。
+- **ブックマークレットは通常のjavascript:形式**に戻した
+  （base64url形式廃止。scriptタグ生成方式は維持）。
+- **IndexedDB直接保存**: BrowserStorageは値をJSON直列化せず
+  構造化クローンで保存（localStorageフォールバックのみJSON）。
+  旧JSON文字列形式からの移行処理は組み込んでいない。
+- **保有スタンプshopId修正**: `sticker`→`stickershop`/`sticonshop`、
+  offset1000刻み、locale実形、数値キー/名前付き両形パース。
+
 ## 既知の制限
 
 - OBS: Chrome拡張版は `host_permissions` で直接通信（既定direct）。
   ブックマークレット版はCORS制約のため既定無効、自前proxy設定時のみ有効。
   共有proxyは既定にしない。認証は公式同様encrypted access token
-  （v0.6.0）。実サーバーOBS仕様（大容量上限等）と実サーバーでの
-  トークン受理は未検証。
-- 実アカウント未検証。全RPCはlegy-mock-proxy相手の確認のみ。
-- `legy-jp.line-apps.com/enc` がLEGY暗号化POSTを受理するかは未確定
-  （有効tokenなしではgf/encと同一の404）。ホストは設定で変更可能。
-- push listenはfetch streaming依存。Safari等では再接続ループの可能性
-  （polling fallback未実装）。
+  （v0.6.0）。実サーバー単発検証（2026-12-20）:
+  acquireEncryptedAccessToken成功（OBS_GENERAL ttl 604800秒 /
+  OBS_VIDEO ttl 3600秒、形式 `<ttl>\x1e<token>`、token長600）、
+  OBS object_info probeは暗号化/通常とも200。大容量上限等は未検証。
+- 実サーバー検証は単発のみ（2026-12-20、IOSIPAD legacy-opaque）:
+  getProfile direct成功、fetchMyEvents成功、issueChannelToken
+  NOTE/SQUARE_NOTE成功（token長344、obsTokenなし）。ログイン全般・
+  送受信・E2EE等の実アカウント動作は未検証。
+- LEGY暗号化: legacy-opaqueではgf/enc・legy-jp/encとも404
+  （2026-12-20実測）。directが正。暗号化404時は自動でdirectへ
+  フォールバックし、以後暗号化しない（linejs browser-standard）。
+  JWT/primary系でのlegyホスト/enc受理は未検証。
+- push listenはfetch streaming依存。Safari等では再接続ループの可能性。
+  再接続は指数バックオフ、polling fallbackは10秒間隔（v0.8.0）。
 - 友だち追加の実検索は未実装。メディアは添付/D&D/貼り付け送信・
   インライン表示・ビューア再生・ダウンロード対応（v0.4.0）。
   E2EEメディアは全体をメモリに載せて暗号化/復号するため、

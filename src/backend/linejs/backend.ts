@@ -98,6 +98,8 @@ export class LinejsBackend implements LineBackend {
   /** Incremented whenever the client/listen loops are replaced. */
   #generation = 0;
   #listening = false;
+  /** Talk stream restart delay; doubles on repeated failure (cap 60s). */
+  #restartDelayMs = 5000;
   /** `${chatMid}:${messageId}` -> raw message (for OBS/E2EE media download). */
   #rawCache = new Map<string, LINETypes.Message>();
   /** `${chatMid}:${messageId}` -> last DTO we handed out (unsend/react updates). */
@@ -928,7 +930,7 @@ export class LinejsBackend implements LineBackend {
   #persistSquareSync(): void {
     if (!this.#squareSync.bootstrapped) return;
     void this.#storage
-      .set(this.#squareSyncStorageKey(), serializeSquareSync(this.#squareSync) as never)
+      .set(this.#squareSyncStorageKey(), serializeSquareSync(this.#squareSync))
       .catch(() => {});
   }
 
@@ -1006,11 +1008,13 @@ export class LinejsBackend implements LineBackend {
 
   /**
    * Owned sticker/emoji packages via the shop service
-   * (getOwnedProductSummaries + getProductByVersion). The shop wire
-   * shapes are partially obfuscated in linejs-types and unverified
-   * against the real server, so parsing is defensive and any failure
-   * yields an empty list (picker falls back to recent/favorites and
-   * manual package-id entry).
+   * (getOwnedProductSummaries + getProductByVersion).
+   * Real-server verified 2026-12-20: shopId is "stickershop"
+   * (emoji: "sticonshop") — "sticker" fails with RequestError.
+   * Response {productList, offset, totalSize}, elements {id,
+   * validUntil}; linejs returns them numeric-keyed, so parsing
+   * accepts both shapes. Any failure yields an empty list (picker
+   * falls back to recent/favorites and manual package-id entry).
    */
   async listStickerPackages(): Promise<StickerPackageDto[]> {
     const base = this.#requireReady();
@@ -1021,45 +1025,49 @@ export class LinejsBackend implements LineBackend {
         getOwnedProductSummaries: (arg: unknown) => Promise<unknown>;
         getProductByVersion: (arg: unknown) => Promise<unknown>;
       };
-      const summaries = await shop.getOwnedProductSummaries({
-        shopId: "sticker",
-        offset: 0,
-        limit: 100,
-        locale: { language: "ja", country: "JP" },
-      }) as Record<string, unknown>;
-      // The result struct (YN0_Ob1_N0) is not in linejs-types' thrift
-      // def, so fields may arrive numeric-keyed: productList=1, and in
-      // ProductSummary id=1, name=11, latestVersion=21.
-      const list = (summaries.productList ?? summaries[1] ?? []) as Record<string, unknown>[];
+      const locale = {
+        language: (globalThis.navigator?.language ?? "ja").slice(0, 2) || "ja",
+        country: base.profile?.regionCode || "JP",
+      };
       const out: StickerPackageDto[] = [];
-      for (const summary of Array.isArray(list) ? list : []) {
-        const packageId = String(summary.id ?? summary[1] ?? "");
-        if (!packageId) continue;
-        const summaryName = summary.name ?? summary[11];
-        const latestVersion = summary.latestVersion ?? summary[21] ?? 1;
-        let stickerIds: string[] = [];
-        let emoji = false;
-        try {
-          const product = await shop.getProductByVersion({
-            shopId: "sticker",
-            productId: packageId,
-            productVersion: latestVersion,
-            locale: { language: "ja", country: "JP" },
-          });
-          stickerIds = extractStickerIds(product);
-          emoji = hasSticonIds(product);
-        } catch { /* summary-only package */ }
-        out.push({
-          packageId,
-          name: String(summaryName ?? packageId),
-          ...(emoji ? { emoji: true } : {}),
-          stickers: stickerIds.map((stickerId) => ({
-            stickerId,
-            imageUrl: emoji
-              ? `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${packageId}/android/${stickerId}.png`
-              : stickerImageUrl(stickerId),
-          })),
-        });
+      for (const shopId of ["stickershop", "sticonshop"] as const) {
+        const emojiShop = shopId === "sticonshop";
+        // Offset paging in steps of 1000 (official extension shape).
+        for (let offset = 0; ; offset += 1000) {
+          const summaries = await shop.getOwnedProductSummaries({
+            shopId, offset, limit: 1000, locale,
+          }) as Record<string, unknown>;
+          const list = (summaries.productList ?? summaries[1] ?? []) as Record<string, unknown>[];
+          const total = Number(summaries.totalSize ?? summaries[3] ?? 0);
+          for (const summary of Array.isArray(list) ? list : []) {
+            const packageId = String(summary.id ?? summary[1] ?? "");
+            if (!packageId) continue;
+            const summaryName = summary.name ?? summary[11];
+            const latestVersion = summary.latestVersion ?? summary[21] ?? 1;
+            let stickerIds: string[] = [];
+            let emoji = emojiShop;
+            try {
+              const product = await shop.getProductByVersion({
+                shopId, productId: packageId,
+                productVersion: latestVersion, locale,
+              });
+              stickerIds = extractStickerIds(product);
+              emoji = emojiShop || hasSticonIds(product);
+            } catch { /* summary-only package */ }
+            out.push({
+              packageId,
+              name: String(summaryName ?? packageId),
+              ...(emoji ? { emoji: true } : {}),
+              stickers: stickerIds.map((stickerId) => ({
+                stickerId,
+                imageUrl: emoji
+                  ? `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${packageId}/android/${stickerId}.png`
+                  : stickerImageUrl(stickerId),
+              })),
+            });
+          }
+          if (!Array.isArray(list) || list.length < 1000 || (total > 0 && offset + list.length >= total)) break;
+        }
       }
       return out;
     } catch {
@@ -1475,13 +1483,17 @@ export class LinejsBackend implements LineBackend {
     if (generation === this.#generation && this.#listening) {
       this.#emit({ type: "connection", connected: false });
       this.#listening = false;
-      // One delayed restart attempt; linejs' pusher also retries internally,
-      // so this mainly covers stream termination.
+      // Delayed restart with exponential backoff: when push cannot
+      // connect in this environment the stream errors immediately,
+      // and a fixed short restart hammered /PUSH/1/subs + /SYNC4.
+      // linejs' pusher also backs off internally now.
+      const delay = this.#restartDelayMs;
+      this.#restartDelayMs = Math.min(60000, this.#restartDelayMs * 2);
       setTimeout(() => {
         if (generation === this.#generation && this.#session.status === "ready") {
           this.#startListen();
         }
-      }, 5000);
+      }, delay);
     }
   }
 
@@ -1490,6 +1502,9 @@ export class LinejsBackend implements LineBackend {
    * (/PUSH, HTTP/2 ALPN), which does not reach every environment
    * (plain-HTTP mock, some browsers); /SYNC4 polling guarantees Talk
    * messages still arrive, mirroring the Square fetchMyEvents fallback.
+   * Polls every 10s (30s after errors): push is the primary path, and
+   * a 3s poll on top of push reconnects made /SYNC4 + /PUSH requests
+   * appear roughly every second.
    * First response only baselines the revision so backlog is not
    * replayed; duplicates against the push stream are suppressed in
    * #onTalkOperation.
@@ -1525,10 +1540,10 @@ export class LinejsBackend implements LineBackend {
           }
         }
       } catch {
-        await new Promise((r) => setTimeout(r, 10000));
+        await new Promise((r) => setTimeout(r, 30000));
         continue;
       }
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise((r) => setTimeout(r, 10000));
     }
   }
 
@@ -1571,14 +1586,15 @@ export class LinejsBackend implements LineBackend {
         await this.#drainSquareEvents(base, generation, true);
         this.#persistSquareSync();
       } catch {
-        await new Promise((r) => setTimeout(r, 10000));
+        await new Promise((r) => setTimeout(r, 30000));
         continue;
       }
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise((r) => setTimeout(r, 10000));
     }
   }
 
   async #onTalkOperation(operation: LINETypes.Operation): Promise<void> {
+    this.#restartDelayMs = 5000; // push delivered: stream is healthy
     const type = operationTypeName(operation.type);
     if ((type === "SEND_MESSAGE" || type === "RECEIVE_MESSAGE") && operation.message) {
       const chatMid = this.#chatMidOf(operation.message);

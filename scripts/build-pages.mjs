@@ -13,8 +13,11 @@
 //
 // Output:
 //   docs/index.html          landing page (drag-to-bookmark link)
-//   docs/loader.txt          base64url-form bookmarklet (primary form)
+//   docs/loader.txt          plain javascript: bookmarklet
 //   docs/linejs-app-<ver>.js versioned bundle
+//   docs/linejs-app-<ver>.crx + docs/linejs-app-extension-<ver>.zip
+//     Chrome extension downloads (copied from releases/, built by
+//     `npm run build:crx` first; old versions stay like bundles)
 // Served as https://piloking.github.io/linejs-app/…
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -43,6 +46,18 @@ if (!existsSync(bundleSrc)) {
 mkdirSync(outDir, { recursive: true });
 copyFileSync(bundleSrc, join(outDir, bundleName));
 
+// CRX + extension zip downloads. Require them so the landing page
+// never links to missing files: run `npm run build:crx` first.
+for (const name of [`linejs-app-${version}.crx`, `linejs-app-extension-${version}.zip`]) {
+  const src = join(repoRoot, "releases", name);
+  if (!existsSync(src)) {
+    console.error(`release file not found: ${src}\nrun \`npm run build:crx\` first`);
+    process.exit(1);
+  }
+  copyFileSync(src, join(outDir, name));
+  console.log(`copied ${name}`);
+}
+
 const loader = buildLoader(bundleUrl);
 writeFileSync(join(outDir, "loader.txt"), loader + "\n");
 
@@ -56,5 +71,5 @@ const html = template
 writeFileSync(join(outDir, "index.html"), html);
 
 console.log(`wrote ${join(outDir, "index.html")}`);
-console.log(`wrote ${join(outDir, "loader.txt")} (base64url form, bundle ${bundleUrl})`);
+console.log(`wrote ${join(outDir, "loader.txt")} (plain javascript: form, bundle ${bundleUrl})`);
 console.log(`copied ${bundleName}`);

@@ -75,7 +75,7 @@ try {
   await page.evaluate((endpoint) => {
     localStorage.setItem("linejs-app:settings", JSON.stringify({
       launchHost: "legy-jp.line-apps.com", endpoint, legyMode: "never",
-      legyEndpoint: "https://gf.line.naver.jp/enc", device: "IOSIPAD",
+      legyEndpoint: "", device: "IOSIPAD",
       loginV3: "follow", obsMode: "direct", obsProxyUrl: "", backendKind: "linejs",
     }));
     location.reload();
@@ -271,7 +271,7 @@ try {
   await page.evaluate((endpoint) => {
     localStorage.setItem("linejs-app:settings", JSON.stringify({
       launchHost: new URL(endpoint).host, endpoint, legyMode: "never",
-      legyEndpoint: "https://gf.line.naver.jp/enc", device: "IOSIPAD",
+      legyEndpoint: "", device: "IOSIPAD",
       loginV3: "follow", obsMode: "disabled", obsProxyUrl: "", backendKind: "linejs",
     }));
   }, mockBase);

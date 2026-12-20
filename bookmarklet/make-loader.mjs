@@ -3,7 +3,7 @@
 // the hosted, versioned bookmarklet bundle.
 //
 // Usage:
-//   node bookmarklet/make-loader.mjs [--bundle-url <url>] [--out <path>] [--plain]
+//   node bookmarklet/make-loader.mjs [--bundle-url <url>] [--out <path>]
 //   BUNDLE_URL=https://host/linejs-app-0.1.0.js node bookmarklet/make-loader.mjs
 //
 // Loading mechanism: the loader inserts a classic <script> element.
@@ -17,11 +17,8 @@
 // rests on the HTTPS host. Load failures surface via script.onerror as
 // an alert; the error detail is opaque in no-cors mode.
 //
-// Output format: the primary output is base64url "data" form — the
-// loader code (Japanese alert text, quotes, …) is base64url-encoded and
-// the bookmarklet body is a small ASCII decode-and-eval wrapper, so the
-// whole URL is copy-safe URL-safe characters. `--plain` emits the plain
-// loader instead (debugging only; not the primary form).
+// Output format: plain `javascript:` URL with the readable loader
+// code as-is (returned to the normal form 2026-12-20).
 //
 // Default bundle URL assumes GitHub Pages hosting:
 //   https://piloking.github.io/linejs-app/linejs-app-<version>.js
@@ -40,7 +37,7 @@ export function defaultBundleUrl(version) {
   return `${PAGES_BASE_URL}/linejs-app-${version}.js`;
 }
 
-/** Plain loader code (the payload that gets base64url-encoded). */
+/** Loader code (plain, readable). */
 export function buildPlainLoaderCode(bundleUrl) {
   return (
     `(()=>{const u=${JSON.stringify(bundleUrl)};` +
@@ -55,30 +52,13 @@ export function buildPlainLoaderCode(bundleUrl) {
   );
 }
 
-export function encodeBase64Url(text) {
-  return Buffer.from(text, "utf8").toString("base64url");
-}
-
-export function decodeBase64Url(data) {
-  return Buffer.from(data, "base64url").toString("utf8");
-}
-
-/**
- * Primary output: `javascript:` URL whose body is a decode-and-eval
- * wrapper around the base64url-encoded loader code. The payload alphabet
- * is [A-Za-z0-9_-] only (no padding), so copying cannot break escapes.
- */
+/** Primary output: plain `javascript:` URL. */
 export function buildLoader(bundleUrl) {
-  const data = encodeBase64Url(buildPlainLoaderCode(bundleUrl));
-  return (
-    `javascript:(()=>{const b="${data}";` +
-    `const s=atob(b.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-b.length%4)%4));` +
-    `eval(new TextDecoder().decode(Uint8Array.from(s,c=>c.charCodeAt(0))));})()`
-  );
+  return `javascript:${buildPlainLoaderCode(bundleUrl)}`;
 }
 
 export function buildPlainLoader(bundleUrl) {
-  return `javascript:${buildPlainLoaderCode(bundleUrl)}`;
+  return buildLoader(bundleUrl);
 }
 
 function argValue(name) {
@@ -92,7 +72,6 @@ function main() {
   const bundleUrl =
     argValue("--bundle-url") ?? process.env.BUNDLE_URL ?? defaultBundleUrl(version);
   const outPath = resolve(argValue("--out") ?? join(here, "loader.txt"));
-  const plain = process.argv.includes("--plain");
 
   if (!/^https:\/\//.test(bundleUrl) && !/^http:\/\/(127\.0\.0\.1|localhost)(:|\/)/.test(bundleUrl)) {
     console.error(`bundle URL must be https:// (or http://127.0.0.1 for local dev): ${bundleUrl}`);
@@ -102,9 +81,9 @@ function main() {
     console.warn(`warning: bundle URL does not contain version ${version}: ${bundleUrl}`);
   }
 
-  const loader = plain ? buildPlainLoader(bundleUrl) : buildLoader(bundleUrl);
+  const loader = buildLoader(bundleUrl);
   writeFileSync(outPath, loader + "\n");
-  console.log(`wrote ${outPath}${plain ? " (plain form; primary output is base64url)" : " (base64url form)"}`);
+  console.log(`wrote ${outPath} (plain javascript: form)`);
   console.log(loader);
 }
 

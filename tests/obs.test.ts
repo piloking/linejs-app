@@ -110,7 +110,7 @@ describe("settings defaults by runtime form", () => {
     const settings = loadSettings();
     expect(settings.obsMode).toBe("direct");
     expect(settings.device).toBe("DESKTOPWIN");
-    expect(settings.legyEndpoint).toBe("https://gf.line.naver.jp/enc");
+    expect(settings.legyEndpoint).toBe(""); // empty = /enc on the RPC (legy) host
   });
 
   it("extension: stored disabled migrates to direct once, proxy is kept", () => {

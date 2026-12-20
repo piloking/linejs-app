@@ -30,6 +30,7 @@ export interface ConnectionSettings {
   /** RPC endpoint host. Empty string = follow launchHost. May include scheme+port for legy-mock-proxy (http://127.0.0.1:PORT). */
   endpoint: string;
   legyMode: LegyMode;
+  /** LEGY /enc URL. Empty = /enc on the RPC host (legy host unified). */
   legyEndpoint: string;
   device: DeviceKind;
   loginV3: LoginV3Mode;
@@ -43,7 +44,7 @@ export const DEFAULT_SETTINGS: ConnectionSettings = {
   launchHost: "legy-jp.line-apps.com",
   endpoint: "",
   legyMode: "auto",
-  legyEndpoint: "https://gf.line.naver.jp/enc",
+  legyEndpoint: "",
   device: "IOSIPAD",
   loginV3: "follow",
   obsMode: "disabled",

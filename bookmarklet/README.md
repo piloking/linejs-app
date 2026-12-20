@@ -9,12 +9,8 @@
   `dist-bookmarklet/linejs-app-<version>.js`（IIFE 単一ファイル）。
   読み込み時に `document.body` を置き換えてアプリを起動し、もう一度
   読み込むと toggle で元のページに戻る。
-- loader: `loader.txt` の `javascript:` URL 1 行。**主出力は base64url
-  data形式**: loaderコード（日本語alert文・引用符を含む）を
-  base64urlエンコードし、実行時にデコードして評価する小さなASCII
-  ラッパで包んだ形。URL安全な文字だけで構成されるのでコピー時の
-  エスケープ事故が起きにくい。平文版は
-  `node bookmarklet/make-loader.mjs --plain` で生成できる（副次形式）。
+- loader: `loader.txt` の `javascript:` URL 1 行。通常の形式
+  （読めるJSコードそのまま。2026-12-20にbase64url形式から戻した）。
 - 読み込み方式は **scriptタグ生成**: loaderが classic script 要素を
   差し込んでbundleを実行する。classic scriptの実行はCORS対象外
   （no-cors）なので、**配信側にCORSヘッダ
@@ -53,7 +49,9 @@ npm run build:pages   # build:bookmarklet + docs/ へ index.html / loader.txt / 
 
 - `docs/index.html` — 配信ページ（ブックマークレットのドラッグ登録用
   リンクと使い方。テンプレートは `site/index.html`）
-- `docs/loader.txt` — base64url形式ブックマークレット
+- `docs/loader.txt` — 通常のjavascript:形式ブックマークレット
+- `docs/linejs-app-<version>.crx` / `docs/linejs-app-extension-<version>.zip`
+  — Chrome拡張版（CRXとその中身のzip。build:crx生成物をbuild:pagesがコピー）
 - `docs/linejs-app-<version>.js` — version付きbundle
 
 **Pages有効化済み**（2026-12-20、repo public化と同時。
@@ -75,7 +73,7 @@ scriptタグ方式なのでそれに依存しない。
 1. `npm run build:bookmarklet` で bundle を作る。
 2. `dist-bookmarklet/linejs-app-<version>.js` をHTTPS静的ホスティングに置く
    （CORSヘッダ不要）。
-3. loader を生成する（主出力はbase64url形式）:
+3. loader を生成する（通常のjavascript:形式）:
 
    ```sh
    node bookmarklet/make-loader.mjs --bundle-url https://<host>/linejs-app-0.1.0.js

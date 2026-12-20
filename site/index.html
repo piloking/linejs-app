@@ -8,7 +8,7 @@
   body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
          max-width: 720px; margin: 40px auto; padding: 0 20px; line-height: 1.7; color: #1c1e21; }
   h1 { font-size: 24px; }
-  .drag { display: inline-block; background: #06c755; color: #fff; font-weight: 700;
+  .drag { display: inline-block; background: #4cc764; color: #fff; font-weight: 700;
           padding: 12px 22px; border-radius: 10px; text-decoration: none; }
   code, textarea { font-family: ui-monospace, Menlo, monospace; font-size: 12px; word-break: break-all; }
   textarea { width: 100%; box-sizing: border-box; }
@@ -24,7 +24,7 @@
 <h2>登録</h2>
 <p>下のリンクをブックマークバーへドラッグ＆ドロップしてください。</p>
 <p><a class="drag" href="__LOADER_HREF__">linejs-app __VERSION__</a></p>
-<p class="note">ドラッグできない場合は、下の文字列（base64url形式の
+<p class="note">ドラッグできない場合は、下の文字列（通常の
 <code>javascript:</code> URL）をコピーして、ブックマークのURL欄に貼り付けてください。</p>
 <textarea rows="5" readonly onclick="this.select()">__LOADER_HREF__</textarea>
 
@@ -36,6 +36,19 @@
       （bundle: <code>__BUNDLE_URL__</code>）。</li>
   <li>もう一度クリックすると閉じて元のページに戻る。</li>
 </ol>
+
+<h2>Chrome拡張版</h2>
+<p>OBS・LEGY・LIFF等をCORS回避で直接通信できるChrome拡張版です。</p>
+<ul>
+  <li><a href="linejs-app-__VERSION__.crx" download>linejs-app-__VERSION__.crx</a>
+      （CRX3。Chromeの拡張機能ページ <code>chrome://extensions</code> を開き、
+      開発者モードを有効にしてファイルをドラッグ＆ドロップ）</li>
+  <li><a href="linejs-app-extension-__VERSION__.zip" download>linejs-app-extension-__VERSION__.zip</a>
+      （CRXの中身である拡張機能ファイル一式。展開して
+      <code>chrome://extensions</code> の「パッケージ化されていない拡張機能を読み込む」で
+      展開先フォルダを指定）</li>
+</ul>
+<p class="note">ストア外CRXはChromeの仕様で無効化される場合があります。その場合はzip版を使ってください。</p>
 
 <h2>仕組み・注意</h2>
 <ul>
