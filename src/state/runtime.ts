@@ -11,7 +11,7 @@ interface ChromeRuntimeLike {
   runtime?: { id?: string };
 }
 
-/** True when running as a Chrome extension page (panel window). */
+/** True when running as a Chrome extension page (app tab). */
 export function isExtensionRuntime(): boolean {
   try {
     if (typeof location !== "undefined" && location.protocol === "chrome-extension:") {

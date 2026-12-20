@@ -37,7 +37,7 @@ const skipBuild = process.argv.includes("--skip-build");
 // display only (bridge injection + framing-header strip, scoped to the
 // LIFF endpoint origin at runtime; see src/ui/Liff.tsx).
 const REQUIRED_PERMISSIONS = [
-  "storage", "notifications", "downloads", "system.display",
+  "storage", "notifications", "downloads",
   "scripting", "declarativeNetRequestWithHostAccess",
 ];
 const ALLOWED_HOST_SUFFIXES = [

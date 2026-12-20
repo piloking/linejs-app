@@ -20,7 +20,7 @@ describe("extension manifest", () => {
     expect(manifest.action).toBeTruthy();
     expect([...manifest.permissions].sort()).toEqual(
       [
-        "downloads", "notifications", "storage", "system.display",
+        "downloads", "notifications", "storage",
         // LIFF in-app display: bridge injection + framing-header strip.
         "scripting", "declarativeNetRequestWithHostAccess",
       ].sort(),
@@ -89,12 +89,14 @@ function loadServiceWorker() {
     },
     downloads: { download: vi.fn(async () => 7) },
     windows: {
-      getAll: vi.fn(async () => [] as unknown[]),
-      create: vi.fn(async (opts: object) => ({ id: 42, ...opts })),
       update: vi.fn(async () => {}),
-      onRemoved: on("windows.onRemoved"),
     },
-    tabs: { update: vi.fn(async () => {}) },
+    tabs: {
+      create: vi.fn(async (opts: object) => ({ id: 7, windowId: 42, ...opts })),
+      get: vi.fn(async (id: number) => ({ id, windowId: 42 })),
+      update: vi.fn(async () => {}),
+      onRemoved: on("tabs.onRemoved"),
+    },
     storage: {
       session: {
         get: vi.fn(async (key: string) => ({ [key]: storageData.get(key) })),
@@ -102,13 +104,6 @@ function loadServiceWorker() {
           for (const [k, v] of Object.entries(obj)) storageData.set(k, v);
         }),
         remove: vi.fn(async (key: string) => storageData.delete(key)),
-      },
-    },
-    system: {
-      display: {
-        getInfo: vi.fn(async () => [
-          { isPrimary: true, workArea: { left: 0, top: 0, width: 1600, height: 900 } },
-        ]),
       },
     },
   };
@@ -139,27 +134,46 @@ function loadServiceWorker() {
 }
 
 describe("extension service worker", () => {
-  it("action click opens an 800x580 centered panel window; second click focuses it", async () => {
+  it("action click opens the app in a normal tab; second click focuses it", async () => {
     const { chrome, listeners } = loadServiceWorker();
     await listeners["action.onClicked"][0]();
-    expect(chrome.windows.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        url: "chrome-extension://test-extension-id/index.html",
-        type: "popup",
-        width: 800,
-        height: 580,
-        left: 400,
-        top: 160,
-      }),
-    );
+    expect(chrome.tabs.create).toHaveBeenCalledWith({
+      url: "chrome-extension://test-extension-id/index.html",
+    });
 
-    // Panel now exists (found via stored window id).
-    chrome.windows.getAll.mockResolvedValue([
-      { id: 42, tabs: [{ id: 1, url: "chrome-extension://test-extension-id/index.html" }] },
-    ]);
+    // Second click: the remembered tab is focused, no duplicate tab.
     await listeners["action.onClicked"][0]();
-    expect(chrome.windows.create).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.get).toHaveBeenCalledWith(7);
+    expect(chrome.tabs.update).toHaveBeenCalledWith(7, { active: true });
     expect(chrome.windows.update).toHaveBeenCalledWith(42, { focused: true });
+
+    // Notification click also focuses the app tab.
+    await listeners["notifications.onClicked"][0]("n1" as never);
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(chrome.notifications.clear).toHaveBeenCalledWith("n1");
+
+    // After the app tab is closed, the next click opens a fresh tab.
+    await listeners["tabs.onRemoved"][0](7 as never);
+    await listeners["action.onClicked"][0]();
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("remembers the app tab from message sender.tab", async () => {
+    const { chrome, listeners } = loadServiceWorker();
+    const sendResponse = vi.fn();
+    listeners["runtime.onMessage"][0](
+      { type: "linejs-app:badge", count: 1 } as never,
+      { id: "test-extension-id", tab: { id: 99, windowId: 5 } } as never,
+      sendResponse as never,
+    );
+    // Let the async storage.session.set land.
+    await vi.waitFor(() => expect(sendResponse).toHaveBeenCalled());
+    chrome.tabs.get.mockResolvedValue({ id: 99, windowId: 5 });
+    await listeners["action.onClicked"][0]();
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+    expect(chrome.tabs.update).toHaveBeenCalledWith(99, { active: true });
+    expect(chrome.windows.update).toHaveBeenCalledWith(5, { focused: true });
   });
 
   it("badge / notify / download messages", async () => {
@@ -261,7 +275,7 @@ describe("scripts/build-extension.mjs", () => {
         version: "0.0.1",
         action: {},
         background: { service_worker: "missing.js" },
-        permissions: ["storage", "notifications", "downloads", "system.display"],
+        permissions: ["storage", "notifications", "downloads"],
         host_permissions: ["*://*/*"],
       }),
     );

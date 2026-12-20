@@ -14,7 +14,7 @@ Chrome の `chrome://extensions` でデベロッパーモードを有効にし�
 ## 構成
 
 - `manifest.json`: MV3。permissions は `storage` / `notifications` /
-  `downloads` / `system.display` のみ。host_permissions は
+  `downloads` のみ（LIFF用2件は下記）。host_permissions は
   legy系 (`legy` / `legy-jp` / `legy-backup.line-apps.com`:
   通常RPC・push・Square)、`gf.line.naver.jp`（LEGY暗号化 /enc）、
   `gw.line.naver.jp`（ノート系）、OBS (`obs.line-apps.com` /
@@ -27,8 +27,9 @@ Chrome の `chrome://extensions` でデベロッパーモードを有効にし�
   既定では未許可で、設定保存時に該当オリジンだけ
   `chrome.permissions.request` で許可を取得する。
 - `service-worker.js`: backend は持たない。担当は
-  - action click で 800x580 の panel window を起動 / 既存を focus
-    （`system.display` で中央配置、window id は `storage.session` に保持）
+  - action click で通常タブにアプリを開く / 既存タブがあれば focus
+    （tab id は `storage.session` に保持し、アプリページからの
+    メッセージの `sender.tab` でも更新。通知クリックも同じ）
   - badge 更新、notifications、downloads
   - stickershop PNG の Cache Storage (`line-chrome-cache`) 保持
 
@@ -44,7 +45,7 @@ Chrome の `chrome://extensions` でデベロッパーモードを有効にし�
 | `linejs-app:download` | `{ url, filename? }` |
 | `linejs-app:cache-sticker` | `{ url }`（stickershop のみ） |
 | `linejs-app:cache-stickers` | `{ urls }` |
-| `linejs-app:open-panel` | `{}` |
+| `linejs-app:open-app` | `{}`（旧名 `open-panel` も可） |
 
 ## LIFF内蔵表示（v0.5.0）
 

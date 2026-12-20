@@ -1,4 +1,4 @@
-// MV3 service worker: panel window, badge, notifications, downloads and
+// MV3 service worker: app tab launch, badge, notifications, downloads and
 // stickershop PNG caching only. The linejs backend itself lives in the app
 // page (index.html); the worker is not kept alive for push/polling.
 //
@@ -8,69 +8,53 @@
 //   { type: "linejs-app:download", url, filename? }
 //   { type: "linejs-app:cache-sticker", url }        (stickershop PNG)
 //   { type: "linejs-app:cache-stickers", urls: [] }
+//   { type: "linejs-app:open-app" }                  (focus/open app tab)
 // Replies: { ok: true, ... } / { ok: false, error: string }
 
-const PANEL_PATH = "index.html";
-const PANEL_WIDTH = 800;
-const PANEL_HEIGHT = 580;
+const APP_PATH = "index.html";
 const STICKER_CACHE = "line-chrome-cache"; // same name as the official extension
 const STICKER_HOST = "stickershop.line-scdn.net";
-const WINDOW_ID_KEY = "linejs-app:panelWindowId";
+const TAB_ID_KEY = "linejs-app:appTabId";
 
-const panelUrl = () => chrome.runtime.getURL(PANEL_PATH);
+const appUrl = () => chrome.runtime.getURL(APP_PATH);
 
-async function findPanelWindow() {
-  const stored = await chrome.storage.session.get(WINDOW_ID_KEY).catch(() => ({}));
-  const storedId = stored?.[WINDOW_ID_KEY];
-  const windows = await chrome.windows.getAll({ populate: true });
-  const isPanel = (win) =>
-    win.tabs?.some((tab) => tab.url?.startsWith(panelUrl()));
-  // No "tabs" permission (kept minimal), so tab.url may be hidden; the
-  // stored window id from creation is the primary way to find the panel.
-  return (
-    windows.find((win) => win.id === storedId) ??
-    windows.find(isPanel) ??
-    null
-  );
+async function rememberAppTab(tabId) {
+  if (tabId === undefined) return;
+  await chrome.storage.session.set({ [TAB_ID_KEY]: tabId }).catch(() => {});
 }
 
-async function focusOrOpenPanel() {
-  const existing = await findPanelWindow();
+// No "tabs" permission (kept minimal), so tab.url is not visible and the
+// app tab cannot be found by URL query. Instead the tab id is remembered
+// in storage.session: set when the worker opens the tab, and refreshed
+// from sender.tab on every message the app page sends (which also covers
+// an app tab the user opened manually). A stale id (tab closed) is
+// dropped when tabs.get fails or tabs.onRemoved fires.
+async function findAppTab() {
+  const stored = await chrome.storage.session.get(TAB_ID_KEY).catch(() => ({}));
+  const storedId = stored?.[TAB_ID_KEY];
+  if (storedId === undefined) return null;
+  const tab = await chrome.tabs.get(storedId).catch(() => null);
+  if (!tab) {
+    await chrome.storage.session.remove(TAB_ID_KEY).catch(() => {});
+    return null;
+  }
+  return tab;
+}
+
+async function focusOrOpenAppTab() {
+  const existing = await findAppTab();
   if (existing) {
-    const tab = existing.tabs?.find((t) => t.url?.startsWith(panelUrl()));
-    if (tab?.id !== undefined) {
-      await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+    await chrome.tabs.update(existing.id, { active: true }).catch(() => {});
+    if (existing.windowId !== undefined) {
+      await chrome.windows
+        .update(existing.windowId, { focused: true })
+        .catch(() => {});
     }
-    await chrome.windows.update(existing.id, { focused: true });
     return existing;
   }
-  const bounds = await centeredBounds();
-  const win = await chrome.windows.create({
-    url: panelUrl(),
-    type: "popup",
-    width: PANEL_WIDTH,
-    height: PANEL_HEIGHT,
-    ...bounds,
-  });
-  if (win?.id !== undefined) {
-    await chrome.storage.session.set({ [WINDOW_ID_KEY]: win.id }).catch(() => {});
-  }
-  return win;
-}
-
-async function centeredBounds() {
-  try {
-    const displays = await chrome.system.display.getInfo();
-    const primary = displays.find((d) => d.isPrimary) ?? displays[0];
-    const area = primary?.workArea;
-    if (!area) return {};
-    return {
-      left: Math.round(area.left + (area.width - PANEL_WIDTH) / 2),
-      top: Math.round(area.top + (area.height - PANEL_HEIGHT) / 2),
-    };
-  } catch {
-    return {};
-  }
+  const tab = await chrome.tabs.create({ url: appUrl() });
+  await rememberAppTab(tab?.id);
+  return tab;
 }
 
 async function setBadge(count) {
@@ -140,8 +124,9 @@ async function handleMessage(message) {
       }
       return { ok: true, results };
     }
-    case "linejs-app:open-panel":
-      await focusOrOpenPanel();
+    case "linejs-app:open-app":
+    case "linejs-app:open-panel": // pre-v0.8.2 name, kept as an alias
+      await focusOrOpenAppTab();
       return { ok: true };
     default:
       return { ok: false, error: `unknown message type: ${message?.type}` };
@@ -149,25 +134,28 @@ async function handleMessage(message) {
 }
 
 chrome.action.onClicked.addListener(() =>
-  focusOrOpenPanel().catch((e) => console.error("[linejs-app] open panel failed:", e)),
+  focusOrOpenAppTab().catch((e) => console.error("[linejs-app] open app tab failed:", e)),
 );
 
 chrome.notifications.onClicked.addListener((notificationId) => {
   chrome.notifications.clear(notificationId).catch(() => {});
-  return focusOrOpenPanel().catch((e) =>
-    console.error("[linejs-app] focus panel failed:", e),
+  return focusOrOpenAppTab().catch((e) =>
+    console.error("[linejs-app] focus app tab failed:", e),
   );
 });
 
-chrome.windows.onRemoved.addListener(async (windowId) => {
-  const stored = await chrome.storage.session.get(WINDOW_ID_KEY).catch(() => ({}));
-  if (stored?.[WINDOW_ID_KEY] === windowId) {
-    await chrome.storage.session.remove(WINDOW_ID_KEY).catch(() => {});
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const stored = await chrome.storage.session.get(TAB_ID_KEY).catch(() => ({}));
+  if (stored?.[TAB_ID_KEY] === tabId) {
+    await chrome.storage.session.remove(TAB_ID_KEY).catch(() => {});
   }
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
+  // The sender is the app page: remember its tab so the action button and
+  // notification clicks can focus it instead of opening a duplicate.
+  if (sender.tab?.id !== undefined) void rememberAppTab(sender.tab.id);
   handleMessage(message).then(
     (result) => sendResponse(result),
     (e) => sendResponse({ ok: false, error: String(e?.message ?? e) }),
