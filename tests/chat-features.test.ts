@@ -9,7 +9,8 @@ import {
   serializeSquareSync,
 } from "../src/backend/linejs/square-sync";
 import { computeRange, indexAtOffset, prefixOffsets } from "../src/ui/virtual";
-import { customPackage, recordRecentEmoji, searchEmojis } from "../src/ui/Picker";
+import { customPackage } from "../src/ui/Picker";
+import { parseProductProperty } from "../src/backend/linejs/backend";
 import { isRenderableFlex, validateFlex } from "../src/ui/FlexMessage";
 import { MockBackend } from "../src/backend/mock";
 import { DEFAULT_SETTINGS } from "../src/backend/types";
@@ -127,14 +128,24 @@ describe("square sync fold (fetchMyEvents)", () => {
 });
 
 describe("picker helpers", () => {
-  it("emoji search by keyword", () => {
-    expect(searchEmojis("笑")).toContain("😂");
-    expect(searchEmojis("")).toEqual([]);
-  });
-  it("recent emoji dedupes", () => {
-    localStorage.clear();
-    recordRecentEmoji("😀");
-    expect(recordRecentEmoji("😀")).toEqual(["😀"]);
+  it("parses real ProductDetail numeric shape (sticker + sticon)", () => {
+    // linejs defs name the result struct obfuscated, so the decoded
+    // product is fully numeric-keyed: 95 productProperty union.
+    const sticker = parseProductProperty({
+      1: "11537", 11: "pkg", 21: 1,
+      95: { 1: { 9: ["10", "11"], 16: true, 17: { 1: 2 } } },
+    });
+    expect(sticker).toEqual({
+      stickerIds: ["10", "11"], emoji: false,
+      availableForCombinationSticker: true, combinationUseType: "SAME_PACKAGE",
+    });
+    const sticon = parseProductProperty({ 1: "e1", 95: { 3: { 2: ["1", "2"] } } });
+    expect(sticon).toEqual({ stickerIds: ["1", "2"], emoji: true });
+    // Named shape also accepted.
+    expect(parseProductProperty({
+      productProperty: { stickerProperty: { stickerIds: ["5"] } },
+    }).stickerIds).toEqual(["5"]);
+    expect(parseProductProperty({}).stickerIds).toEqual([]);
   });
   it("custom package builds sticker urls", () => {
     const pkg = customPackage("42");

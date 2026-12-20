@@ -281,7 +281,7 @@ describe("保存 | 名前を付けて保存 | 転送", () => {
     buttonsByText(el, "転送")[0].click();
     await flush();
     expect(el.querySelector(".forward-sections")?.textContent).toContain("トーク");
-    expect(el.querySelector(".forward-sections")?.textContent).toContain("Square");
+    expect(el.querySelector(".forward-sections")?.textContent).toContain("オープンチャット");
     const dest = el.querySelector('[data-mid="c-dest"].forward-row') as HTMLButtonElement;
     expect(dest).toBeTruthy();
     dest.click();

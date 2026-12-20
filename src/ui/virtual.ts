@@ -61,6 +61,12 @@ export interface VirtualListOptions {
   overscanPx?: number;
   /** Keep pinned to the bottom on append/resize while this ref is true. */
   stickBottomRef?: { current: boolean };
+  /**
+   * Shift scrollTop when items are prepended (history loading).
+   * Chat/friend lists opt out: a new or re-sorted-to-top entry must
+   * stay visible instead of being anchored above the viewport.
+   */
+  anchorPrepend?: boolean;
   /** Called when scrolled near the top (history loading trigger). */
   onNearTop?: () => void;
   nearTopPx?: number;
@@ -78,7 +84,7 @@ export interface VirtualList {
 }
 
 export function useVirtualList(options: VirtualListOptions): VirtualList {
-  const { keys, estimateHeight, overscanPx = 600, stickBottomRef, onNearTop, nearTopPx = 240 } = options;
+  const { keys, estimateHeight, overscanPx = 600, stickBottomRef, onNearTop, nearTopPx = 240, anchorPrepend = true } = options;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const measuredRef = useRef(new Map<string, number>());
   const [measureVersion, setMeasureVersion] = useState(0);
@@ -113,14 +119,14 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
   useLayoutEffect(() => {
     const prev = prevKeysRef.current;
     const el = containerRef.current;
-    if (el && prev.length && keys.length > prev.length) {
+    if (anchorPrepend && el && prev.length && keys.length > prev.length) {
       const firstPrevIndex = keys.indexOf(prev[0]);
       if (firstPrevIndex > 0) {
         el.scrollTop += offsetsRef.current[firstPrevIndex];
       }
     }
     prevKeysRef.current = keys;
-  }, [keys]);
+  }, [keys, anchorPrepend]);
 
   // Stick to bottom on append / height change while pinned.
   useLayoutEffect(() => {

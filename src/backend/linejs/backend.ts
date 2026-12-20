@@ -13,7 +13,14 @@
 import { BaseClient, continueRequest, type Device } from "@evex-dev/linejs/base";
 import { ShopService } from "@evex-dev/linejs/service";
 import type * as LINETypes from "@evex-dev/linejs-types";
-import { compareChatsByUnread, LiffConsentRequiredError } from "../types";
+import {
+  chatDisplayName,
+  compareChatsByUnread,
+  compareSquareChats,
+  LiffConsentRequiredError,
+  normalizeTimestampMs,
+  updateChatWithMessage,
+} from "../types";
 import type {
   BackendEvent,
   ChatDto,
@@ -62,8 +69,11 @@ import {
 } from "./fetch";
 import { NoteAdapter } from "./note";
 import {
+  applyFetchedSquare,
+  applyFetchedSquareChat,
   applySquareEvent,
   createSquareSyncState,
+  missingSquareIcons,
   restoreSquareSync,
   serializeSquareSync,
   type SquareSyncState,
@@ -117,6 +127,29 @@ export class LinejsBackend implements LineBackend {
   #squareSync: SquareSyncState = createSquareSyncState();
   #squareSyncInFlight: Promise<void> | null = null;
   #squareSyncOwnerMid = "";
+  /** Icon backfill (getSquare/getSquareChat) in flight, deduped. */
+  #squareIconBackfillInFlight: Promise<void> | null = null;
+  /** Backfill fetches that failed this session; retried next launch. */
+  #squareIconBackfillFailed = new Set<string>();
+  /**
+   * MessageBox cache (unread counts, last messages,
+   * lastDeliveredMessageId). Design (2026-12-21): getMessageBoxes
+   * runs only when there is no local DB/cache yet (initial sync);
+   * afterwards events update entries differentially and the full
+   * list is never refetched in the normal path (room open, list
+   * redisplay, event receipt). It is also a full-list RPC with no
+   * single-box form (MessageBoxListRequest only has a min/maxChatId
+   * range). A chat absent from the loaded cache opens via
+   * getRecentMessagesV2 instead of refetching boxes.
+   */
+  #boxesCache = new Map<string, LINETypes.ExtendedMessageBox>();
+  #boxesLoaded = false;
+  #boxesOwnerMid = "";
+  #boxesInFlight: Promise<Map<string, LINETypes.ExtendedMessageBox>> | null = null;
+  /** listChats result cache; events patch entries, TTL bounds staleness. */
+  #chatsCache: ChatDto[] | null = null;
+  #chatsFetchedAt = 0;
+  #chatsDirty = true;
   /** Talk sync (/SYNC4) polling fallback revision; null = not baselined. */
   #noteApi: NoteAdapter | null = null;
   /** Progress/cancel plumbing for the OBS transfer in flight (fetch.ts). */
@@ -402,8 +435,14 @@ export class LinejsBackend implements LineBackend {
       this.#storage.delete("expire"),
     ]);
     this.#base = null;
+    this.#boxesCache = new Map();
+    this.#boxesLoaded = false;
+    this.#boxesOwnerMid = "";
+    this.#chatsCache = null;
+    this.#chatsDirty = true;
     this.#squareSync = createSquareSyncState();
     this.#squareSyncOwnerMid = "";
+    this.#squareIconBackfillFailed.clear();
     this.#seenEventMessages.clear();
     this.#setSession({ status: "logged-out" });
     this.#emit({ type: "connection", connected: false });
@@ -485,6 +524,75 @@ export class LinejsBackend implements LineBackend {
     return raw.from === self ? raw.to : raw.from;
   }
 
+  /**
+   * Message boxes: fetched once at initial sync (no cache yet),
+   * then served from cache and patched by events only.
+   * Single-flight; a failed initial fetch stays unloaded so the
+   * next initial-sync attempt can retry.
+   */
+  async #getBoxes(): Promise<Map<string, LINETypes.ExtendedMessageBox>> {
+    const ownerMid = this.#base?.profile?.mid ?? "";
+    if (this.#boxesLoaded && this.#boxesOwnerMid === ownerMid) {
+      return this.#boxesCache;
+    }
+    if (this.#boxesInFlight) return this.#boxesInFlight;
+    const base = this.#requireReady();
+    this.#boxesInFlight = (async () => {
+      const boxes = await base.talk.getMessageBoxes({ messageBoxListRequest: {} });
+      const map = new Map<string, LINETypes.ExtendedMessageBox>();
+      for (const box of boxes.messageBoxes ?? []) map.set(box.id, box);
+      this.#boxesCache = map;
+      this.#boxesLoaded = true;
+      this.#boxesOwnerMid = ownerMid;
+      return map;
+    })();
+    try {
+      return await this.#boxesInFlight;
+    } finally {
+      this.#boxesInFlight = null;
+    }
+  }
+
+  /** Differential box/chat-cache update from a message event. */
+  #noteMessageEvent(chatMid: string, raw: LINETypes.Message, dto: MessageDto): void {
+    const self = this.#base?.profile?.mid;
+    let box = this.#boxesCache.get(chatMid);
+    if (!box && this.#boxesLoaded) {
+      // Chat unknown to the initial sync: track it from events only.
+      box = { id: chatMid, unreadCount: 0 } as LINETypes.ExtendedMessageBox;
+      this.#boxesCache.set(chatMid, box);
+    }
+    if (box) {
+      box.lastMessages = [raw];
+      box.lastDeliveredMessageId = {
+        deliveredTime: raw.createdTime,
+        messageId: raw.id,
+      } as LINETypes.ExtendedMessageBox["lastDeliveredMessageId"];
+      if (dto.fromMid !== self) {
+        box.unreadCount = ((toNumber(box.unreadCount) ?? 0) + 1) as typeof box.unreadCount;
+      }
+    }
+    const chatIndex = this.#chatsCache?.findIndex((c) => c.mid === chatMid) ?? -1;
+    if (this.#chatsCache && chatIndex >= 0) {
+      // Replace the held last-message object with the event's message
+      // object; preview/timestamp/order derive from it.
+      const chat = { ...updateChatWithMessage(this.#chatsCache[chatIndex], dto) };
+      if (dto.fromMid !== self) chat.unreadCount += 1;
+      chat.mentioned = dto.decorations?.some((d) => d.mention?.self) || chat.mentioned;
+      this.#chatsCache[chatIndex] = chat;
+    } else if (this.#chatsCache) {
+      this.#chatsDirty = true; // unknown chat: next listChats refetches
+    }
+  }
+
+  /** Own read (room open / other device): clear cached unread. */
+  #noteOwnRead(chatMid: string): void {
+    const box = this.#boxesCache.get(chatMid);
+    if (box) box.unreadCount = 0 as typeof box.unreadCount;
+    const chat = this.#chatsCache?.find((c) => c.mid === chatMid);
+    if (chat) chat.unreadCount = 0;
+  }
+
   // -------------------------------------------------------------- friends ---
 
   async listFriends(): Promise<UserDto[]> {
@@ -531,12 +639,15 @@ export class LinejsBackend implements LineBackend {
 
   async listChats(): Promise<ChatDto[]> {
     const base = this.#requireReady();
-    const [joined, boxes] = await Promise.all([
+    // Cached result (patched by events) avoids getAllChatMids +
+    // getMessageBoxes + getChats + contacts on every chat-updated.
+    if (this.#chatsCache && !this.#chatsDirty && Date.now() - this.#chatsFetchedAt < 15_000) {
+      return [...this.#chatsCache].sort(compareChatsByUnread);
+    }
+    const [joined, boxById] = await Promise.all([
       base.talk.getAllChatMids({ request: { withMemberChats: true }, syncReason: "INTERNAL" }),
-      base.talk.getMessageBoxes({ messageBoxListRequest: {} }),
+      this.#getBoxes(),
     ]);
-    const boxById = new Map<string, LINETypes.ExtendedMessageBox>();
-    for (const box of boxes.messageBoxes ?? []) boxById.set(box.id, box);
 
     const groupMids = new Set<string>((joined.memberChatMids ?? []).filter((id: string) => id.startsWith("c") || id.startsWith("r")));
     for (const id of boxById.keys()) {
@@ -593,7 +704,7 @@ export class LinejsBackend implements LineBackend {
         chats.push({
           mid,
           type: "user",
-          name: user?.displayName ?? "",
+          name: chatDisplayName(mid, base.profile?.mid, user?.displayName ?? ""),
           pictureUrl: user?.pictureUrl,
           unreadCount: toNumber(box?.unreadCount) ?? 0,
           ...(await this.#lastMessageSummary(mid, box)),
@@ -603,25 +714,52 @@ export class LinejsBackend implements LineBackend {
 
     const deduped = [...new Map(chats.map((c) => [c.mid, c])).values()];
     deduped.sort(compareChatsByUnread);
-    return deduped;
+    this.#chatsCache = deduped;
+    this.#chatsFetchedAt = Date.now();
+    this.#chatsDirty = false;
+    // Copy: callers must not alias (and reorder/mutate) the cache array.
+    return [...deduped];
   }
 
+  /**
+   * Last-message fields for a chat-list entry, from the actual
+   * message object in the box (box.lastMessages[0], DTO-ified and
+   * held on the ChatDto). Preview/timestamp are derived from that
+   * object. When the box carries no message object, fall back to
+   * lastDeliveredMessageId.deliveredTime so ordering still works.
+   */
   async #lastMessageSummary(
     chatMid: string,
     box: LINETypes.ExtendedMessageBox | undefined,
-  ): Promise<{ lastMessageText?: string; lastMessageAt?: number; mentioned?: boolean }> {
+  ): Promise<{
+    lastMessage?: MessageDto;
+    lastMessageText?: string;
+    lastMessageAt?: number;
+    mentioned?: boolean;
+  }> {
     const last = box?.lastMessages?.[0];
-    if (!last) return {};
-    try {
-      const dto = await this.#toDto(chatMid, last);
-      return {
-        lastMessageText: summarizeMessage(dto),
-        lastMessageAt: dto.createdAt || undefined,
-        mentioned: dto.decorations?.some((d) => d.mention?.self) || undefined,
-      };
-    } catch {
-      return { lastMessageAt: toNumber(last.createdTime) };
+    if (!last) {
+      const deliveredAt = normalizeTimestampMs(box?.lastDeliveredMessageId?.deliveredTime);
+      return deliveredAt ? { lastMessageAt: deliveredAt } : {};
     }
+    let dto: MessageDto;
+    try {
+      dto = await this.#toDto(chatMid, last);
+    } catch {
+      // Keep the message object even when decryption/DTO conversion
+      // fails; never surface ciphertext-derived text.
+      dto = messageToDto(last, {
+        chatMid,
+        e2eeState: last.chunks?.length ? "failed" : "plain",
+      });
+      if (last.chunks?.length) delete dto.text;
+    }
+    return {
+      lastMessage: dto,
+      lastMessageText: summarizeMessage(dto),
+      lastMessageAt: normalizeTimestampMs(dto.createdAt) || undefined,
+      mentioned: dto.decorations?.some((d) => d.mention?.self) || undefined,
+    };
   }
 
   // ------------------------------------------------------------- messages ---
@@ -662,8 +800,10 @@ export class LinejsBackend implements LineBackend {
       const parsed = JSON.parse(cursor) as { d: string; m: string };
       endMessageId = { deliveredTime: BigInt(parsed.d), messageId: BigInt(parsed.m) };
     } else {
-      const boxes = await base.talk.getMessageBoxes({ messageBoxListRequest: {} });
-      const box = (boxes.messageBoxes ?? []).find((entry: LINETypes.ExtendedMessageBox) => entry.id === chatMid);
+      // lastDeliveredMessageId from the cache (initial sync +
+      // event patches). Chat absent from the loaded cache falls
+      // through to getRecentMessagesV2 below; boxes are not refetched.
+      const box = (await this.#getBoxes()).get(chatMid);
       if (box?.lastDeliveredMessageId) {
         endMessageId = {
           deliveredTime: BigInt(box.lastDeliveredMessageId.deliveredTime),
@@ -714,7 +854,7 @@ export class LinejsBackend implements LineBackend {
     return this.#sentToDto(chatMid, sent, { text, replyToId: options?.replyToId });
   }
 
-  async sendSticker(chatMid: string, packageId: string, stickerId: string): Promise<MessageDto> {
+  async sendSticker(chatMid: string, packageId: string, stickerId: string, options?: { replyToId?: string }): Promise<MessageDto> {
     const base = this.#requireReady();
     const contentMetadata = { STKPKGID: packageId, STKID: stickerId, STKVER: "100" };
     if (isSquareChatMid(chatMid)) {
@@ -722,17 +862,24 @@ export class LinejsBackend implements LineBackend {
         squareChatMid: chatMid,
         contentType: "STICKER",
         contentMetadata,
+        // linejs square.sendMessage fills messageRelationType="REPLY" /
+        // relatedMessageServiceCode="SQUARE" from relatedMessageId.
+        relatedMessageId: options?.replyToId,
       });
       const raw = res.createdSquareMessage?.message;
       if (!raw) throw new Error("スタンプ送信の応答にメッセージが含まれていません");
-      return this.#sentToDto(chatMid, raw, {});
+      return this.#sentToDto(chatMid, raw, { replyToId: options?.replyToId });
     }
     const sent = await base.talk.sendMessage({
       to: chatMid,
       contentType: "STICKER",
       contentMetadata,
+      // linejs talk.sendMessage fills messageRelationType="REPLY" /
+      // relatedMessageServiceCode="TALK" from relatedMessageId, for any
+      // contentType (sticker included); no linejs API change needed.
+      relatedMessageId: options?.replyToId,
     });
-    const dto = await this.#sentToDto(chatMid, sent, {});
+    const dto = await this.#sentToDto(chatMid, sent, { replyToId: options?.replyToId });
     if (!dto.sticker) {
       dto.sticker = { packageId, stickerId, imageUrl: stickerImageUrl(stickerId) };
     }
@@ -776,6 +923,7 @@ export class LinejsBackend implements LineBackend {
       lastMessageId: messageId,
       seq: await base.getReqseq(),
     });
+    this.#noteOwnRead(chatMid);
   }
 
   async react(chatMid: string, messageId: string, reaction: ReactionInput): Promise<void> {
@@ -793,7 +941,7 @@ export class LinejsBackend implements LineBackend {
         : own.reaction === reaction
     ));
     if (isSquareChatMid(chatMid)) {
-      if (paid) throw new Error("拡張リアクションはSquareでは使えません");
+      if (paid) throw new Error("拡張リアクションはオープンチャットでは使えません");
       const type = toggleOff ? "UNDO"
         : (EMOJI_REACTION[reaction as string] ?? (reaction as LINETypes.MessageReactionType));
       await base.square.reactToMessage({
@@ -910,15 +1058,77 @@ export class LinejsBackend implements LineBackend {
   async listSquares(): Promise<SquareDto[]> {
     this.#requireReady();
     await this.#ensureSquareSync();
+    await this.#backfillSquareIcons();
     return [...this.#squareSync.squares.values()].map((sq) => ({ ...sq }));
   }
 
   async listSquareChats(): Promise<SquareChatDto[]> {
     this.#requireReady();
     await this.#ensureSquareSync();
+    await this.#backfillSquareIcons();
     const out = [...this.#squareSync.chats.values()].map((chat) => ({ ...chat }));
-    out.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
+    out.sort(compareSquareChats);
     return out;
+  }
+
+  /**
+   * Fill icons the fetchMyEvents reconstruction never delivered.
+   * Create events are the only place profileImageObsHash /
+   * chatImageObsHash arrive, and they do not replay when a persisted
+   * state resumes from its syncToken (states persisted before icons
+   * existed, hash-less create payloads, chats first seen via a
+   * message event) -- the icon then stays unset forever. Fetch just
+   * those Squares/SquareChats singly (getSquare / getSquareChat);
+   * getJoinedSquareChats stays unused (broken on the real server).
+   * Best effort: a failure leaves the initial-letter avatar and is
+   * retried next launch, a hash-less success is recorded in the
+   * persisted state so it is not refetched every launch.
+   */
+  #backfillSquareIcons(): Promise<void> {
+    if (this.#squareIconBackfillInFlight) return this.#squareIconBackfillInFlight;
+    const base = this.#base;
+    if (!base) return Promise.resolve();
+    const missing = missingSquareIcons(this.#squareSync);
+    const squares = missing.squares.filter((mid) => !this.#squareIconBackfillFailed.has(mid));
+    const chats = missing.chats.filter((mid) => !this.#squareIconBackfillFailed.has(mid));
+    if (!squares.length && !chats.length) return Promise.resolve();
+    const generation = this.#generation;
+    const jobs: (() => Promise<boolean>)[] = [
+      ...squares.map((squareMid) => async () => {
+        try {
+          const res = await base.square.getSquare({ squareMid });
+          return generation === this.#generation &&
+            applyFetchedSquare(this.#squareSync, res.square, res.squareStatus?.memberCount);
+        } catch {
+          this.#squareIconBackfillFailed.add(squareMid);
+          return false;
+        }
+      }),
+      ...chats.map((squareChatMid) => async () => {
+        try {
+          const res = await base.square.getSquareChat({ squareChatMid });
+          return generation === this.#generation &&
+            applyFetchedSquareChat(this.#squareSync, res.squareChat);
+        } catch {
+          this.#squareIconBackfillFailed.add(squareChatMid);
+          return false;
+        }
+      }),
+    ];
+    const run = (async () => {
+      let changed = false;
+      // Small batches: one RPC per icon-less Square/chat, but never
+      // a burst proportional to the joined count.
+      for (let i = 0; i < jobs.length; i += 4) {
+        const results = await Promise.all(jobs.slice(i, i + 4).map((job) => job()));
+        changed = results.some(Boolean) || changed;
+      }
+      if (changed && generation === this.#generation) this.#persistSquareSync();
+    })();
+    this.#squareIconBackfillInFlight = run.finally(() => {
+      if (this.#squareIconBackfillInFlight === run) this.#squareIconBackfillInFlight = null;
+    });
+    return this.#squareIconBackfillInFlight;
   }
 
   #squareSyncStorageKey(): string {
@@ -1045,18 +1255,25 @@ export class LinejsBackend implements LineBackend {
             const latestVersion = summary.latestVersion ?? summary[21] ?? 1;
             let stickerIds: string[] = [];
             let emoji = emojiShop;
+            let combination: Partial<ParsedProductProperty> = {};
             try {
               const product = await shop.getProductByVersion({
                 shopId, productId: packageId,
                 productVersion: latestVersion, locale,
               });
-              stickerIds = extractStickerIds(product);
-              emoji = emojiShop || hasSticonIds(product);
-            } catch { /* summary-only package */ }
+              const parsed = parseProductProperty(product);
+              stickerIds = parsed.stickerIds;
+              emoji = emojiShop || parsed.emoji;
+              combination = parsed;
+            } catch { /* summary-only package; picker shows empty reason */ }
             out.push({
               packageId,
               name: String(summaryName ?? packageId),
               ...(emoji ? { emoji: true } : {}),
+              ...(combination.availableForCombinationSticker !== undefined
+                ? { availableForCombinationSticker: combination.availableForCombinationSticker } : {}),
+              ...(combination.combinationUseType
+                ? { combinationUseType: combination.combinationUseType } : {}),
               stickers: stickerIds.map((stickerId) => ({
                 stickerId,
                 imageUrl: emoji
@@ -1086,28 +1303,38 @@ export class LinejsBackend implements LineBackend {
 
   async listSquareMessages(squareChatMid: string, cursor?: string): Promise<MessagePage> {
     const base = this.#requireReady();
-    // Square has no message-box API; history comes from fetchSquareChatEvents
-    // walking BACKWARD with the syncToken as cursor. Unverified against the
-    // real server (no real account used in development).
+    // オープンチャット has no message-box API; history comes from
+    // fetchSquareChatEvents. Measured on the real server (2026-12-21):
+    // - Initial page: omit `direction` and `syncToken` -> latest
+    //   PAGE_SIZE events ascending (+ syncToken/continuationToken).
+    //   `direction: "BACKWARD"` without a syncToken returns 0 events.
+    // - Older pages: `direction: "BACKWARD"` with the oldest fetched
+    //   event's syncToken as the anchor -> older page descending.
+    // The cursor is therefore that oldest event's syncToken (first
+    // event of the ascending initial page, last event of a descending
+    // BACKWARD page), not the response-level syncToken.
     const res = await base.square.fetchSquareChatEvents({
       squareChatMid,
       limit: PAGE_SIZE,
-      direction: "BACKWARD",
-      syncToken: cursor,
+      ...(cursor ? { direction: "BACKWARD" as const, syncToken: cursor } : {}),
     });
+    const events = res.events ?? [];
     const byId = new Map<string, LINETypes.Message>();
-    for (const event of res.events ?? []) {
+    for (const event of events) {
       const raw = squareEventMessage(event);
       if (raw) byId.set(String(raw.id), raw);
     }
     const dtos = await Promise.all(
       [...byId.values()].map((raw) => this.#toDto(squareChatMid, raw)),
     );
+    // BACKWARD pages arrive descending; normalize to ascending.
     dtos.sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id));
+    const oldestEvent = cursor ? events[events.length - 1] : events[0];
+    const anchor = oldestEvent?.syncToken;
+    // End of history: a short page (fewer events than requested), or
+    // no usable anchor / anchor not advancing past the input cursor.
     const nextCursor =
-      dtos.length >= PAGE_SIZE && res.syncToken && res.syncToken !== cursor
-        ? res.syncToken
-        : undefined;
+      events.length >= PAGE_SIZE && anchor && anchor !== cursor ? anchor : undefined;
     return { messages: dtos, nextCursor };
   }
 
@@ -1278,9 +1505,7 @@ export class LinejsBackend implements LineBackend {
           if (!chats?.[0]) throw new Error(`chat not found: ${target.chatMid}`);
           return chats[0];
         }
-        const boxes = await base.talk.getMessageBoxes({ messageBoxListRequest: {} });
-        const box = (boxes.messageBoxes ?? []).find(
-          (entry: LINETypes.ExtendedMessageBox) => entry.id === target.chatMid);
+        const box = (await this.#getBoxes()).get(target.chatMid);
         if (!box) throw new Error(`chat not found: ${target.chatMid}`);
         return box;
       }
@@ -1552,6 +1777,7 @@ export class LinejsBackend implements LineBackend {
       if (this.#seenEventMessages.has(key)) return;
       this.#seenEventMessages.add(key);
       const dto = await this.#toDto(chatMid, operation.message);
+      this.#noteMessageEvent(chatMid, operation.message, dto);
       this.#emit({ type: "message", message: dto });
       this.#emit({ type: "chat-updated", chatMid });
       return;
@@ -1578,6 +1804,9 @@ export class LinejsBackend implements LineBackend {
       // param1 = chatMid, param2 = reader mid, param3 = message id
       // (best-effort mapping; unverified against the real server).
       if (operation.param1) {
+        if (operation.param2 === this.#base?.profile?.mid) {
+          this.#noteOwnRead(operation.param1);
+        }
         this.#emit({
           type: "message-read",
           chatMid: operation.param1,
@@ -1591,6 +1820,7 @@ export class LinejsBackend implements LineBackend {
       return;
     }
     if (type === "NOTIFIED_JOIN_CHAT" || type === "NOTIFIED_LEAVE_CHAT") {
+      this.#chatsDirty = true;
       // param1 = chatMid, param2 = member mid (best-effort).
       if (operation.param1 && operation.param2) {
         this.#emit({
@@ -1806,56 +2036,86 @@ function operationTypeName(type: LINETypes.Operation["type"]): string {
   return typeof type === "number" ? (OPERATION_TYPE_BY_NUMBER[type] ?? String(type)) : String(type);
 }
 
-/** Recursively collect sticker ids from a shop Product object. */
-function extractStickerIds(product: unknown): string[] {
-  const ids: string[] = [];
-  const seen = new Set<unknown>();
-  const walk = (value: unknown): void => {
-    if (!value || typeof value !== "object" || seen.has(value)) return;
-    seen.add(value);
-    const obj = value as Record<string, unknown>;
-    if (Array.isArray(obj.stickerIdRanges)) {
-      for (const range of obj.stickerIdRanges as { start?: unknown; size?: unknown }[]) {
-        const start = Number(range.start);
-        const size = Number(range.size);
-        if (Number.isFinite(start) && Number.isFinite(size)) {
-          for (let i = 0; i < Math.min(size, 200); i++) ids.push(String(start + i));
-        }
-      }
-    }
-    if (Array.isArray(obj.sticonIds)) {
-      for (const id of obj.sticonIds) ids.push(String(id));
-    }
-    // Numeric-keyed StickerIdRange {1: start, 2: size} when the shop
-    // result struct is missing from the thrift def.
-    const keys = Object.keys(obj);
-    if (keys.length === 2 && keys.includes("1") && keys.includes("2")) {
-      const start = Number(obj[1]);
-      const size = Number(obj[2]);
-      if (start > 0 && size > 0 && size <= 200) {
-        for (let i = 0; i < size; i++) ids.push(String(start + i));
-      }
-    }
-    // Numeric-keyed sticon id list {1: ["1", "2", ...]} (mock shop and
-    // possibly the real SticonProperty shape, which is obfuscated).
-    if (Array.isArray(obj[1]) && obj[1].length && obj[1].every((v) => typeof v === "string" && /^\d+$/.test(v))) {
-      for (const id of obj[1] as string[]) ids.push(id);
-    }
-    for (const child of Object.values(obj)) walk(child);
-  };
-  walk(product);
-  return [...new Set(ids)];
+export interface ParsedProductProperty {
+  stickerIds: string[];
+  emoji: boolean;
+  availableForCombinationSticker?: boolean;
+  combinationUseType?: string;
 }
 
-function hasSticonIds(product: unknown): boolean {
-  const seen = new Set<unknown>();
-  const walk = (value: unknown): boolean => {
-    if (!value || typeof value !== "object" || seen.has(value)) return false;
-    seen.add(value);
-    const obj = value as Record<string, unknown>;
-    if (Array.isArray(obj.sticonIds) && obj.sticonIds.length) return true;
-    if (Array.isArray(obj[1]) && obj[1].length && obj[1].every((v) => typeof v === "string" && /^\d+$/.test(v))) return true;
-    return Object.values(obj).some(walk);
-  };
-  return walk(product);
+const COMBINATION_USE_TYPE: Record<number, string> = {
+  0: "FORBIDDEN", 1: "ALLOWED", 2: "SAME_PACKAGE",
+};
+
+function idList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((v) => typeof v === "string" || typeof v === "number" || typeof v === "bigint")
+    .map(String)
+    .filter(Boolean);
+}
+
+/**
+ * Parse a shop getProductByVersion result (ProductDetail).
+ * Real shape (APK thrift 26.18.2): fid 95 productProperty is the
+ * ProductProperty union {1: stickerProperty, 3: sticonProperty};
+ * StickerProperty fid 9 stickerIds (list<string>), fid 16
+ * availableForCombinationSticker, fid 17 combinationStickerProperty
+ * {1: useType}; SticonProperty fid 2 sticonIds. linejs thrift defs
+ * type the union members as struct "any", so the inner structs stay
+ * numeric-keyed after renaming ({stickerProperty: {9: [...]}}).
+ * Named keys are accepted too, in case the defs gain real structs.
+ * (Before 2026-12-21 only stickerIdRanges/sticonIds/{1:[...]} were
+ * read — none of which the real ProductDetail carries — so owned
+ * packages listed but their detail grids were empty.)
+ */
+export function parseProductProperty(product: unknown): ParsedProductProperty {
+  const root = (product ?? {}) as Record<string, unknown>;
+  const prop = (root.productProperty ?? root[95] ?? root) as Record<string, unknown>;
+  const sticker = (prop.stickerProperty ?? prop[1]) as Record<string, unknown> | undefined;
+  const sticon = (prop.sticonProperty ?? prop[3]) as Record<string, unknown> | undefined;
+  const out: ParsedProductProperty = { stickerIds: [], emoji: false };
+  if (sticon && typeof sticon === "object") {
+    out.emoji = true;
+    out.stickerIds = idList(sticon.sticonIds ?? sticon[2]);
+  }
+  if (sticker && typeof sticker === "object") {
+    const ids = idList(sticker.stickerIds ?? sticker[9]);
+    if (ids.length) out.stickerIds = ids;
+    const available = sticker.availableForCombinationSticker ?? sticker[16];
+    if (typeof available === "boolean") out.availableForCombinationSticker = available;
+    const combination = (sticker.combinationStickerProperty ?? sticker[17]) as
+      Record<string, unknown> | undefined;
+    const useType = combination?.useType ?? combination?.[1];
+    if (typeof useType === "string") out.combinationUseType = useType;
+    else if (typeof useType === "number" && COMBINATION_USE_TYPE[useType]) {
+      out.combinationUseType = COMBINATION_USE_TYPE[useType];
+    }
+  }
+  if (!out.stickerIds.length) {
+    // Named-shape fallback anywhere in the tree (StickerSummary
+    // stickerIdRanges, or named stickerIds/sticonIds if the thrift
+    // defs are completed later).
+    const seen = new Set<unknown>();
+    const walk = (value: unknown): void => {
+      if (!value || typeof value !== "object" || seen.has(value)) return;
+      seen.add(value);
+      const obj = value as Record<string, unknown>;
+      out.stickerIds.push(...idList(obj.stickerIds), ...idList(obj.sticonIds));
+      if (Array.isArray(obj.sticonIds) && obj.sticonIds.length) out.emoji = true;
+      if (Array.isArray(obj.stickerIdRanges)) {
+        for (const range of obj.stickerIdRanges as { start?: unknown; size?: unknown }[]) {
+          const start = Number(range.start);
+          const size = Number(range.size);
+          if (Number.isFinite(start) && Number.isFinite(size)) {
+            for (let i = 0; i < Math.min(size, 200); i++) out.stickerIds.push(String(start + i));
+          }
+        }
+      }
+      for (const child of Object.values(obj)) walk(child);
+    };
+    walk(product);
+  }
+  out.stickerIds = [...new Set(out.stickerIds)];
+  return out;
 }

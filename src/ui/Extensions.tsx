@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { BUNDLED_EXTENSIONS } from "../extensions/bundled";
-import type { ExtensionHost } from "../extensions/host";
+import { compareVersions, type ExtensionHost } from "../extensions/host";
 import {
   BUTTON_LOCATION_DESCRIPTIONS,
   DANGEROUS_SCOPES,
@@ -8,7 +8,7 @@ import {
   type ExtManifest,
   type InstalledExtension,
 } from "../extensions/types";
-import { errText } from "./format";
+import { errText, tt } from "./format";
 import { PopupShell } from "./components";
 
 interface PendingInstall {
@@ -28,7 +28,7 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
 
   useEffect(() => host?.subscribe(() => setTick((v) => v + 1)), [host]);
 
-  if (!host) return <div class="settings-pane"><h2>拡張機能</h2><p class="muted">読み込み中...</p></div>;
+  if (!host) return <div class="settings-pane"><h2>拡張機能</h2><p class="muted">{tt("common.loading", "読み込み中...")}</p></div>;
   const records = host.records();
   const installedIds = new Set(records.map((r) => r.id));
 
@@ -53,7 +53,7 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
     setBusy(true);
     try {
       const record = await host.install(pending.files, { bundled: pending.bundled });
-      setNotice(`${record.manifest.name} v${record.manifest.version} を${pending.existing ? "更新" : "インストール"}しました。`);
+      setNotice(`${record.manifest.name} v${record.manifest.version} を${pending.existing ? "更新" : tt("desktop.installer.button.install", "インストール")}しました。`);
       setPending(null);
     } catch (e) {
       setError(errText(e));
@@ -91,21 +91,32 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
       <details class="ext-section" open>
         <summary>同梱拡張</summary>
         <div class="ext-section-body">
-          {BUNDLED_EXTENSIONS.map((bundled) => (
+          {BUNDLED_EXTENSIONS.map((bundled) => {
+            const installed = records.find((r) => r.id === bundled.id);
+            const updateAvailable = installed !== undefined &&
+              compareVersions(bundled.version, installed.manifest.version) > 0;
+            return (
             <div key={bundled.id} class="ext-row">
               <div class="ext-row-main">
-                <div class="ext-row-name">{bundled.name}</div>
+                <div class="ext-row-name">{bundled.name} <span class="muted">v{bundled.version}</span></div>
                 <div class="muted">{bundled.description}</div>
+                {installed && (
+                  <div class="muted">
+                    インストール済み v{installed.manifest.version}
+                    {updateAvailable ? "（更新あり。再インストールで更新、スコープが増えていなければ起動時に自動更新）" : ""}
+                  </div>
+                )}
               </div>
               <button
                 type="button"
                 class="btn btn-outline btn-small ext-touch-btn"
                 onClick={() => void inspect(bundled.buildZip(), true)}
               >
-                {installedIds.has(bundled.id) ? "再インストール" : "インストール"}
+                {updateAvailable ? "更新" : installedIds.has(bundled.id) ? "再インストール" : tt("desktop.installer.button.install", "インストール")}
               </button>
             </div>
-          ))}
+            );
+          })}
         </div>
       </details>
 
@@ -126,10 +137,11 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
           footer={(
             <>
               <button type="button" class="btn btn-outline ext-touch-btn button-cancel" disabled={busy} onClick={() => setPending(null)}>
-                キャンセル
+                
+                {tt("common.btn.cancel", "キャンセル")}
               </button>
               <button type="button" class="btn btn-primary ext-touch-btn button-confirm" disabled={busy} onClick={() => void approve()}>
-                承認して{pending.existing ? "更新" : "インストール"}
+                承認して{pending.existing ? "更新" : tt("desktop.installer.button.install", "インストール")}
               </button>
             </>
           )}
@@ -220,7 +232,8 @@ function InstalledRow({ host, record, onError }: {
         )}
         <button type="button" class="btn btn-ghost btn-small ext-touch-btn"
           onClick={() => { host.restart(record.id); }}>
-          再起動
+          
+          {tt("msgbox.btn.restart", "再起動")}
         </button>
         <button type="button" class="btn btn-danger-outline btn-small ext-touch-btn"
           onClick={() => {
@@ -228,12 +241,13 @@ function InstalledRow({ host, record, onError }: {
               run(() => host.uninstall(record.id));
             }
           }}>
-          削除
+          
+          {tt("common.menu.delete", "削除")}
         </button>
       </div>
       {manifest.options && Object.keys(manifest.options).length > 0 && (
         <details class="ext-options">
-          <summary>設定</summary>
+          <summary>{tt("chat.menu.settings", "設定")}</summary>
           <div class="ext-options-body">
             {Object.entries(manifest.options).map(([key, opt]) => (
               <OptionField key={key} host={host} record={record} optionKey={key} onError={onError} />
@@ -306,7 +320,8 @@ function OptionField({ host, record, optionKey, onError }: {
             : opt.type === "stringList" ? draft.split("\n").map((s) => s.trim()).filter(Boolean)
             : draft,
         )}>
-        保存
+        
+        {tt("common.btn.save", "保存")}
       </button>
     </div>
   );

@@ -99,7 +99,7 @@ describe("MockBackend login", () => {
 });
 
 describe("MockBackend data", () => {
-  it("friends 8, chats 6 (user/group/room), messages incl. sticker/image/e2ee states", async () => {
+  it("friends 8, chats 7 (user/group/room + Keepメモ), messages incl. sticker/image/e2ee states", async () => {
     const b = make();
     await loginQr(b);
 
@@ -108,13 +108,14 @@ describe("MockBackend data", () => {
     expect(friends.every((f) => f.isFriend && f.displayName)).toBe(true);
 
     const chats = await b.listChats();
-    expect(chats).toHaveLength(6);
+    expect(chats).toHaveLength(7);
+    expect(chats.some((c) => c.name === "Keepメモ")).toBe(true);
     expect(new Set(chats.map((c) => c.type))).toEqual(new Set(["user", "group", "room"]));
     for (const chat of chats) {
       expect(chat.lastMessageText).toBeTruthy();
       expect(chat.lastMessageAt).toBeGreaterThan(0);
       const page = await b.listMessages(chat.mid);
-      expect(page.messages.length).toBeGreaterThanOrEqual(3);
+      expect(page.messages.length).toBeGreaterThanOrEqual(chat.name === "Keepメモ" ? 1 : 3);
       const times = page.messages.map((m) => m.createdAt);
       expect(times).toEqual([...times].sort((a, z) => a - z)); // oldest -> newest
       expect(page.messages.every((m) => m.chatMid === chat.mid)).toBe(true);

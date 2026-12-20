@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { ChatDto, ConnectionSettings, LineBackend, SessionState, SquareChatDto, SquareDto, UserDto } from "./backend/types";
+import {
+  compareChatsByUnread,
+  compareSquareChats,
+  updateChatWithMessage,
+  type ChatDto,
+  type ConnectionSettings,
+  type LineBackend,
+  type SessionState,
+  type SquareChatDto,
+  type SquareDto,
+  type UserDto,
+} from "./backend/types";
 import { loadSettings, loadUi, saveUi, type UiSettings } from "./state/settings";
 import { setLocale } from "./i18n";
 import { chatPath, navigate, notesPath, squareChatPath, useRoute, type MainTab } from "./ui/router";
@@ -12,7 +23,14 @@ import { NotesPage } from "./ui/Notes";
 import { Settings } from "./ui/Settings";
 import { LiffOverlay } from "./ui/Liff";
 import { OPEN_LIFF_EVENT, type LiffLaunch } from "./ui/links";
-import { PopupShell, ProfileModal, Spinner, UnreadBadge } from "./ui/components";
+import {
+  PopupShell,
+  ProfileModal,
+  Spinner,
+  UnreadBadge,
+  setProfileChatOpener,
+  type ProfileModalUser,
+} from "./ui/components";
 import { errText, tt } from "./ui/format";
 import { ExtensionHost, type LiffApprovalInput } from "./extensions/host";
 import { LIFF_SCOPE_DESCRIPTIONS } from "./extensions/liff";
@@ -20,6 +38,8 @@ import { isExtensionRuntime } from "./state/runtime";
 import { logEvent } from "./debug/log";
 import { createExtensionStore } from "./extensions/store";
 import { createBrowserTransportFactory, setPanelVisible } from "./extensions/runtime";
+import { BUNDLED_EXTENSIONS } from "./extensions/bundled";
+import { notificationTitle, unreadSourceOf, unreadTitle } from "./ui/unread";
 
 function CustomTabIcon({ iconUrl, label }: { iconUrl: string; label: string }) {
   const [broken, setBroken] = useState(false);
@@ -77,6 +97,42 @@ export function App({ backend }: { backend: LineBackend }) {
   sessionRef.current = session;
   const uiRef = useRef(ui);
   uiRef.current = ui;
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
+  const friendsRef = useRef(friends);
+  friendsRef.current = friends;
+  const squaresRef = useRef(squares);
+  squaresRef.current = squares;
+  const squareChatsRef = useRef(squareChats);
+  squareChatsRef.current = squareChats;
+
+  // Profile modal "トーク" button (shared component, incl. TalkRoom's
+  // sender/member profiles): resolve to the existing 1:1 chat when
+  // one is known, otherwise open the not-yet-created 1:1 room for the
+  // user mid (the chat is created on first send, as with the friends
+  // list). Self goes to Keepメモ (the chat with oneself).
+  useEffect(() => {
+    const opener = (user: ProfileModalUser) => {
+      const me = sessionRef.current?.status === "ready"
+        ? sessionRef.current.profile.mid
+        : null;
+      if (user.isSelf || (me && user.mid === me)) {
+        navigate(chatPath("chats", me ?? user.mid));
+        return;
+      }
+      const known = chatsRef.current ?? [];
+      const friend = friendsRef.current?.find((f) => f.mid === user.mid);
+      const existing =
+        known.find((c) => c.type === "user" && c.mid === user.mid) ??
+        (friend
+          ? known.find((c) => c.type === "user" && c.name === friend.displayName)
+          : undefined) ??
+        known.find((c) => c.type === "user" && c.name === user.displayName);
+      navigate(chatPath("chats", existing?.mid ?? user.mid));
+    };
+    setProfileChatOpener(opener);
+    return () => setProfileChatOpener(null);
+  }, []);
 
   // LIFF links (message/Flex) dispatch OPEN_LIFF_EVENT; one LIFF at a
   // time, a new launch replaces the current overlay.
@@ -95,22 +151,25 @@ export function App({ backend }: { backend: LineBackend }) {
   }, []);
 
   const profile = session?.status === "ready" ? session.profile : null;
+  // Talk and Square （オープンチャット) unread are tracked and shown
+  // separately everywhere (tab badges, title, extension badge/popup,
+  // notifications); never summed into one displayed number.
+  const talkUnreadTotal = useMemo(
+    () => (chats ?? []).reduce((sum, c) => sum + c.unreadCount, 0),
+    [chats],
+  );
   const squareUnreadTotal = useMemo(
     () => (squareChats ?? []).reduce((sum, c) => sum + c.unreadCount, 0),
     [squareChats],
   );
-  const unreadTotal = useMemo(
-    () => (chats ?? []).reduce((sum, c) => sum + c.unreadCount, 0) + squareUnreadTotal,
-    [chats, squareUnreadTotal],
-  );
 
-  // Theme + title (unread total).
+  // Theme + title (unread breakdown).
   useEffect(() => {
     document.documentElement.dataset.theme = ui.theme;
   }, [ui.theme]);
   useEffect(() => {
-    document.title = unreadTotal > 0 ? `(${unreadTotal > 999 ? "999+" : unreadTotal}) LINE (linejs)` : "LINE (linejs)";
-  }, [unreadTotal]);
+    document.title = unreadTitle(talkUnreadTotal, squareUnreadTotal);
+  }, [talkUnreadTotal, squareUnreadTotal]);
 
   // Extension host: created once per backend. Panel iframes live in
   // panelContainerRef (always mounted, hidden while closed).
@@ -149,6 +208,16 @@ export function App({ backend }: { backend: LineBackend }) {
             });
           },
         };
+      }, {
+        // MV3 extension pages block srcdoc inline scripts / blob
+        // Workers; route extension documents via the sandbox page.
+        sandboxUrl: (() => {
+          const runtime = (globalThis as {
+            chrome?: { runtime?: { id?: string; getURL?: (p: string) => string } };
+          }).chrome?.runtime;
+          if (!runtime?.getURL || !runtime.id) return undefined;
+          return runtime.getURL("ext-sandbox.html");
+        })(),
       }),
       ui: {
         toast: (text, extName) => {
@@ -178,8 +247,42 @@ export function App({ backend }: { backend: LineBackend }) {
           const binary = atob(dataBase64);
           const bytes = new Uint8Array(binary.length);
           for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+          const raw = new Blob([bytes], { type: mime });
+          // Chrome's ClipboardItem only accepts image/png on write
+          // (gif/jpeg/webp throw "Type ... not supported on write"), and
+          // it strictly decodes the PNG (APNG / odd PNGs can fail with
+          // "Failed to read or decode ClipboardItemData"). Normalize
+          // everything except GIF through canvas to a plain PNG; GIF is
+          // attempted as-is so callers (sticker-gif) can fall back to
+          // PNG themselves instead of silently copying a still frame.
+          if (mime !== "image/gif") {
+            try {
+              const bitmap = await createImageBitmap(raw);
+              try {
+                const canvas = document.createElement("canvas");
+                canvas.width = bitmap.width;
+                canvas.height = bitmap.height;
+                const ctx = canvas.getContext("2d");
+                if (!ctx) throw new Error("canvas 2d context unavailable");
+                ctx.drawImage(bitmap, 0, 0);
+                const png = await new Promise<Blob | null>((resolve) =>
+                  canvas.toBlob(resolve, "image/png"));
+                if (!png) throw new Error("canvas PNG encode failed");
+                await navigator.clipboard.write([
+                  new ClipboardItem({ "image/png": png }),
+                ]);
+                return;
+              } finally {
+                bitmap.close();
+              }
+            } catch {
+              // Fall through to the raw write: another browser may accept
+              // the original bytes/type, and its error is the one the
+              // caller should surface in a toast.
+            }
+          }
           await navigator.clipboard.write([
-            new ClipboardItem({ [mime]: new Blob([bytes], { type: mime }) }),
+            new ClipboardItem({ [mime]: raw }),
           ]);
         },
         notify: async (title, body) => {
@@ -193,7 +296,10 @@ export function App({ backend }: { backend: LineBackend }) {
     setExtHost(host);
     (window as unknown as { __lineextHost?: ExtensionHost }).__lineextHost = host;
     const unsubscribe = host.subscribe(() => setExtTick((v) => v + 1));
-    void host.start().then(() => host.restoreUiState());
+    void host.start()
+      .then(() => host.updateBundled(BUNDLED_EXTENSIONS))
+      .then(() => host.restoreUiState())
+      .catch((e: unknown) => console.error("[lineext] host start failed", e));
     return () => {
       unsubscribe();
       host.dispose();
@@ -291,6 +397,22 @@ export function App({ backend }: { backend: LineBackend }) {
     }
   }, [session?.status, loadFriends, loadChats, loadSquares]);
 
+  const lastMessageEventAtRef = useRef(new Map<string, number>());
+  const listReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listReloadSquareRef = useRef(false);
+  // Coalesce list reloads from chat-updated / message-updated bursts.
+  const scheduleListReload = useCallback((chatMid: string) => {
+    if (chatMid.startsWith("m") || chatMid.startsWith("t")) listReloadSquareRef.current = true;
+    if (listReloadTimerRef.current) return;
+    listReloadTimerRef.current = setTimeout(() => {
+      listReloadTimerRef.current = null;
+      const square = listReloadSquareRef.current;
+      listReloadSquareRef.current = false;
+      void loadChats();
+      if (square) void loadSquares();
+    }, 1500);
+  }, [loadChats, loadSquares]);
+
   // Single subscription: session / connection / message fan-out to lists + open room.
   useEffect(() => backend.subscribe((event) => {
     if (event.type === "session") {
@@ -309,13 +431,18 @@ export function App({ backend }: { backend: LineBackend }) {
     setIncoming((prev) => [...prev.slice(-99), { seq: seqRef.current, event }]);
 
     if (event.type === "chat-updated") {
-      // Square chat mids start with m/t (see LinejsBackend branching).
-      if (event.chatMid.startsWith("m") || event.chatMid.startsWith("t")) void loadSquares();
-      else void loadChats();
+      // A message event for the same chat just updated the list
+      // differentially below; reloading the whole list (getMessageBoxes
+      // etc.) on every message is wasteful. Other chat-updated causes
+      // (read receipts, member changes, unsend) still reload, coalesced.
+      const lastMsgAt = lastMessageEventAtRef.current.get(event.chatMid) ?? 0;
+      if (Date.now() - lastMsgAt < 2000) return;
+      scheduleListReload(event.chatMid);
       return;
     }
     if (event.type === "message") {
       const m = event.message;
+      lastMessageEventAtRef.current.set(m.chatMid, Date.now());
       const me = sessionRef.current?.status === "ready" ? sessionRef.current.profile.mid : null;
       const isOpen =
         (routeRef.current.chatMid === m.chatMid &&
@@ -327,11 +454,12 @@ export function App({ backend }: { backend: LineBackend }) {
           const idx = prev.findIndex((c) => c.mid === m.chatMid);
           if (idx < 0) { void loadSquares(); return prev; }
           const next = [...prev];
-          const chat = { ...next[idx] };
-          chat.lastMessageText = m.text ?? (m.kind === "sticker" ? "スタンプを送信しました" : `[${m.kind}]`);
-          chat.lastMessageAt = m.createdAt;
+          // Replace the held last-message object with the event's
+          // message object, then re-sort descending by it.
+          const chat = { ...updateChatWithMessage(next[idx], m) };
           if (m.fromMid !== me && !isOpen) chat.unreadCount += 1;
           next[idx] = chat;
+          next.sort(compareSquareChats);
           return next;
         });
       }
@@ -340,25 +468,41 @@ export function App({ backend }: { backend: LineBackend }) {
         const idx = prev.findIndex((c) => c.mid === m.chatMid);
         if (idx < 0) { void loadChats(); return prev; }
         const next = [...prev];
-        const chat = { ...next[idx] };
-        chat.lastMessageText = m.text ?? (m.kind === "sticker" ? "スタンプを送信しました" : `[${m.kind}]`);
-        chat.lastMessageAt = m.createdAt;
+        const chat = { ...updateChatWithMessage(next[idx], m) };
         if (m.fromMid !== me && !isOpen) chat.unreadCount += 1;
-        next.splice(idx, 1);
-        next.unshift(chat);
+        next[idx] = chat;
+        // Canonical descending order (pinned/mentioned/unread, then
+        // the held message object's createdTime/id); the list UI
+        // re-sorts per its mode from the same objects.
+        next.sort(compareChatsByUnread);
         return next;
       });
       if (
         uiRef.current.notifications && m.fromMid !== me && !isOpen && document.hidden
         && "Notification" in window && Notification.permission === "granted"
       ) {
-        try { new Notification("LINE", { body: m.text ?? "新しいメッセージ" }); } catch { /* ignore */ }
+        const source = unreadSourceOf(m.chatMid);
+        const squareChat = source === "square"
+          ? squareChatsRef.current?.find((c) => c.mid === m.chatMid)
+          : undefined;
+        const chatName = source === "square"
+          ? squareChat?.name
+          : chatsRef.current?.find((c) => c.mid === m.chatMid)?.name;
+        const squareName = squareChat
+          ? squaresRef.current?.find((sq) => sq.mid === squareChat.squareMid)?.name
+          : undefined;
+        try {
+          new Notification(notificationTitle(source, chatName, squareName), {
+            body: m.text ?? "新しいメッセージ",
+            // One notification per chat; Talk/Square never collapse
+            // into each other.
+            tag: `linejs:${source}:${m.chatMid}`,
+          });
+        } catch { /* ignore */ }
       }
     }
     if (event.type === "message-updated") {
-      const mid = event.message.chatMid;
-      if (mid.startsWith("m") || mid.startsWith("t")) void loadSquares();
-      else void loadChats();
+      scheduleListReload(event.message.chatMid);
     }
   }), [backend, loadChats, loadSquares]);
 
@@ -375,11 +519,24 @@ export function App({ backend }: { backend: LineBackend }) {
     setSquareChats((prev) => prev?.map((c) => (c.mid === chatMid && c.unreadCount ? { ...c, unreadCount: 0 } : c)) ?? prev);
   }, []);
 
+  // Right-click menu "既読にする": mark read up to the latest message
+  // (through extension hooks when a host is running, like TalkRoom).
+  const markChatReadFromList = useCallback(async (chatMid: string, square: boolean) => {
+    const page = square
+      ? await backend.listSquareMessages(chatMid)
+      : await backend.listMessages(chatMid);
+    const last = page.messages[page.messages.length - 1];
+    if (!last) throw new Error("メッセージがありません");
+    if (extHost) await extHost.markRead(chatMid, last.id);
+    else await backend.markRead(chatMid, last.id);
+    onRead(chatMid);
+  }, [backend, extHost, onRead]);
+
   // Extension popup bridge: report unread/login/sync state to the
   // service worker (badge + popup), answer its state queries, and run
   // popup actions (talk/settings/stop/resume/logout/login).
-  const unreadRef = useRef(0);
-  unreadRef.current = unreadTotal;
+  const unreadRef = useRef({ talk: 0, square: 0 });
+  unreadRef.current = { talk: talkUnreadTotal, square: squareUnreadTotal };
   const syncStoppedRef = useRef(false);
   syncStoppedRef.current = syncStopped;
   const applySync = useCallback((stopped: boolean) => {
@@ -410,7 +567,10 @@ export function App({ backend }: { backend: LineBackend }) {
     const report = () => {
       void runtime.sendMessage!({
         type: "linejs-app:state",
-        unread: unreadRef.current,
+        unreadTalk: unreadRef.current.talk,
+        unreadSquare: unreadRef.current.square,
+        // Legacy total for older workers/popups; not displayed alone.
+        unread: unreadRef.current.talk + unreadRef.current.square,
         loggedIn: sessionRef.current?.status === "ready",
         syncStopped: syncStoppedRef.current,
       }).catch(() => {});
@@ -425,7 +585,9 @@ export function App({ backend }: { backend: LineBackend }) {
         sendResponse({
           ok: true,
           state: {
-            unread: unreadRef.current,
+            unreadTalk: unreadRef.current.talk,
+            unreadSquare: unreadRef.current.square,
+            unread: unreadRef.current.talk + unreadRef.current.square,
             loggedIn: sessionRef.current?.status === "ready",
             syncStopped: syncStoppedRef.current,
           },
@@ -459,6 +621,7 @@ export function App({ backend }: { backend: LineBackend }) {
         history.replaceState(null, "", location.pathname + location.hash);
         if (action === "logout") void onLogout();
         else if (action === "settings") navigate("#/settings/basic");
+        else if (action === "square") navigate("#/squares");
         else navigate("#/chats");
       }
     })();
@@ -472,11 +635,13 @@ export function App({ backend }: { backend: LineBackend }) {
     }).chrome;
     void chromeLike?.runtime?.sendMessage?.({
       type: "linejs-app:state",
-      unread: unreadTotal,
+      unreadTalk: talkUnreadTotal,
+      unreadSquare: squareUnreadTotal,
+      unread: talkUnreadTotal + squareUnreadTotal,
       loggedIn: session?.status === "ready",
       syncStopped,
     }).catch(() => {});
-  }, [unreadTotal, session, syncStopped]);
+  }, [talkUnreadTotal, squareUnreadTotal, session, syncStopped]);
 
   const extOverlay = (
     <>
@@ -496,7 +661,8 @@ export function App({ backend }: { backend: LineBackend }) {
             <>
               <button type="button" class="btn btn-outline ext-touch-btn button-cancel"
                 onClick={() => { confirmReq.resolve(false); setConfirmReq(null); }}>
-                キャンセル
+                
+                {tt("common.btn.cancel", "キャンセル")}
               </button>
               <button type="button" class="btn btn-primary ext-touch-btn button-confirm"
                 onClick={() => { confirmReq.resolve(true); setConfirmReq(null); }}>
@@ -517,7 +683,8 @@ export function App({ backend }: { backend: LineBackend }) {
             <>
               <button type="button" class="btn btn-outline ext-touch-btn button-cancel"
                 onClick={() => { liffReq.resolve({ approved: false, remember: false }); setLiffReq(null); }}>
-                拒否
+                
+                {tt("desktop.chat.warning.btn.decline", "拒否")}
               </button>
               <button type="button" class="btn btn-primary ext-touch-btn button-confirm"
                 onClick={() => { liffReq.resolve({ approved: true, remember: liffRemember }); setLiffReq(null); }}>
@@ -532,7 +699,7 @@ export function App({ backend }: { backend: LineBackend }) {
             <dt>スコープ</dt>
             <dd>{liffReq.input.scopes.map((sc) => `${sc}（${LIFF_SCOPE_DESCRIPTIONS[sc] ?? sc}）`).join("、")}</dd>
             <dt>文脈</dt>
-            <dd>{liffReq.input.contextMid ? `${liffReq.input.contextKind} ${liffReq.input.contextMid}` : "なし"}</dd>
+            <dd>{liffReq.input.contextMid ? `${liffReq.input.contextKind} ${liffReq.input.contextMid}` : tt("square.create.default.category", "なし")}</dd>
             <dt>渡す情報</dt>
             <dd>
               accessToken{liffReq.input.scopes.includes("openid") ? "、idToken" : ""}、
@@ -614,7 +781,6 @@ export function App({ backend }: { backend: LineBackend }) {
   const activeSquareChat = route.squareChatMid
     ? squareChats?.find((c) => c.mid === route.squareChatMid)
     : undefined;
-  const chatUnreadTotal = unreadTotal - squareUnreadTotal;
   // Notes highlight the tab they were opened from.
   const activeTab: MainTab =
     route.tab === "notes"
@@ -639,9 +805,9 @@ export function App({ backend }: { backend: LineBackend }) {
 
   const allTabs: { id: MainTab; label: string; icon: IconName; badge?: number }[] = [
     { id: "friends", label: tt("menu.menubar.view.friend", "友だち"), icon: "friends" },
-    { id: "chats", label: tt("menu.menubar.view.chat", "トーク"), icon: "chats", badge: chatUnreadTotal },
+    { id: "chats", label: tt("menu.menubar.view.chat", "トーク"), icon: "chats", badge: talkUnreadTotal },
     // Square is a linejs-app addition (not in the official extension).
-    { id: "squares", label: "Square", icon: "squares", badge: squareUnreadTotal },
+    { id: "squares", label: tt("menu.menubar.view.openchat", "オープンチャット"), icon: "squares", badge: squareUnreadTotal },
     { id: "addFriend", label: tt("menu.menubar.friend.addFriend", "友だち追加"), icon: "addFriend" },
     { id: "settings", label: tt("chat.menu.settings", "設定"), icon: "settings" },
   ];
@@ -751,7 +917,10 @@ export function App({ backend }: { backend: LineBackend }) {
               <FriendsList profile={profile} friends={friends} error={friendsError} activeMid={route.chatMid} onRetry={() => void loadFriends()} onOpenChat={openChat("friends")} extHost={extHost} nameOverrides={nameOverrides} />
             )}
             {route.tab === "chats" && (
-              <ChatsList chats={chats} error={chatsError} activeMid={route.chatMid} onRetry={() => void loadChats()} onOpenChat={openChat("chats")} extHost={extHost} />
+              <ChatsList chats={chats} error={chatsError} activeMid={route.chatMid} onRetry={() => void loadChats()} onOpenChat={openChat("chats")}
+                onMarkReadChat={(c) => markChatReadFromList(c.mid, false)}
+                onOpenNotes={(c) => navigate(notesPath({ kind: "group", chatMid: c.mid }))}
+                extHost={extHost} />
             )}
             {route.tab === "squares" && (
               <SquaresList
@@ -761,6 +930,7 @@ export function App({ backend }: { backend: LineBackend }) {
                 squareMid={route.squareMid}
                 activeChatMid={route.squareChatMid}
                 onRetry={() => void loadSquares()}
+                onMarkReadChat={(c) => markChatReadFromList(c.mid, true)}
                 extHost={extHost}
               />
             )}
@@ -786,7 +956,7 @@ export function App({ backend }: { backend: LineBackend }) {
               ) : (
                 <div class="room-placeholder">
                   {squaresError || (squareChats && !activeSquareChat)
-                    ? "Squareチャットが見つかりません"
+                    ? "オープンチャットのチャットが見つかりません"
                     : <Spinner />}
                 </div>
               )
@@ -817,8 +987,8 @@ export function App({ backend }: { backend: LineBackend }) {
                 <div class="room-placeholder">
                   {route.tab === "squares"
                     ? route.squareMid
-                      ? "Squareチャットを選んでください"
-                      : "Squareを選んでください"
+                      ? "オープンチャットのチャットを選んでください"
+                      : "オープンチャットを選んでください"
                     : tt("buddylist.chooseFriend.empty.desc", "トークを始めよう!")}
                 </div>
               )

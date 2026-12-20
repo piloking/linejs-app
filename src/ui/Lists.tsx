@@ -1,10 +1,18 @@
 import { useCallback, useMemo, useState } from "preact/hooks";
-import { applyChatSort, type ChatDto, type ChatSortMode, type ProfileDto, type UserDto } from "../backend/types";
+import {
+  applyChatSort,
+  chatLastMessageAt,
+  chatLastMessageText,
+  type ChatDto,
+  type ChatSortMode,
+  type ProfileDto,
+  type UserDto,
+} from "../backend/types";
 import { useVirtualList } from "./virtual";
 import { Icon } from "./icons";
 import type { ExtensionHost } from "../extensions/host";
 import { toLineChat, toLineContact } from "../extensions/normalize";
-import { Avatar, EmptyState, ErrorBox, ProfileModal, SearchBox, Spinner, UnreadBadge, searchPlaceholder, useFavoriteFriends, type ProfileModalUser } from "./components";
+import { Avatar, EmptyState, ErrorBox, ListNotice, ProfileModal, RowContextMenu, SearchBox, Spinner, UnreadBadge, copyText, searchPlaceholder, toggleFavoriteFriend, useFavoriteFriends, type ContextMenuItem, type ProfileModalUser } from "./components";
 import { formatListTime, tt } from "./format";
 import { PENDING_LINE_ID_KEY } from "./links";
 
@@ -22,7 +30,61 @@ interface FriendsProps {
 export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpenChat, extHost, nameOverrides }: FriendsProps) {
   const [query, setQuery] = useState("");
   const [profileUser, setProfileUser] = useState<ProfileModalUser | null>(null);
+  const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const [notice, setNotice] = useState("");
   const favorites = useFavoriteFriends();
+  const copyMid = (mid: string) => {
+    void copyText(mid).then((ok) =>
+      setNotice(ok ? `midをコピーしました: ${mid}` : `コピーできませんでした。mid: ${mid}`));
+  };
+  const extItems = (
+    location: "friendMenu" | "userMenu",
+    user: UserDto,
+  ): ContextMenuItem[] => {
+    const buttons = extHost?.buttonsFor(location) ?? [];
+    if (!buttons.length) return [];
+    return [
+      { separator: true },
+      ...buttons.map((b): ContextMenuItem => ({
+        label: b.label,
+        title: b.extName,
+        onClick: () => extHost?.clickButton(b.extId, b.buttonId, {
+          location, userMid: user.mid,
+          user: toLineContact(user), target: { kind: "user", data: toLineContact(user) },
+        }),
+      })),
+    ];
+  };
+  const openFriendMenu = (e: MouseEvent, f: UserDto) => {
+    e.preventDefault();
+    const name = nameOverrides?.get(f.mid) ?? f.displayName;
+    setMenu({
+      title: name, x: e.clientX, y: e.clientY,
+      items: [
+        { label: tt("buddy.btn.chat", "トークを開く"), onClick: () => onOpenChat(f.mid) },
+        { label: "プロフィール表示", onClick: () => setProfileUser({ ...f, displayName: name }) },
+        {
+          label: favorites.has(f.mid) ? "お気に入りから外す" : tt("talk.menu.addfavorite", "お気に入りに追加"),
+          onClick: () => { toggleFavoriteFriend(f.mid); },
+        },
+        { label: "midをコピー", onClick: () => copyMid(f.mid) },
+        ...extItems("friendMenu", f),
+      ],
+    });
+  };
+  const openSelfMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    const self: UserDto = { ...profile, isFriend: false };
+    setMenu({
+      title: profile.displayName, x: e.clientX, y: e.clientY,
+      items: [
+        { label: tt("Keep.info.from.keepmemo", "Keepメモ"), onClick: () => onOpenChat(profile.mid) },
+        { label: "プロフィール表示", onClick: () => setProfileUser({ ...profile, isSelf: true }) },
+        { label: "midをコピー", onClick: () => copyMid(profile.mid) },
+        ...extItems("userMenu", self),
+      ],
+    });
+  };
   const filtered = useMemo(() => {
     if (!friends) return [];
     const q = query.trim().toLowerCase();
@@ -33,25 +95,27 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
   }, [friends, query, favorites]);
   const friendKeys = useMemo(() => filtered.map((f) => f.mid), [filtered]);
   const estimateFriend = useCallback(() => 72, []);
-  const virtual = useVirtualList({ keys: friendKeys, estimateHeight: estimateFriend });
+  const virtual = useVirtualList({ keys: friendKeys, estimateHeight: estimateFriend, anchorPrepend: false });
 
   return (
     <section class="list-pane" aria-label={tt("menu.menubar.view.friend", "友だち")}>
       <header class="list-header"><h1>{tt("menu.menubar.view.friend", "友だち")}</h1></header>
+      <ListNotice text={notice} onClose={() => setNotice("")} />
       <SearchBox value={query} onInput={setQuery} placeholder={tt("desktop.friendssearch.title.friendssearch", "友だち検索")} />
       <button type="button" class={`list-row profile-row friendlist-item ${activeMid === profile.mid ? "active" : ""}`}
         data-mid={profile.mid} aria-label={`${profile.displayName}のプロフィール`}
-        onClick={() => setProfileUser({ ...profile, isSelf: true })}>
+        onClick={() => setProfileUser({ ...profile, isSelf: true })}
+        onContextMenu={openSelfMenu}>
         <Avatar name={profile.displayName} pictureUrl={profile.pictureUrl} size={52} mid={profile.mid} />
         <span class="list-row-main info">
           <span class="list-row-name name-box"><strong>{profile.displayName}</strong></span>
-          {profile.statusMessage && <span class="list-row-sub description">{profile.statusMessage}</span>}
+          {profile.statusMessage && <span class="list-row-sub description"><span class="list-row-preview">{profile.statusMessage}</span></span>}
         </span>
       </button>
       <div class="list-section-label category-wrap">
         <span class="category-title">{tt("menu.menubar.view.friend", "友だち")}</span>
         {friends && <span class="category-count count">{friends.length}</span>}
-        {favorites.size > 0 && <span class="category-fav">お気に入り {[...favorites].filter((mid) => friends?.some((f) => f.mid === mid)).length}</span>}
+        {favorites.size > 0 && <span class="category-fav">{tt("talk.label.favorite.title", "お気に入り")} {[...favorites].filter((mid) => friends?.some((f) => f.mid === mid)).length}</span>}
       </div>
       <div class="list-scroll" ref={virtual.scrollRef}>
         {error && <ErrorBox message={error} onRetry={onRetry} />}
@@ -60,28 +124,19 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
         <div class="virtual-spacer" style={{ height: virtual.range.totalHeight }}>
           <div class="virtual-window" style={{ transform: `translateY(${virtual.range.offsetTop}px)` }}>
         {filtered.slice(virtual.range.start, virtual.range.end).map((f) => (
-          <div key={f.mid} ref={virtual.measureRef(f.mid)} data-mid={f.mid} class={`list-row friendlist-item item ${activeMid === f.mid ? "active" : ""}`}>
+          <div key={f.mid} ref={virtual.measureRef(f.mid)} data-mid={f.mid} class={`list-row friendlist-item item ${activeMid === f.mid ? "active" : ""}`}
+            onContextMenu={(e: MouseEvent) => openFriendMenu(e, f)}>
             <button type="button" class="list-row-button button-friendlist-item" aria-label={`${nameOverrides?.get(f.mid) ?? f.displayName}のプロフィール`}
               onClick={() => setProfileUser({ ...f, displayName: nameOverrides?.get(f.mid) ?? f.displayName })}>
               <Avatar name={f.displayName} pictureUrl={f.pictureUrl} size={48} mid={f.mid} />
               <span class="list-row-main info">
                 <span class="list-row-name name-box">
                   <strong>{nameOverrides?.get(f.mid) ?? f.displayName}</strong>
-                  {favorites.has(f.mid) && <span class="fav-mark" role="img" aria-label="お気に入り" title="お気に入り"><Icon name="heart" size={13} /></span>}
+                  {favorites.has(f.mid) && <span class="fav-mark" role="img" aria-label={tt("talk.label.favorite.title", "お気に入り")} title={tt("talk.label.favorite.title", "お気に入り")}><Icon name="heart" size={13} /></span>}
                 </span>
-                {f.statusMessage && <span class="list-row-sub description">{f.statusMessage}</span>}
+                {f.statusMessage && <span class="list-row-sub description"><span class="list-row-preview">{f.statusMessage}</span></span>}
               </span>
             </button>
-            {(extHost?.buttonsFor("friendMenu") ?? []).map((b) => (
-              <button key={`${b.extId}:${b.buttonId}`} type="button" class="btn btn-small btn-outline ext-touch-btn"
-                title={b.extName}
-                onClick={() => extHost?.clickButton(b.extId, b.buttonId, {
-                  location: "friendMenu", userMid: f.mid,
-                  user: toLineContact(f), target: { kind: "user", data: toLineContact(f) },
-                })}>
-                {b.label}
-              </button>
-            ))}
             <button type="button" class="btn btn-small btn-outline" onClick={() => onOpenChat(f.mid)}>
               {tt("buddy.btn.chat", "トーク")}
             </button>
@@ -90,6 +145,7 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
           </div>
         </div>
       </div>
+      {menu && <RowContextMenu {...menu} onClose={() => setMenu(null)} />}
       {profileUser && (
         <ProfileModal user={profileUser} onClose={() => setProfileUser(null)} onOpenChat={onOpenChat} extHost={extHost} />
       )}
@@ -103,6 +159,10 @@ interface ChatsProps {
   activeMid?: string;
   onRetry: () => void;
   onOpenChat: (mid: string) => void;
+  /** Mark the chat read up to its latest message (right-click menu). */
+  onMarkReadChat?: (chat: ChatDto) => Promise<void>;
+  /** Open group notes (right-click menu, group chats only). */
+  onOpenNotes?: (chat: ChatDto) => void;
   extHost?: ExtensionHost | null;
 }
 
@@ -115,7 +175,51 @@ export function loadChatSortMode(): ChatSortMode {
   return "unread";
 }
 
-export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, extHost }: ChatsProps) {
+export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMarkReadChat, onOpenNotes, extHost }: ChatsProps) {
+  const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const [notice, setNotice] = useState("");
+  const openChatMenu = (e: MouseEvent, c: ChatDto) => {
+    e.preventDefault();
+    const extButtons = extHost?.buttonsFor("chatListItem") ?? [];
+    setMenu({
+      title: c.name, x: e.clientX, y: e.clientY,
+      items: [
+        { label: tt("keep.label.open", "開く"), onClick: () => onOpenChat(c.mid) },
+        ...(c.unreadCount > 0 && onMarkReadChat ? [{
+          label: "既読にする",
+          onClick: () => {
+            void onMarkReadChat(c)
+              .then(() => setNotice(`「${c.name}」を既読にしました`))
+              .catch((err: unknown) => setNotice(
+                `既読にできませんでした: ${err instanceof Error ? err.message : String(err)}`));
+          },
+        } as ContextMenuItem] : []),
+        ...(c.type === "group" && onOpenNotes ? [{
+          label: tt("setting.shortcut.open.note", "ノートを開く"),
+          onClick: () => onOpenNotes(c),
+        } as ContextMenuItem] : []),
+        {
+          label: "midをコピー",
+          onClick: () => {
+            void copyText(c.mid).then((ok) =>
+              setNotice(ok ? `midをコピーしました: ${c.mid}` : `コピーできませんでした。mid: ${c.mid}`));
+          },
+        },
+        ...(extButtons.length ? [
+          { separator: true } as ContextMenuItem,
+          ...extButtons.map((b): ContextMenuItem => ({
+            label: b.label,
+            title: b.extName,
+            onClick: () => extHost?.clickButton(b.extId, b.buttonId, {
+              location: "chatListItem", chatMid: c.mid,
+              chat: toLineChat(c),
+              target: { kind: c.type === "group" ? "group" : "chat", data: toLineChat(c) },
+            }),
+          })),
+        ] : []),
+      ],
+    });
+  };
   const [query, setQuery] = useState("");
   const [sortMode, setSortMode] = useState<ChatSortMode>(() => loadChatSortMode());
   const changeSort = (mode: ChatSortMode) => {
@@ -126,22 +230,23 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, extHos
     if (!chats) return [];
     const q = query.trim().toLowerCase();
     const list = q
-      ? chats.filter((c) => c.name.toLowerCase().includes(q) || (c.lastMessageText ?? "").toLowerCase().includes(q))
+      ? chats.filter((c) => c.name.toLowerCase().includes(q) || chatLastMessageText(c).toLowerCase().includes(q))
       : chats;
     return applyChatSort(list, sortMode);
   }, [chats, query, sortMode]);
   const chatKeys = useMemo(() => filtered.map((c) => c.mid), [filtered]);
   const estimateChat = useCallback(() => 76, []);
-  const virtual = useVirtualList({ keys: chatKeys, estimateHeight: estimateChat });
+  const virtual = useVirtualList({ keys: chatKeys, estimateHeight: estimateChat, anchorPrepend: false });
 
   return (
     <section class="list-pane" aria-label={tt("menu.menubar.view.chat", "トーク")}>
       <header class="list-header"><h1>{tt("menu.menubar.view.chat", "トーク")}</h1></header>
+      <ListNotice text={notice} onClose={() => setNotice("")} />
       <SearchBox value={query} onInput={setQuery} placeholder={tt("chatlist.search.hint.chatList", "トークルーム検索")} />
       <div class="sort-switch" role="tablist" aria-label="並び順">
         {([
           ["unread", "未読順"],
-          ["recent", "最終更新順"],
+          ["recent", tt("square.main.mylist.sortbyupdate", "最終更新順")],
           ["unreadOnly", "未読のみ"],
         ] as [ChatSortMode, string][]).map(([mode, label]) => (
           <button key={mode} type="button" role="tab" aria-selected={sortMode === mode}
@@ -159,42 +264,32 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, extHos
           <button type="button" data-mid={c.mid}
             class={`list-row list-row-button chat-row chatlist-item ${activeMid === c.mid ? "active" : ""}`}
             aria-label={`${c.name}${c.unreadCount ? `、未読${c.unreadCount}件` : ""}${c.muted ? "、通知オフ" : ""}${c.mentioned ? "、メンションあり" : ""}`}
-            onClick={() => onOpenChat(c.mid)}>
+            onClick={() => onOpenChat(c.mid)}
+            onContextMenu={(e: MouseEvent) => openChatMenu(e, c)}>
             <Avatar name={c.name} pictureUrl={c.pictureUrl} size={48} mid={c.mid} />
             <span class="list-row-main info">
               <span class="list-row-name title-box">
-                {c.pinned && <span class="pin-mark" role="img" aria-label="ピン留め" title="ピン留め"><Icon name="pin" size={14} /></span>}
+                {c.pinned && <span class="pin-mark" role="img" aria-label={tt("keep.label.pin", "ピン留め")} title={tt("keep.label.pin", "ピン留め")}><Icon name="pin" size={14} /></span>}
                 <strong>{c.name}</strong>
                 {c.memberCount != null && c.type !== "user" && <span class="member-count">{c.memberCount}</span>}
-                {c.muted && <span class="mute-mark icon-mute" role="img" aria-label="通知オフ" title="通知オフ"><Icon name="mute" size={14} /></span>}
+                {c.muted && <span class="mute-mark icon-mute" role="img" aria-label={tt("menu.toast.allNotification.on", "通知オフ")} title={tt("menu.toast.allNotification.on", "通知オフ")}><Icon name="mute" size={14} /></span>}
               </span>
               <span class="list-row-sub description">
                 {c.mentioned && <span class="mention-mark mention" aria-hidden="true">@</span>}
-                {c.lastMessageText ?? ""}
+                <span class="list-row-preview">{chatLastMessageText(c)}</span>
               </span>
             </span>
             <span class="list-row-side">
-              <time class="list-row-time date" dateTime={c.lastMessageAt ? new Date(c.lastMessageAt).toISOString() : undefined}>{formatListTime(c.lastMessageAt)}</time>
+              <time class="list-row-time date" dateTime={chatLastMessageAt(c) ? new Date(chatLastMessageAt(c)).toISOString() : undefined}>{formatListTime(chatLastMessageAt(c) || undefined)}</time>
               <span class="message-count"><UnreadBadge count={c.unreadCount} /></span>
             </span>
           </button>
-          {(extHost?.buttonsFor("chatListItem") ?? []).map((b) => (
-            <button key={`${b.extId}:${b.buttonId}`} type="button"
-              class="btn btn-small btn-outline ext-touch-btn chat-list-ext-btn"
-              title={b.extName}
-              onClick={() => extHost?.clickButton(b.extId, b.buttonId, {
-                location: "chatListItem", chatMid: c.mid,
-                chat: toLineChat(c),
-                target: { kind: c.type === "group" ? "group" : "chat", data: toLineChat(c) },
-              })}>
-              {b.label}
-            </button>
-          ))}
           </div>
         ))}
           </div>
         </div>
       </div>
+      {menu && <RowContextMenu {...menu} onClose={() => setMenu(null)} />}
     </section>
   );
 }
@@ -243,7 +338,7 @@ export function AddFriend() {
             <p>招待リンクの発行・受付は未対応です。</p>
           </div>
           <div class="add-card">
-            <div class="add-card-title">知り合いかも？</div>
+            <div class="add-card-title">{tt("talk.label.recommended.title", "知り合いかも？")}</div>
             <p>{tt("addfriends.label.norecommendation.description", "知り合いかもしれないユーザーはいません")}</p>
           </div>
         </div>

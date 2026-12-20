@@ -9,6 +9,7 @@ import {
   revokeAllLiffGrants,
   revokeLiffGrant,
 } from "../extensions/liff";
+import { tt } from "./format";
 
 const LEVELS: LogLevel[] = ["debug", "info", "warn", "error"];
 
@@ -129,7 +130,7 @@ export function DebugLogPage() {
             void navigator.clipboard?.writeText(formatLogText(filtered))
               .then(() => setNotice("コピーしました"))
               .catch(() => setNotice("コピーできませんでした"));
-          }}>コピー</button>
+          }}>{tt("chat.menu.copy", "コピー")}</button>
         <button type="button" class="btn btn-outline btn-small"
           onClick={() => { if (confirmDownload()) download("linejs-app.log", formatLogText(filtered), "text/plain"); }}>
           テキストでダウンロード

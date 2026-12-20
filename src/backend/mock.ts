@@ -4,7 +4,10 @@
 // backend). All data is fictional and deterministic apart from timestamps
 // (relative to construction time) and the login PIN.
 import {
+  chatDisplayName,
+  chatLastMessageAt,
   compareChatsByUnread,
+  compareSquareChats,
   DEFAULT_SETTINGS,
   type BackendEvent,
   type ChatDto,
@@ -107,6 +110,12 @@ interface SeedMessage {
   readByCount?: number;
   decorations?: MessageDto["decorations"];
   flex?: MessageDto["flex"];
+  /** Index (within the same seed list) of the quoted original. */
+  replyToIndex?: number;
+  /** Raw quoted-original id (e.g. an unloaded/missing original). */
+  replyToId?: string;
+  unsent?: boolean;
+  media?: MessageDto["media"];
 }
 
 const flexBubble = (title: string, body: string, buttonLabel: string, uri: string) => ({
@@ -188,6 +197,8 @@ export class MockBackend implements LineBackend {
     const now = this.nowFn();
     this.chats = [
       { mid: "c-aoi", type: "user", name: "佐藤 葵", unreadCount: 2, pinned: true },
+      // Chat with oneself: DTO name becomes Keepメモ in listChats.
+      { mid: SELF.mid, type: "user", name: SELF.displayName, unreadCount: 0 },
       { mid: "c-ken", type: "user", name: "鈴木 健", unreadCount: 0 },
       { mid: "c-misaki", type: "user", name: "高橋 美咲", unreadCount: 1 },
       { mid: "c-group-dev", type: "group", name: "開発チーム", memberCount: 5, unreadCount: 3, muted: true },
@@ -195,6 +206,7 @@ export class MockBackend implements LineBackend {
       { mid: "c-room-lunch", type: "room", name: "ランチ調整", memberCount: 3, unreadCount: 0 },
     ];
     this.chatPeers.set("c-aoi", ["u-aoi"]);
+    this.chatPeers.set(SELF.mid, [SELF.mid]);
     this.chatPeers.set("c-ken", ["u-ken"]);
     this.chatPeers.set("c-misaki", ["u-misaki"]);
     this.chatPeers.set("c-group-dev", ["u-ken", "u-misaki", "u-sho", "u-rin"]);
@@ -202,10 +214,7 @@ export class MockBackend implements LineBackend {
     this.chatPeers.set("c-room-lunch", ["u-ken", "u-aoi"]);
 
     const seed = (chatMid: string, list: SeedMessage[]) => {
-      this.messages.set(
-        chatMid,
-        list.map((s) => this.makeMessage(chatMid, s, now)),
-      );
+      this.messages.set(chatMid, this.makeSeedList(chatMid, list, now));
     };
     seed("c-aoi", [
       { fromMid: "u-aoi", text: "おはよう！今日の予定どうする？", minutesAgo: 180, e2eeState: "decrypted" },
@@ -213,6 +222,9 @@ export class MockBackend implements LineBackend {
       { fromMid: "u-aoi", kind: "sticker", stickerId: "1", minutesAgo: 170, e2eeState: "decrypted" },
       { fromMid: "u-aoi", text: "じゃあ13時に駅前で！", minutesAgo: 12, e2eeState: "decrypted" },
       { fromMid: "u-aoi", text: "遅れそうだったら連絡してね", minutesAgo: 10, e2eeState: "decrypted" },
+    ]);
+    seed(SELF.mid, [
+      { fromMid: SELF.mid, text: "買い物リスト: 牛乳、卵", minutesAgo: 90, e2eeState: "decrypted", readByCount: 1 },
     ]);
     seed("c-ken", [
       { fromMid: "u-ken", text: "資料送ったよ、確認お願い", minutesAgo: 300, e2eeState: "decrypted" },
@@ -308,6 +320,40 @@ export class MockBackend implements LineBackend {
           ),
         },
       },
+      // Reply display seeds (official replyMessageContent form): quoted
+      // originals of each kind + replies to them. Indices below count
+      // from the start of this seed list (12 = the text original).
+      { fromMid: "u-ken", text: "リプライ確認用の元メッセージです。長い文章でも引用プレビューは2行まで表示されて省略されます。", minutesAgo: 20 },
+      { fromMid: "u-misaki", text: "テキスト引用への返信です", minutesAgo: 19, replyToIndex: 12 },
+      { fromMid: "u-sho", kind: "image", text: "画像のキャプション", minutesAgo: 18 },
+      { fromMid: "u-rin", text: "画像引用への返信です", minutesAgo: 17, replyToIndex: 14 },
+      { fromMid: "u-ken", kind: "video", text: "動画です", minutesAgo: 16, media: { fileName: "mock-video.mp4", size: 2048, durationSec: 12, previewUrl: IMAGE_PLACEHOLDER } },
+      { fromMid: "u-misaki", text: "動画引用への返信です", minutesAgo: 15, replyToIndex: 16 },
+      { fromMid: "u-sho", kind: "sticker", stickerId: "3", text: "スタンプ", minutesAgo: 14 },
+      { fromMid: "u-rin", text: "スタンプ引用への返信です", minutesAgo: 13, replyToIndex: 18 },
+      { fromMid: "u-ken", kind: "file", text: "資料ファイル", minutesAgo: 12, media: { fileName: "資料.pdf", size: 12345 } },
+      { fromMid: "u-misaki", text: "ファイル引用への返信です", minutesAgo: 11, replyToIndex: 20 },
+      { fromMid: "u-sho", kind: "audio", text: "音声です", minutesAgo: 10, media: { fileName: "mock-audio.m4a", size: 4096, durationSec: 5 } },
+      { fromMid: "u-rin", text: "音声引用への返信です", minutesAgo: 9, replyToIndex: 22 },
+      { fromMid: "u-ken", text: "取り消される元メッセージ", minutesAgo: 8, unsent: true },
+      { fromMid: "u-misaki", text: "取消済み引用への返信です", minutesAgo: 7, replyToIndex: 24 },
+      { fromMid: "u-sho", text: "未取得引用への返信です", minutesAgo: 6, replyToId: "m-missing-original" },
+      { fromMid: SELF.mid, text: "自分のリプライです", minutesAgo: 5, readByCount: 3, replyToIndex: 12 },
+      { fromMid: "u-rin", kind: "sticker", stickerId: "4", minutesAgo: 4, replyToIndex: 12 },
+      {
+        fromMid: "u-aoi",
+        text: "(emoji)",
+        minutesAgo: 3,
+        decorations: [{
+          text: "(emoji)",
+          emoji: {
+            productId: "mock-emoji-1",
+            sticonId: "2",
+            url: "https://stickershop.line-scdn.net/sticonshop/v1/sticon/mock-emoji-1/android/2.png",
+          },
+        }],
+      },
+      { fromMid: "u-ken", text: "LINE絵文字引用への返信です", minutesAgo: 2, replyToIndex: 29 },
     ]);
     seed("c-group-family", [
       { fromMid: "u-yui", text: "週末帰るね", minutesAgo: 4320 },
@@ -344,15 +390,7 @@ export class MockBackend implements LineBackend {
     const bulkChats = options.bulkChats ?? 0;
     for (let i = 0; i < bulkChats; i++) {
       const mid = `c-bulk-${i}`;
-      this.chats.push({
-        mid,
-        type: "user",
-        name: `一括チャット ${i + 1}`,
-        unreadCount: i % 5,
-        lastMessageText: `一括メッセージ ${i + 1}`,
-        lastMessageAt: now - i * 60_000,
-      });
-      this.messages.set(mid, [{
+      const lastMessage: MessageDto = {
         id: this.nextId("m"),
         chatMid: mid,
         fromMid: "u-aoi",
@@ -360,7 +398,17 @@ export class MockBackend implements LineBackend {
         text: `一括メッセージ ${i + 1}`,
         createdAt: now - i * 60_000,
         e2eeState: "plain",
-      }]);
+      };
+      this.chats.push({
+        mid,
+        type: "user",
+        name: `一括チャット ${i + 1}`,
+        unreadCount: i % 5,
+        lastMessage,
+        lastMessageText: lastMessage.text,
+        lastMessageAt: lastMessage.createdAt,
+      });
+      this.messages.set(mid, [lastMessage]);
       this.chatPeers.set(mid, ["u-aoi"]);
     }
 
@@ -379,7 +427,7 @@ export class MockBackend implements LineBackend {
     this.squareMembers.set("m-hobby-photo", [selfUser, byMid("u-misaki"), byMid("u-rin")]);
     this.squareMembers.set("t-dev-qa", [selfUser, byMid("u-ken"), byMid("u-daisuke"), byMid("u-yuma")]);
     const seedSquare = (chatMid: string, list: SeedMessage[]) => {
-      this.squareMessages.set(chatMid, list.map((s) => this.makeMessage(chatMid, s, now)));
+      this.squareMessages.set(chatMid, this.makeSeedList(chatMid, list, now));
       this.refreshSquareSummary(chatMid);
     };
     seedSquare("m-hobby-talk", [
@@ -520,13 +568,17 @@ export class MockBackend implements LineBackend {
   async listChats(): Promise<ChatDto[]> {
     this.requireReady();
     return clone(
-      [...this.chats].sort(compareChatsByUnread),
+      [...this.chats]
+        .map((c) => ({ ...c, name: chatDisplayName(c.mid, SELF.mid, c.name) }))
+        .sort(compareChatsByUnread),
     );
   }
 
   async listChatMembers(chatMid: string): Promise<UserDto[]> {
     this.requireReady();
-    const peers = this.chatPeers.get(chatMid);
+    // Not-yet-created 1:1 chat (profile -> トーク): self + peer only.
+    const peers = this.chatPeers.get(chatMid)
+      ?? (chatMid.startsWith("u") && chatMid !== SELF.mid ? [chatMid] : undefined);
     if (!peers) throw new Error(`chat not found: ${chatMid} (mock)`);
     const byMid = new Map(FRIENDS.map((f) => [f.mid, f]));
     return clone([
@@ -538,15 +590,39 @@ export class MockBackend implements LineBackend {
   async listMessages(chatMid: string, cursor?: string): Promise<MessagePage> {
     this.requireReady();
     const all = this.messages.get(chatMid) ?? this.squareMessages.get(chatMid);
-    if (!all) throw new Error(`chat not found: ${chatMid} (mock)`);
+    if (!all) {
+      // Not-yet-created 1:1 chat: empty history; the chat itself is
+      // created on first send (ensureUserChat), not by opening it.
+      if (chatMid.startsWith("u")) return { messages: [] };
+      throw new Error(`chat not found: ${chatMid} (mock)`);
+    }
     return this.page(all, cursor);
+  }
+
+  /** Create a 1:1 chat entry on first send to a user mid. */
+  private ensureUserChat(chatMid: string): ChatDto {
+    const existing = this.chats.find((c) => c.mid === chatMid);
+    if (existing) return existing;
+    if (!chatMid.startsWith("u")) return this.requireChat(chatMid);
+    const friend = FRIENDS.find((f) => f.mid === chatMid);
+    const chat: ChatDto = {
+      mid: chatMid,
+      type: "user",
+      name: friend?.displayName ?? chatMid,
+      pictureUrl: friend?.pictureUrl,
+      unreadCount: 0,
+    };
+    this.chats.push(chat);
+    this.messages.set(chatMid, []);
+    this.chatPeers.set(chatMid, chatMid === SELF.mid ? [SELF.mid] : [chatMid]);
+    return chat;
   }
 
   async sendText(chatMid: string, text: string, options?: SendOptions): Promise<MessageDto> {
     this.requireReady();
     if (!text.trim()) throw new Error("空のメッセージは送信できません (mock)");
     if (this.squareMessages.has(chatMid)) return this.sendSquareText(chatMid, text, options);
-    const chat = this.requireChat(chatMid);
+    const chat = this.ensureUserChat(chatMid);
     const message: MessageDto = {
       id: this.nextId("m"),
       chatMid,
@@ -569,7 +645,7 @@ export class MockBackend implements LineBackend {
     return clone(message);
   }
 
-  async sendSticker(chatMid: string, packageId: string, stickerId: string): Promise<MessageDto> {
+  async sendSticker(chatMid: string, packageId: string, stickerId: string, options?: { replyToId?: string }): Promise<MessageDto> {
     this.requireReady();
     if (this.squareMessages.has(chatMid)) {
       const message: MessageDto = {
@@ -581,12 +657,13 @@ export class MockBackend implements LineBackend {
         e2eeState: "plain",
         sticker: { packageId, stickerId, imageUrl: this.combinations.get(stickerId)?.[0]?.imageUrl ?? stickerUrl(stickerId) },
         readByCount: 0,
+        ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
       };
       this.appendSquareMessage(chatMid, message);
       this.scheduleSquareReply(chatMid, message.id);
       return clone(message);
     }
-    const chat = this.requireChat(chatMid);
+    const chat = this.ensureUserChat(chatMid);
     const message: MessageDto = {
       id: this.nextId("m"),
       chatMid,
@@ -596,6 +673,7 @@ export class MockBackend implements LineBackend {
       e2eeState: chat.type === "user" ? "decrypted" : "plain",
       sticker: { packageId, stickerId, imageUrl: this.combinations.get(stickerId)?.[0]?.imageUrl ?? stickerUrl(stickerId) },
       readByCount: 0,
+      ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
     };
     this.appendMessage(chatMid, message);
     this.scheduleReply(chatMid, message.id);
@@ -612,7 +690,8 @@ export class MockBackend implements LineBackend {
       }
       return;
     }
-    const chat = this.requireChat(chatMid);
+    const chat = this.chats.find((c) => c.mid === chatMid);
+    if (!chat) return; // not-yet-created 1:1 chat: nothing to mark
     if (chat.unreadCount !== 0) {
       chat.unreadCount = 0;
       this.emit({ type: "chat-updated", chatMid });
@@ -624,7 +703,7 @@ export class MockBackend implements LineBackend {
     const message = this.requireMessage(chatMid, messageId);
     const paid = typeof reaction === "object" && "paid" in reaction ? reaction.paid : null;
     if (paid && this.squareMessages.has(chatMid)) {
-      throw new Error("拡張リアクションはSquareでは使えません (mock)");
+      throw new Error("拡張リアクションはオープンチャットでは使えません (mock)");
     }
     const cancel = typeof reaction === "object" && "cancel" in reaction;
     const others = (message.reactions ?? []).filter((r) => r.mid !== SELF.mid);
@@ -675,12 +754,20 @@ export class MockBackend implements LineBackend {
 
   async listSquares(): Promise<SquareDto[]> {
     this.requireReady();
-    return clone(this.squares);
+    // Newest activity first, from the held last-message objects.
+    const activity = (squareMid: string) =>
+      Math.max(
+        0,
+        ...this.squareChats
+          .filter((c) => c.squareMid === squareMid)
+          .map((c) => chatLastMessageAt(c)),
+      );
+    return clone([...this.squares].sort((a, b) => activity(b.mid) - activity(a.mid)));
   }
 
   async listSquareChats(): Promise<SquareChatDto[]> {
     this.requireReady();
-    return clone(this.squareChats);
+    return clone([...this.squareChats].sort(compareSquareChats));
   }
 
   async listStickerPackages(): Promise<StickerPackageDto[]> {
@@ -963,6 +1050,12 @@ export class MockBackend implements LineBackend {
         return { mid: SELF.mid, displayName: SELF.displayName, statusMessage: SELF.statusMessage ?? "",
           createdTimeMillis: BigInt(this.nowFn()), profileType: "LINE" };
       case "user": {
+        // Self is not in FRIENDS; userMenu on the own profile must still
+        // resolve (linejs backend returns base.profile the same way).
+        if (target.mid === SELF.mid) {
+          return { mid: SELF.mid, displayName: SELF.displayName, statusMessage: SELF.statusMessage ?? "",
+            createdTimeMillis: BigInt(this.nowFn()), profileType: "LINE" };
+        }
         const f = FRIENDS.find((x) => x.mid === target.mid);
         if (!f) throw new Error(`user not found: ${target.mid} (mock)`);
         return { mid: f.mid, displayName: f.displayName, statusMessage: f.statusMessage ?? "",
@@ -1056,7 +1149,7 @@ export class MockBackend implements LineBackend {
   async uploadMedia(chatMid: string, file: File, options?: MediaTransferOptions): Promise<MessageDto> {
     this.requireReady();
     const isSquare = this.squareMessages.has(chatMid);
-    const chat = isSquare ? undefined : this.requireChat(chatMid);
+    const chat = isSquare ? undefined : this.ensureUserChat(chatMid);
     const { obsMode, obsProxyUrl } = this.settings;
     if (obsMode === "disabled") throw obsDisabledError();
     if (options?.signal?.aborted) throw mockAbortError();
@@ -1129,6 +1222,18 @@ export class MockBackend implements LineBackend {
 
   // ---- internals ----------------------------------------------------------
 
+  private makeSeedList(chatMid: string, list: SeedMessage[], now: number): MessageDto[] {
+    const messages = list.map((s) => this.makeMessage(chatMid, s, now));
+    list.forEach((s, i) => {
+      if (s.replyToIndex !== undefined && messages[s.replyToIndex]) {
+        messages[i].replyToId = messages[s.replyToIndex].id;
+      } else if (s.replyToId) {
+        messages[i].replyToId = s.replyToId;
+      }
+    });
+    return messages;
+  }
+
   private makeMessage(chatMid: string, seed: SeedMessage, now: number): MessageDto {
     const kind = seed.kind ?? "text";
     const message: MessageDto = {
@@ -1150,6 +1255,8 @@ export class MockBackend implements LineBackend {
     if (kind === "image") {
       message.media = { fileName: "mock-image.svg", size: IMAGE_PLACEHOLDER.length, previewUrl: IMAGE_PLACEHOLDER };
     }
+    if (seed.media) message.media = clone(seed.media);
+    if (seed.unsent) message.unsent = true;
     if (seed.decorations) message.decorations = clone(seed.decorations);
     if (seed.flex) message.flex = clone(seed.flex);
     if (seed.reactions) message.reactions = clone(seed.reactions);
@@ -1221,6 +1328,7 @@ export class MockBackend implements LineBackend {
     const chat = this.chats.find((c) => c.mid === chatMid);
     const last = this.messages.get(chatMid)?.at(-1);
     if (!chat || !last) return;
+    chat.lastMessage = clone(last);
     chat.lastMessageText = summaryText(last);
     chat.lastMessageAt = last.createdAt;
     chat.mentioned = (this.messages.get(chatMid) ?? []).some((m) => m.decorations?.some((d) => d.mention?.self)) || undefined;
@@ -1230,6 +1338,7 @@ export class MockBackend implements LineBackend {
     const chat = this.squareChats.find((c) => c.mid === squareChatMid);
     const last = this.squareMessages.get(squareChatMid)?.at(-1);
     if (!chat || !last) return;
+    chat.lastMessage = clone(last);
     chat.lastMessageText = summaryText(last);
     chat.lastMessageAt = last.createdAt;
     chat.mentioned = (this.squareMessages.get(squareChatMid) ?? []).some((m) => m.decorations?.some((d) => d.mention?.self)) || undefined;

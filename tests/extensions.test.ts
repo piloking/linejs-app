@@ -88,7 +88,11 @@ function fakeTransportFactory(guests: Map<string, FakeGuest>) {
     let handler: ((msg: GuestMessage) => void) | null = null;
     guest.send = (msg) => handler?.(msg);
     guest.transport = {
-      post: (msg) => { guest.received.push(msg); },
+      post: (msg) => {
+        guest.received.push(msg);
+        // Real SDK answers init with guest-ready.
+        if (msg.kind === "init") queueMicrotask(() => handler?.({ kind: "guest-ready" }));
+      },
       onMessage: (h) => { handler = h; },
       terminate: () => { guest.terminated = true; },
     };

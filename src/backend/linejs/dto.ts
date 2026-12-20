@@ -3,20 +3,30 @@
 // (or failed) result onto MessageDto, never exposing chunks/keys.
 
 import type * as LINETypes from "@evex-dev/linejs-types";
-import type {
-  ChatDto,
-  MessageDto,
-  MessageKind,
-  ProfileDto,
-  SquareChatDto,
-  SquareDto,
-  TextDecoration,
-  UserDto,
+import {
+  messageSummaryText,
+  normalizeTimestampMs,
+  type ChatDto,
+  type MessageDto,
+  type MessageKind,
+  type ProfileDto,
+  type SquareChatDto,
+  type SquareDto,
+  type TextDecoration,
+  type UserDto,
 } from "../types";
 
-export const toNumber = (value: number | bigint | undefined | null): number | undefined => {
+export const toNumber = (
+  value: number | bigint | string | undefined | null,
+): number | undefined => {
   if (value === undefined || value === null) return undefined;
-  const num = typeof value === "bigint" ? Number(value) : value;
+  // Thrift Int64 may surface as bigint or (after JSON round-trips) as a
+  // numeric string; both must convert instead of becoming undefined,
+  // which previously zeroed lastMessageAt and unsorted the chat list.
+  const num =
+    typeof value === "bigint" ? Number(value)
+    : typeof value === "string" ? (value.trim() === "" ? NaN : Number(value))
+    : value;
   return Number.isFinite(num) ? num : undefined;
 };
 
@@ -248,7 +258,11 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
     chatMid: options.chatMid,
     fromMid: raw.from ?? "",
     kind,
-    createdAt: toNumber(raw.createdTime) ?? toNumber(raw.deliveredTime) ?? 0,
+    // createdTime is the message object's own timestamp; normalize
+    // unit/type (bigint ms / seconds / numeric string) to epoch ms.
+    createdAt:
+      normalizeTimestampMs(raw.createdTime) ||
+      normalizeTimestampMs(raw.deliveredTime),
     e2eeState: options.e2eeState,
   };
   if (options.unsent) dto.unsent = true;
@@ -370,8 +384,11 @@ export function squareChatToDto(
     name: raw.name ?? "",
     pictureUrl: obsHashUrl(raw.chatImageObsHash),
     unreadCount: status?.otherStatus?.unreadMessageCount ?? 0,
-    lastMessageText: lastMessage?.text,
-    lastMessageAt: lastMessage?.createdAt,
+    lastMessage,
+    lastMessageText: lastMessage ? messageSummaryText(lastMessage) : undefined,
+    lastMessageAt: lastMessage
+      ? normalizeTimestampMs(lastMessage.createdAt) || undefined
+      : undefined,
   };
 }
 

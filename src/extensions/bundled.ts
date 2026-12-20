@@ -46,6 +46,8 @@ export interface BundledExtension {
   id: string;
   name: string;
   description: string;
+  /** Manifest version shipped with the app. */
+  version: string;
   files: Record<string, string>;
   buildZip(): Uint8Array;
 }
@@ -56,11 +58,15 @@ function bundled(
   description: string,
   files: Record<string, string>,
 ): BundledExtension {
-  return { id, name, description, files, buildZip: () => createZip(files) };
+  let version = "";
+  try {
+    version = String(JSON.parse(files["manifest.json"] ?? "{}").version ?? "");
+  } catch { /* manifest validated at install time */ }
+  return { id, name, description, version, files, buildZip: () => createZip(files) };
 }
 
 export const BUNDLED_EXTENSIONS: BundledExtension[] = [
-  bundled("read-users", "既読ユーザーの表示", "グループ・Squareで既読を付けたユーザーを記録して表示", {
+  bundled("read-users", "既読ユーザーの表示", "グループ・オープンチャットで既読を付けたユーザーを記録して表示", {
     "manifest.json": readUsersManifest,
     "panel.html": readUsersPanelHtml,
     "panel.css": readUsersPanelCss,

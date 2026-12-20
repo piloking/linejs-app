@@ -204,6 +204,20 @@ describe("extension LIFF token + custom tab + raw", () => {
     }) as Record<string, unknown>;
     expect(raw.id).toBe(page.messages[0].id);
     expect(JSON.stringify(raw)).not.toContain("mock-liff");
+    // Own profile (userMenu) resolves even though self is not a friend.
+    const self = await host.callApi("liff-test", "debug.getRaw", {
+      target: { kind: "user", mid: "u-self" },
+    }) as Record<string, unknown>;
+    expect(self.mid).toBe("u-self");
+    // Thrift Chat carries chatMid (not mid); SquareChat squareChatMid.
+    const chat = await host.callApi("liff-test", "debug.getRaw", {
+      target: { kind: "chat", chatMid: "c-group-dev" },
+    }) as Record<string, unknown>;
+    expect(chat.chatMid).toBe("c-group-dev");
+    const squareChat = await host.callApi("liff-test", "debug.getRaw", {
+      target: { kind: "squareChat", squareChatMid: "m-hobby-talk", squareMid: "s-hobby" },
+    }) as Record<string, unknown>;
+    expect(squareChat.squareChatMid).toBe("m-hobby-talk");
     host.dispose();
   });
 
@@ -262,7 +276,7 @@ describe("mock paid reaction + combination sticker", () => {
     const sqPage = await backend.listSquareMessages(squareChats[0].mid);
     await expect(backend.react(squareChats[0].mid, sqPage.messages[0].id, {
       paid: { productId: "mock-emoji-1", emojiId: "2" },
-    })).rejects.toThrow(/Square/);
+    })).rejects.toThrow(/オープンチャット/);
 
     const created = await backend.createCombinationSticker!([
       { packageId: "1", stickerId: "1", imageUrl: "https://example.com/1.png", x: 0, y: 0, width: 140, height: 140, rotation: 0 },

@@ -81,6 +81,7 @@ function loadServiceWorker() {
       onClicked: on("action.onClicked"),
       setBadgeText: vi.fn(async () => {}),
       setBadgeBackgroundColor: vi.fn(async () => {}),
+      setTitle: vi.fn(async () => {}),
       setIcon: vi.fn(async () => {}),
     },
     notifications: {
@@ -303,7 +304,7 @@ describe("extension popup", () => {
       expect(existsSync(join(repoRoot, "extension", f)), f).toBe(true);
     }
     const html = readFileSync(join(repoRoot, "extension/popup.html"), "utf8");
-    for (const label of ["トーク", "設定", "停止", "ログアウト"]) {
+    for (const label of ["トーク", "オープンチャット", "設定", "停止", "ログアウト"]) {
       expect(html).toContain(label);
     }
   });
@@ -355,5 +356,51 @@ describe("extension popup", () => {
     expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
     expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(7,
       expect.objectContaining({ type: "linejs-app:action", action: "talk" }));
+  });
+
+  it("unread split: badge talk/square, tooltip + popup state breakdown", async () => {
+    const { chrome, sendMessage } = loadServiceWorker();
+    // Both sides unread: badge is "talk/square", never the sum (10).
+    await sendMessage({
+      type: "linejs-app:state", unreadTalk: 6, unreadSquare: 4,
+      loggedIn: true, syncStopped: false,
+    });
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: "6/4" });
+    expect(chrome.action.setTitle).toHaveBeenLastCalledWith({
+      title: "LINE (linejs)\nトーク未読 6件 / オープンチャット未読 4件",
+    });
+    // Popup reads the split counts (plus the legacy derived total).
+    const state = await sendMessage({ type: "linejs-app:popup-state" }) as
+      { state: { unreadTalk: number; unreadSquare: number; unread: number } };
+    expect(state.state).toMatchObject({ unreadTalk: 6, unreadSquare: 4, unread: 10 });
+    // One side only: plain count; logged out: cleared.
+    await sendMessage({
+      type: "linejs-app:state", unreadTalk: 0, unreadSquare: 4,
+      loggedIn: true, syncStopped: false,
+    });
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: "4" });
+    await sendMessage({
+      type: "linejs-app:state", unreadTalk: 6, unreadSquare: 4,
+      loggedIn: false, syncStopped: false,
+    });
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: "" });
+    // Badge message: split form and legacy count form.
+    await sendMessage({ type: "linejs-app:badge", talk: 2, square: 3 });
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: "2/3" });
+    await sendMessage({ type: "linejs-app:badge", count: 5 });
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: "5" });
+    // Notify source becomes the オープンチャット / トーク context line.
+    await sendMessage({
+      type: "linejs-app:notify", title: "LINE", message: "hi", source: "square",
+    });
+    expect(chrome.notifications.create).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ contextMessage: "オープンチャット" }),
+    );
+    // Popup オープンチャット action opens the squares tab.
+    await sendMessage({ type: "linejs-app:popup-action", action: "square" });
+    expect(chrome.tabs.create).toHaveBeenCalledWith({
+      url: "chrome-extension://test-extension-id/index.html?popupAction=square#/squares",
+    });
   });
 });

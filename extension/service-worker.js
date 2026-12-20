@@ -3,16 +3,18 @@
 // page (index.html); the worker is not kept alive for push/polling.
 //
 // App page -> worker messages (chrome.runtime.sendMessage):
-//   { type: "linejs-app:badge", count: number }
-//   { type: "linejs-app:notify", title, message, id?, iconUrl? }
+//   { type: "linejs-app:badge", talk, square }   (legacy: { count })
+//   { type: "linejs-app:notify", title, message, id?, iconUrl?,
+//     source?: "talk" | "square" }
 //   { type: "linejs-app:download", url, filename? }
 //   { type: "linejs-app:cache-sticker", url }        (stickershop PNG)
 //   { type: "linejs-app:cache-stickers", urls: [] }
 //   { type: "linejs-app:open-app" }                  (focus/open app tab)
-//   { type: "linejs-app:state", unread, loggedIn, syncStopped }
+//   { type: "linejs-app:state", unreadTalk, unreadSquare, loggedIn,
+//     syncStopped }  (legacy unread total also accepted)
 // Popup -> worker:
 //   { type: "linejs-app:popup-state" }               (fresh or last state)
-//   { type: "linejs-app:popup-action", action }      talk/settings/
+//   { type: "linejs-app:popup-action", action }      talk/square/settings/
 //                                                    stop/resume/logout/login
 // Worker -> app tab (chrome.tabs.sendMessage):
 //   { type: "linejs-app:get-state" } / { type: "linejs-app:action", action }
@@ -67,7 +69,18 @@ async function focusOrOpenAppTab() {
 
 async function loadState() {
   const stored = await chrome.storage.local.get(STATE_KEY).catch(() => ({}));
-  return { unread: 0, loggedIn: false, syncStopped: false, ...(stored?.[STATE_KEY] ?? {}) };
+  const state = {
+    unreadTalk: 0, unreadSquare: 0, loggedIn: false, syncStopped: false,
+    ...(stored?.[STATE_KEY] ?? {}),
+  };
+  // Pre-split stored state only had a summed `unread`; its breakdown
+  // is unknown, so keep it visible as Talk until the app tab reports
+  // the split counts (popup-state asks the tab first when open).
+  if (state.unreadTalk === 0 && state.unreadSquare === 0 && state.unread) {
+    state.unreadTalk = Number(state.unread) || 0;
+  }
+  state.unread = state.unreadTalk + state.unreadSquare;
+  return state;
 }
 
 const ICON_NORMAL = { 16: "icons/icon16.png", 48: "icons/icon48.png", 128: "icons/icon128.png" };
@@ -75,8 +88,12 @@ const ICON_GRAY = { 16: "icons/icon16-gray.png", 48: "icons/icon48-gray.png", 12
 
 async function saveState(patch) {
   const next = { ...(await loadState()), ...patch };
+  next.unread = (next.unreadTalk || 0) + (next.unreadSquare || 0);
   await chrome.storage.local.set({ [STATE_KEY]: next }).catch(() => {});
-  await setBadge(next.loggedIn ? next.unread : 0);
+  await setBadge(
+    next.loggedIn ? next.unreadTalk || 0 : 0,
+    next.loggedIn ? next.unreadSquare || 0 : 0,
+  );
   // Gray icon while sync is stopped or logged out; badge stays as-is.
   const gray = next.syncStopped || !next.loggedIn;
   await chrome.action.setIcon({ path: gray ? ICON_GRAY : ICON_NORMAL }).catch(() => {});
@@ -111,7 +128,8 @@ async function popupAction(action) {
     // No app tab: the flag persists and the app applies it on launch.
     return { ok: true, state: await currentState() };
   }
-  const hash = action === "settings" ? "#/settings/basic" : "#/chats";
+  const hash = action === "settings" ? "#/settings/basic"
+    : action === "square" ? "#/squares" : "#/chats";
   const existing = await findAppTab();
   if (existing) {
     await focusOrOpenAppTab();
@@ -128,19 +146,38 @@ async function popupAction(action) {
   return { ok: true, state: await currentState() };
 }
 
-async function setBadge(count) {
-  const n = Number(count) || 0;
+// Talk / Square （オープンチャット) unread are never summed for
+// display. The action badge is one short string: both sides unread
+// shows "talk/square" (each capped at 99), one side shows its count,
+// and the tooltip + popup carry the exact breakdown. Mirrors
+// unreadBadgeText / unreadTooltip in src/ui/unread.ts.
+async function setBadge(talk, square) {
+  const t = Number(talk) || 0;
+  const q = Number(square) || 0;
+  const text = t > 0 && q > 0
+    ? `${Math.min(t, 99)}/${Math.min(q, 99)}`
+    : t > 0 || q > 0
+      ? String(Math.min(t > 0 ? t : q, 999))
+      : "";
   await chrome.action.setBadgeBackgroundColor({ color: "#06c755" });
-  await chrome.action.setBadgeText({ text: n > 0 ? String(Math.min(n, 999)) : "" });
+  await chrome.action.setBadgeText({ text });
+  const title = t === 0 && q === 0
+    ? "LINE (linejs)"
+    : `LINE (linejs)\nトーク未読 ${t}件 / オープンチャット未読 ${q}件`;
+  await chrome.action.setTitle?.({ title })?.catch(() => {});
 }
 
-async function notify({ id, title, message, iconUrl }) {
+async function notify({ id, title, message, iconUrl, source }) {
   const notificationId = id ?? `linejs-app:${Date.now()}`;
   await chrome.notifications.create(notificationId, {
     type: "basic",
     iconUrl: iconUrl ?? chrome.runtime.getURL("icons/icon128.png"),
     title: title ?? "LINE",
     message: message ?? "",
+    // Talk vs オープンチャット origin, shown under the message.
+    ...(source === "talk" || source === "square"
+      ? { contextMessage: source === "square" ? "オープンチャット" : "トーク" }
+      : {}),
   });
   return notificationId;
 }
@@ -176,7 +213,8 @@ async function cacheSticker(url) {
 async function handleMessage(message) {
   switch (message?.type) {
     case "linejs-app:badge":
-      await setBadge(message.count);
+      // Split counts; legacy { count } is shown as Talk only.
+      await setBadge(message.talk ?? message.count ?? 0, message.square ?? 0);
       return { ok: true };
     case "linejs-app:notify":
       return { ok: true, id: await notify(message) };
@@ -197,7 +235,8 @@ async function handleMessage(message) {
     }
     case "linejs-app:state": {
       const state = await saveState({
-        unread: Number(message.unread) || 0,
+        unreadTalk: Number(message.unreadTalk ?? message.unread) || 0,
+        unreadSquare: Number(message.unreadSquare) || 0,
         loggedIn: Boolean(message.loggedIn),
         syncStopped: Boolean(message.syncStopped),
       });

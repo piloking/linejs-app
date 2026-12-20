@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "raw-thrift",
   "name": "生thriftデータ表示",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "追加メニューから対象の生thriftデータ（linejs-types構造体）をJSONツリー表示します。chunksは長さのみ、トークン/E2EE鍵は含みません",
   "author": "piloking",
   "ui": {

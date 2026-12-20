@@ -13,9 +13,13 @@ import type {
   UserDto,
 } from "../backend/types";
 import type { UiSettings } from "../state/settings";
-import { Avatar, EmptyState, ErrorBox, SearchBox, Spinner, UnreadBadge } from "./components";
-import { formatListTime } from "./format";
-import { compareSquareChats } from "../backend/types";
+import { Avatar, EmptyState, ErrorBox, ListNotice, RowContextMenu, SearchBox, Spinner, UnreadBadge, copyText, type ContextMenuItem } from "./components";
+import { formatListTime, tt } from "./format";
+import {
+  chatLastMessageAt,
+  chatLastMessageText,
+  compareSquareChats,
+} from "../backend/types";
 import { notesPath, navigate, squareChatPath, squarePath, squaresPath } from "./router";
 import { Icon } from "./icons";
 import { TalkRoom, type IncomingEvent } from "./TalkRoom";
@@ -30,11 +34,79 @@ interface SquaresListProps {
   squareMid?: string;
   activeChatMid?: string;
   onRetry: () => void;
+  /** Mark a SquareChat read up to its latest message (right-click menu). */
+  onMarkReadChat?: (chat: SquareChatDto) => Promise<void>;
   extHost?: ExtensionHost | null;
 }
 
-export function SquaresList({ squares, squareChats, error, squareMid, activeChatMid, onRetry, extHost }: SquaresListProps) {
+export function SquaresList({ squares, squareChats, error, squareMid, activeChatMid, onRetry, onMarkReadChat, extHost }: SquaresListProps) {
   const [query, setQuery] = useState("");
+  const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const [notice, setNotice] = useState("");
+  const copyMid = (mid: string) => {
+    void copyText(mid).then((ok) =>
+      setNotice(ok ? `midをコピーしました: ${mid}` : `コピーできませんでした。mid: ${mid}`));
+  };
+  const openSquareMenu = (e: MouseEvent, square: SquareDto) => {
+    e.preventDefault();
+    const extButtons = extHost?.buttonsFor("squareMenu") ?? [];
+    setMenu({
+      title: square.name, x: e.clientX, y: e.clientY,
+      items: [
+        { label: tt("keep.label.open", "開く"), onClick: () => navigate(squarePath(square.mid)) },
+        { label: "midをコピー", onClick: () => copyMid(square.mid) },
+        ...(extButtons.length ? [
+          { separator: true } as ContextMenuItem,
+          ...extButtons.map((b): ContextMenuItem => ({
+            label: b.label,
+            title: b.extName,
+            onClick: () => extHost?.clickButton(b.extId, b.buttonId, {
+              location: "squareMenu", squareMid: square.mid,
+              squareData: toLineSquare(square),
+              target: { kind: "square", data: toLineSquare(square) },
+            }),
+          })),
+        ] : []),
+      ],
+    });
+  };
+  const openSquareChatMenu = (e: MouseEvent, chat: SquareChatDto) => {
+    e.preventDefault();
+    const extButtons = extHost?.buttonsFor("squareChatMenu") ?? [];
+    setMenu({
+      title: chat.name, x: e.clientX, y: e.clientY,
+      items: [
+        { label: tt("keep.label.open", "開く"), onClick: () => navigate(squareChatPath(chat.squareMid, chat.mid)) },
+        ...(chat.unreadCount > 0 && onMarkReadChat ? [{
+          label: "既読にする",
+          onClick: () => {
+            void onMarkReadChat(chat)
+              .then(() => setNotice(`「${chat.name}」を既読にしました`))
+              .catch((err: unknown) => setNotice(
+                `既読にできませんでした: ${err instanceof Error ? err.message : String(err)}`));
+          },
+        } as ContextMenuItem] : []),
+        {
+          label: tt("setting.shortcut.open.note", "ノートを開く"),
+          onClick: () => navigate(notesPath({ kind: "square", chatMid: chat.mid })),
+        },
+        { label: "midをコピー", onClick: () => copyMid(chat.mid) },
+        ...(extButtons.length ? [
+          { separator: true } as ContextMenuItem,
+          ...extButtons.map((b): ContextMenuItem => ({
+            label: b.label,
+            title: b.extName,
+            onClick: () => extHost?.clickButton(b.extId, b.buttonId, {
+              location: "squareChatMenu", squareMid: chat.squareMid,
+              squareChatMid: chat.mid, chatMid: chat.mid, square: true,
+              squareChat: toLineSquareChat(chat),
+              target: { kind: "squareChat", data: toLineSquareChat(chat) },
+            }),
+          })),
+        ] : []),
+      ],
+    });
+  };
   const selected = squares?.find((s) => s.mid === squareMid);
   const chatsOf = useMemo(() => {
     const map = new Map<string, SquareChatDto[]>();
@@ -48,50 +120,59 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
   }, [squareChats]);
 
   const q = query.trim().toLowerCase();
+  // Latest activity of a Square = newest held last-message object
+  // among its chats (not chats[0]: pinned chats sort first there).
+  const newestChatOf = (mid: string) =>
+    (chatsOf.get(mid) ?? []).reduce<SquareChatDto | undefined>(
+      (best, c) =>
+        !best || chatLastMessageAt(c) > chatLastMessageAt(best) ? c : best,
+      undefined,
+    );
   const visibleSquares = (squares ?? [])
     .filter((s) => !q || s.name.toLowerCase().includes(q))
-    // Square list follows latest chat activity (APK chat order).
+    // Square list follows latest chat activity, newest first.
     .sort((a, b) =>
-      ((chatsOf.get(b.mid)?.[0]?.lastMessageAt ?? 0) -
-        (chatsOf.get(a.mid)?.[0]?.lastMessageAt ?? 0)));
+      chatLastMessageAt(newestChatOf(b.mid) ?? {}) -
+      chatLastMessageAt(newestChatOf(a.mid) ?? {}));
   const visibleChats = (squareMid ? (chatsOf.get(squareMid) ?? []) : []).filter(
-    (c) => !q || c.name.toLowerCase().includes(q) || (c.lastMessageText ?? "").toLowerCase().includes(q),
+    (c) => !q || c.name.toLowerCase().includes(q) || chatLastMessageText(c).toLowerCase().includes(q),
   );
 
   return (
-    <section class="list-pane" aria-label="Square">
+    <section class="list-pane" aria-label={tt("menu.menubar.view.openchat", "オープンチャット")}>
       <header class="list-header">
         {squareMid ? (
           <>
             <button type="button" class="btn btn-ghost btn-small" onClick={() => navigate(squaresPath())}>
-              <Icon name="back" size={16} /> Square一覧
+              <Icon name="back" size={16} /> オープンチャット一覧
             </button>
-            <h1>{selected?.name ?? "Square"}</h1>
-            {selected?.memberCount != null && <div class="list-row-sub">メンバー {selected.memberCount}人</div>}
+            <h1>{selected?.name ?? tt("menu.menubar.view.openchat", "オープンチャット")}</h1>
+            {selected?.memberCount != null && <div class="list-row-sub">{tt("group.title.members", "メンバー")} {selected.memberCount}人</div>}
           </>
         ) : (
-          <h1>Square</h1>
+          <h1>{tt("menu.menubar.view.openchat", "オープンチャット")}</h1>
         )}
       </header>
       <SearchBox
         value={query}
         onInput={setQuery}
-        placeholder={squareMid ? "Squareチャット検索" : "Square検索"}
+        placeholder={squareMid ? "オープンチャットのチャット検索" : tt("square.access.search", "オープンチャットを検索")}
       />
+      <ListNotice text={notice} onClose={() => setNotice("")} />
       <div class="list-scroll">
         {error && <ErrorBox message={error} onRetry={onRetry} />}
         {!squares && !error && <Spinner />}
         {squares && !squareMid && visibleSquares.length === 0 && (
-          <EmptyState text={q ? "検索結果がありません" : "参加中のSquareがありません"} />
+          <EmptyState text={q ? tt("chat.msg.search.result.noResult", "検索結果がありません") : "参加中のオープンチャットがありません"} />
         )}
         {squares && squareMid && visibleChats.length === 0 && (
-          <EmptyState text={q ? "検索結果がありません" : "このSquareのチャットがありません"} />
+          <EmptyState text={q ? tt("chat.msg.search.result.noResult", "検索結果がありません") : "このオープンチャットのチャットがありません"} />
         )}
         {!squareMid &&
           visibleSquares.map((square) => {
             const chats = chatsOf.get(square.mid) ?? [];
             const unread = chats.reduce((sum, c) => sum + c.unreadCount, 0);
-            const last = chats[0];
+            const last = newestChatOf(square.mid);
             return (
               <div key={square.mid} class="chat-row-wrap">
               <button
@@ -100,6 +181,7 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
                 class="list-row list-row-button chat-row chatlist-item"
                 aria-label={`${square.name}${unread ? `、未読${unread}件` : ""}`}
                 onClick={() => navigate(squarePath(square.mid))}
+                onContextMenu={(e: MouseEvent) => openSquareMenu(e, square)}
               >
                 <Avatar name={square.name} pictureUrl={square.pictureUrl} size={52} mid={square.mid} />
                 <span class="list-row-main info">
@@ -109,23 +191,14 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
                   </span>
                   <span class="list-row-sub description">
                     {chats.some((c) => c.mentioned) && <span class="mention-mark mention" aria-hidden="true">@</span>}
-                    {last ? `${last.name}: ${last.lastMessageText ?? ""}` : "チャットがありません"}
+                    <span class="list-row-preview">{last ? `${last.name}: ${chatLastMessageText(last)}` : "チャットがありません"}</span>
                   </span>
                 </span>
                 <span class="list-row-side">
-                  <time class="list-row-time date" dateTime={last?.lastMessageAt ? new Date(last.lastMessageAt).toISOString() : undefined}>{formatListTime(last?.lastMessageAt)}</time>
+                  <time class="list-row-time date" dateTime={last && chatLastMessageAt(last) ? new Date(chatLastMessageAt(last)).toISOString() : undefined}>{formatListTime(last ? chatLastMessageAt(last) || undefined : undefined)}</time>
                   <span class="message-count"><UnreadBadge count={unread} /></span>
                 </span>
               </button>
-              {(extHost?.buttonsFor("squareMenu") ?? []).map((b) => (
-                <button key={`${b.extId}:${b.buttonId}`} type="button"
-                  class="btn btn-small btn-outline ext-touch-btn chat-list-ext-btn" title={b.extName}
-                  onClick={() => extHost?.clickButton(b.extId, b.buttonId, {
-                    location: "squareMenu", squareMid: square.mid,
-                    squareData: toLineSquare(square),
-                    target: { kind: "square", data: toLineSquare(square) },
-                  })}>{b.label}</button>
-              ))}
               </div>
             );
           })}
@@ -138,33 +211,25 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
               class={`list-row list-row-button chat-row chatlist-item ${activeChatMid === chat.mid ? "active" : ""}`}
               aria-label={`${chat.name}${chat.unreadCount ? `、未読${chat.unreadCount}件` : ""}${chat.mentioned ? "、メンションあり" : ""}`}
               onClick={() => navigate(squareChatPath(squareMid, chat.mid))}
+              onContextMenu={(e: MouseEvent) => openSquareChatMenu(e, chat)}
             >
               <Avatar name={chat.name} pictureUrl={chat.pictureUrl} size={52} mid={chat.mid} />
               <span class="list-row-main info">
                 <span class="list-row-name title-box"><strong>{chat.name}</strong></span>
                 <span class="list-row-sub description">
                   {chat.mentioned && <span class="mention-mark mention" aria-hidden="true">@</span>}
-                  {chat.lastMessageText ?? ""}
+                  <span class="list-row-preview">{chatLastMessageText(chat)}</span>
                 </span>
               </span>
               <span class="list-row-side">
-                <time class="list-row-time date" dateTime={chat.lastMessageAt ? new Date(chat.lastMessageAt).toISOString() : undefined}>{formatListTime(chat.lastMessageAt)}</time>
+                <time class="list-row-time date" dateTime={chatLastMessageAt(chat) ? new Date(chatLastMessageAt(chat)).toISOString() : undefined}>{formatListTime(chatLastMessageAt(chat) || undefined)}</time>
                 <span class="message-count"><UnreadBadge count={chat.unreadCount} /></span>
               </span>
             </button>
-            {(extHost?.buttonsFor("squareChatMenu") ?? []).map((b) => (
-              <button key={`${b.extId}:${b.buttonId}`} type="button"
-                class="btn btn-small btn-outline ext-touch-btn chat-list-ext-btn" title={b.extName}
-                onClick={() => extHost?.clickButton(b.extId, b.buttonId, {
-                  location: "squareChatMenu", squareMid: chat.squareMid,
-                  squareChatMid: chat.mid, chatMid: chat.mid, square: true,
-                  squareChat: toLineSquareChat(chat),
-                  target: { kind: "squareChat", data: toLineSquareChat(chat) },
-                })}>{b.label}</button>
-            ))}
             </div>
           ))}
       </div>
+      {menu && <RowContextMenu {...menu} onClose={() => setMenu(null)} />}
     </section>
   );
 }
@@ -205,6 +270,7 @@ export function SquareRoom({ backend, square, squareChat, profile, friends, ui, 
     pictureUrl: squareChat.pictureUrl ?? square?.pictureUrl,
     memberCount: members?.length,
     unreadCount: squareChat.unreadCount,
+    lastMessage: squareChat.lastMessage,
     lastMessageText: squareChat.lastMessageText,
     lastMessageAt: squareChat.lastMessageAt,
   };

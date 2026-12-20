@@ -20,9 +20,14 @@ export async function setLocale(locale: string, baseUrl = ""): Promise<void> {
 }
 export const getLocale = () => current;
 
+/** Substitute %1..%9 / %n / %d placeholders in one pass (values are not re-scanned). */
+export function fillParams(s: string, params: Record<string, string | number>): string {
+  return s.replace(/%([0-9a-zA-Z])/g, (m, k: string) => (k in params ? String(params[k]) : m));
+}
+
 /** t("chat.desc.xxx", {1: "foo"}) — %1..%9 and %n placeholders. */
 export function t(key: string, params: Record<string, string | number> = {}): string {
-  let s = packs[current]?.[key] ?? packs.ja[key] ?? packs.en[key] ?? key;
-  for (const [k, v] of Object.entries(params)) s = s.split(`%${k}`).join(String(v));
-  return s;
+  // Empty-string values (e.g. 137 keys in ko) count as missing, not as "".
+  const s = [packs[current]?.[key], packs.ja[key], packs.en[key]].find((v) => v) ?? key;
+  return fillParams(s, params);
 }

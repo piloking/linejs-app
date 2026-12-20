@@ -46,9 +46,9 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "talk.events": "新着・既読・取り消し等のトークイベントを受け取る",
   "talk.hook.send": "送信前に割り込み、変更・キャンセルできる",
   "talk.hook.read": "既読送信前に割り込み、抑止できる",
-  "square.read": "Square一覧・履歴・メンバーを取得する",
-  "square.write": "Squareへ送信・既読・リアクション・送信取り消し",
-  "square.events": "Squareのイベントを受け取る",
+  "square.read": "オープンチャット一覧・履歴・メンバーを取得する",
+  "square.write": "オープンチャットへ送信・既読・リアクション・送信取り消し",
+  "square.events": "オープンチャットのイベントを受け取る",
   "note.read": "ノート一覧・閲覧",
   "note.write": "ノート作成・編集・削除・コメント・いいね",
   storage: "拡張専用の保存領域を使う",
@@ -100,13 +100,13 @@ export const BUTTON_LOCATIONS: ButtonLocation[] = [
 export const BUTTON_LOCATION_DESCRIPTIONS: Record<ButtonLocation, string> = {
   messageMenu: "メッセージの操作メニュー",
   chatHeader: "トーク画面ヘッダー",
-  friendMenu: "友だち一覧の各行",
+  friendMenu: "友だち一覧の右クリックメニュー",
   userMenu: "ユーザープロフィール",
   groupMenu: "グループトークのメニュー",
   chatMenu: "トーク画面のメニュー（ヘッダー「…」）",
-  chatListItem: "トーク一覧の各行",
-  squareMenu: "Square一覧の各行",
-  squareChatMenu: "SquareChat一覧の各行／Squareトークのメニュー",
+  chatListItem: "トーク一覧の右クリックメニュー",
+  squareMenu: "オープンチャット一覧の右クリックメニュー",
+  squareChatMenu: "オープンチャットのチャット一覧の右クリックメニュー／オープンチャットのトークのメニュー",
 };
 
 export interface ExtButton {
@@ -268,6 +268,7 @@ export interface ButtonContext {
 
 /** Guest <-> host wire messages (MessageChannel). */
 export type GuestMessage =
+  | { kind: "guest-ready" }
   | { kind: "call"; id: number; method: string; params?: unknown }
   | { kind: "register-hook"; name: HookName }
   | { kind: "hook-result"; id: number; value?: unknown; error?: string };

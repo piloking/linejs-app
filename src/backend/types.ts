@@ -69,6 +69,14 @@ export interface UserDto {
   isFriend: boolean;
 }
 
+/** Display name for the chat with oneself (i18n Keep.info.from.keepmemo). */
+export const KEEP_MEMO_NAME = "Keepメモ";
+
+/** Chat display name: a 1:1 chat with oneself is always Keepメモ. */
+export function chatDisplayName(mid: string, selfMid: string | undefined, name: string): string {
+  return selfMid && mid === selfMid ? KEEP_MEMO_NAME : name;
+}
+
 export interface ChatDto {
   mid: string;
   type: "user" | "group" | "room";
@@ -76,6 +84,16 @@ export interface ChatDto {
   pictureUrl?: string;
   memberCount?: number;
   unreadCount: number;
+  /**
+   * The actual last message object (getMessageBoxes box.lastMessages[0]
+   * DTO-ified, replaced by message events). List order, preview text
+   * and timestamp derive from this object, not from a detached
+   * lastMessageAt number, so a broken derived value (seconds/ms mix,
+   * string/bigint conversion, undefined) cannot silently unsort the
+   * list. lastMessageText/lastMessageAt are kept only as derived
+   * compatibility mirrors of this object.
+   */
+  lastMessage?: MessageDto;
   lastMessageText?: string;
   lastMessageAt?: number;
   pinned?: boolean;
@@ -130,6 +148,121 @@ export interface MessagePage {
 }
 
 /**
+ * Normalize a raw timestamp to epoch milliseconds. Sources disagree:
+ * thrift Int64 arrives as bigint (ms), compact-message responses are
+ * seconds, persisted/JSON values may be numeric strings, and a missing
+ * createdTime surfaces as 0/undefined. Anything unusable becomes 0.
+ * Values below 1e11 are read as seconds (ms values that small predate
+ * 1973); values above 1e15 as microseconds.
+ */
+export function normalizeTimestampMs(value: unknown): number {
+  const num =
+    typeof value === "bigint" ? Number(value)
+    : typeof value === "string" && value.trim() !== "" ? Number(value)
+    : typeof value === "number" ? value
+    : NaN;
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  if (num < 1e11) return Math.round(num * 1000);
+  if (num > 1e15) return Math.round(num / 1000);
+  return Math.round(num);
+}
+
+/** One-line preview for a message object (chat-list summary). */
+export function messageSummaryText(message: MessageDto): string | undefined {
+  if (message.unsent) return "送信を取り消しました";
+  if (message.text) return message.text;
+  switch (message.kind) {
+    case "sticker": return "[スタンプ]";
+    case "image": return "[画像]";
+    case "video": return "[動画]";
+    case "audio": return "[音声]";
+    case "file": return "[ファイル]";
+    case "location": return "[位置情報]";
+    case "contact": return "[連絡先]";
+    case "call": return "[通話]";
+    default: return undefined;
+  }
+}
+
+/** Chat-list fields derived from the held last-message object. */
+export interface LastMessageFields {
+  lastMessage?: MessageDto;
+  lastMessageText?: string;
+  lastMessageAt?: number;
+}
+
+/**
+ * Last-activity time of a chat, from the held message object first
+ * (its createdTime), falling back to the derived mirror only when no
+ * object is held (e.g. box without lastMessages).
+ */
+export function chatLastMessageAt(chat: LastMessageFields): number {
+  return (
+    normalizeTimestampMs(chat.lastMessage?.createdAt) ||
+    normalizeTimestampMs(chat.lastMessageAt)
+  );
+}
+
+/** Preview text from the held message object, mirror as fallback. */
+export function chatLastMessageText(chat: LastMessageFields): string {
+  return (
+    (chat.lastMessage ? messageSummaryText(chat.lastMessage) : undefined) ??
+    chat.lastMessageText ??
+    ""
+  );
+}
+
+/** Descending message-id compare (numeric ids compare numerically). */
+function compareMessageIdsDesc(a: string | undefined, b: string | undefined): number {
+  if (!a || !b || a === b) return 0;
+  if (/^\d+$/.test(a) && /^\d+$/.test(b)) {
+    const na = a.replace(/^0+/, "");
+    const nb = b.replace(/^0+/, "");
+    if (na.length !== nb.length) return nb.length - na.length;
+    return na < nb ? 1 : -1;
+  }
+  return a < b ? 1 : -1;
+}
+
+/**
+ * Descending last-activity compare from the held message objects:
+ * createdTime first, message id as the tiebreak (same-ms messages).
+ */
+export function compareLastMessageDesc(a: LastMessageFields, b: LastMessageFields): number {
+  return (
+    chatLastMessageAt(b) - chatLastMessageAt(a) ||
+    compareMessageIdsDesc(a.lastMessage?.id, b.lastMessage?.id)
+  );
+}
+
+/**
+ * Fold a message event into a chat-list entry: the held last-message
+ * object is replaced (and the derived mirrors re-derived from it)
+ * when the event is at least as new as the held object; an older
+ * event (history sync / replay) never regresses the entry. Returns a
+ * new object; unread handling stays with the caller.
+ */
+export function updateChatWithMessage<T extends LastMessageFields>(
+  chat: T,
+  message: MessageDto,
+): T {
+  const incomingAt = normalizeTimestampMs(message.createdAt);
+  const heldAt = chatLastMessageAt(chat);
+  const newer =
+    incomingAt > heldAt ||
+    (incomingAt === heldAt &&
+      compareMessageIdsDesc(message.id, chat.lastMessage?.id) <= 0);
+  if (!newer) return chat;
+  const lastMessage: MessageDto = { ...message, createdAt: incomingAt || message.createdAt };
+  return {
+    ...chat,
+    lastMessage,
+    lastMessageText: messageSummaryText(lastMessage),
+    lastMessageAt: incomingAt || undefined,
+  };
+}
+
+/**
  * Talk chat list order, aligned with the APK ChatListSortManager:
  * pinned first; UNREAD mode then puts mentioned chats first, then
  * unread, then read, each by last message time descending. DEFAULT
@@ -140,7 +273,7 @@ export function compareChatsByUnread(a: ChatDto, b: ChatDto): number {
     Number(b.pinned ?? false) - Number(a.pinned ?? false) ||
     Number(b.mentioned ?? false) - Number(a.mentioned ?? false) ||
     Number(b.unreadCount > 0) - Number(a.unreadCount > 0) ||
-    (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0)
+    compareLastMessageDesc(a, b)
   );
 }
 
@@ -150,7 +283,7 @@ export type ChatSortMode = "unread" | "recent" | "unreadOnly";
 export function compareChatsByRecent(a: ChatDto, b: ChatDto): number {
   return (
     Number(b.pinned ?? false) - Number(a.pinned ?? false) ||
-    (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0)
+    compareLastMessageDesc(a, b)
   );
 }
 
@@ -161,7 +294,19 @@ export function applyChatSort(chats: ChatDto[], mode: ChatSortMode): ChatDto[] {
 }
 
 export interface SquareDto { mid: string; name: string; pictureUrl?: string; memberCount?: number }
-export interface SquareChatDto { mid: string; squareMid: string; name: string; pictureUrl?: string; unreadCount: number; lastMessageText?: string; lastMessageAt?: number; mentioned?: boolean; pinned?: boolean }
+export interface SquareChatDto {
+  mid: string;
+  squareMid: string;
+  name: string;
+  pictureUrl?: string;
+  unreadCount: number;
+  /** Actual last message object; see ChatDto.lastMessage. */
+  lastMessage?: MessageDto;
+  lastMessageText?: string;
+  lastMessageAt?: number;
+  mentioned?: boolean;
+  pinned?: boolean;
+}
 
 /**
  * SquareChat list order (APK SquareTabViewModel): pinned chats first
@@ -171,7 +316,7 @@ export interface SquareChatDto { mid: string; squareMid: string; name: string; p
 export function compareSquareChats(a: SquareChatDto, b: SquareChatDto): number {
   return (
     Number(b.pinned ?? false) - Number(a.pinned ?? false) ||
-    (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0)
+    compareLastMessageDesc(a, b)
   );
 }
 
@@ -332,7 +477,7 @@ export interface LineBackend {
   listChatMembers?(chatMid: string): Promise<UserDto[]>;
   listMessages(chatMid: string, cursor?: string): Promise<MessagePage>;
   sendText(chatMid: string, text: string, options?: SendOptions): Promise<MessageDto>;
-  sendSticker(chatMid: string, packageId: string, stickerId: string): Promise<MessageDto>;
+  sendSticker(chatMid: string, packageId: string, stickerId: string, options?: { replyToId?: string }): Promise<MessageDto>;
   markRead(chatMid: string, messageId: string): Promise<void>;
   react(chatMid: string, messageId: string, reaction: ReactionInput): Promise<void>;
   unsend(chatMid: string, messageId: string): Promise<void>;

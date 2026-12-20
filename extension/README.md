@@ -16,7 +16,7 @@ Chrome の `chrome://extensions` でデベロッパーモードを有効にし�
 - `manifest.json`: MV3。permissions は `storage` / `notifications` /
   `downloads` のみ（LIFF用2件は下記）。host_permissions は
   legy系 (`legy` / `legy-jp` / `legy-backup.line-apps.com`:
-  通常RPC・push・Square)、`gf.line.naver.jp`（LEGY暗号化 /enc）、
+  通常RPC・push・オープンチャット)、`gf.line.naver.jp`（LEGY暗号化 /enc）、
   `gw.line.naver.jp`（ノート系）、OBS (`obs.line-apps.com` /
   `obs.line-scdn.net`: メディア送受信)、
   `stickershop.line-scdn.net` / `profile.line-scdn.net`（画像CDN）
@@ -40,8 +40,8 @@ Chrome の `chrome://extensions` でデベロッパーモードを有効にし�
 
 | type | payload |
 |---|---|
-| `linejs-app:badge` | `{ count }` |
-| `linejs-app:notify` | `{ title, message, id?, iconUrl? }` |
+| `linejs-app:badge` | `{ talk, square }`（旧 `{ count }` はトーク扱い） |
+| `linejs-app:notify` | `{ title, message, id?, iconUrl?, source?: "talk" \| "square" }`（sourceは通知の由来表示） |
 | `linejs-app:download` | `{ url, filename? }` |
 | `linejs-app:cache-sticker` | `{ url }`（stickershop のみ） |
 | `linejs-app:cache-stickers` | `{ urls }` |

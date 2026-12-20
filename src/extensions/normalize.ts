@@ -234,12 +234,18 @@ export function toLineChat(dto: ChatDto): LINETypes.Chat & {
   };
 }
 
+/** profile CDN icon URL -> the obs hash it was built from ("" if none). */
+function obsHashOf(pictureUrl: string | undefined): string {
+  const prefix = "https://profile.line-scdn.net/";
+  return pictureUrl?.startsWith(prefix) ? pictureUrl.slice(prefix.length) : "";
+}
+
 export function toLineSquare(dto: SquareDto): LINETypes.Square {
   return {
     mid: dto.mid,
     name: dto.name,
     welcomeMessage: "",
-    profileImageObsHash: "",
+    profileImageObsHash: obsHashOf(dto.pictureUrl),
     desc: "",
     searchable: false,
     type: "OPEN",
@@ -270,7 +276,7 @@ export function toLineSquareChat(dto: SquareChatDto): LINETypes.SquareChat & {
     squareMid: dto.squareMid,
     type: "OPEN",
     name: dto.name,
-    chatImageObsHash: "",
+    chatImageObsHash: obsHashOf(dto.pictureUrl),
     squareChatRevision: 0,
     maxMemberCount: 0,
     state: "ALIVE",
@@ -293,7 +299,7 @@ export function toSquareMember(dto: UserDto, squareMid = ""): LINETypes.SquareMe
     squareMemberMid: dto.mid,
     squareMid,
     displayName: dto.displayName,
-    profileImageObsHash: "",
+    profileImageObsHash: obsHashOf(dto.pictureUrl),
     ableToReceiveMessage: true,
     membershipState: "JOINED",
     role: "MEMBER",

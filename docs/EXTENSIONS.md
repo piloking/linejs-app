@@ -76,11 +76,16 @@ assets/...           任意（lineext.assets.getDataUrl で取得）
 ```
 
 ボタン location（追加メニュー）: `messageMenu`（メッセージ操作）/
-`chatHeader`（トーク画面ヘッダー）/ `friendMenu`（友だち一覧の行）/
+`chatHeader`（トーク画面ヘッダー）/
+`friendMenu`（友だち一覧の右クリックメニュー）/
 `userMenu`（ユーザープロフィール）/ `groupMenu`（グループトークの
 メニュー）/ `chatMenu`（トーク画面ヘッダー「…」メニュー）/
-`chatListItem`（トーク一覧の行）/ `squareMenu`（Square一覧の行）/
-`squareChatMenu`（SquareChat一覧の行・Squareトークのメニュー）。
+`chatListItem`（トーク一覧の右クリックメニュー）/
+`squareMenu`（オープンチャット一覧の右クリックメニュー）/
+`squareChatMenu`（オープンチャットのチャット一覧の右クリックメニュー・
+オープンチャットのトークのメニュー）。一覧行の右クリックでは操作選択
+オーバーレイ（開く・既読にする・ノート・midコピー等）の中に
+拡張ボタンが並ぶ（v0.8.7〜、行内の常時ボタンは廃止）。
 クリック時は `button.clicked` イベントで context
 （`chatMid` / `messageId` / `userMid` / `squareMid` /
 `squareChatMid` / `square` と、linejs-types形の対象データ
@@ -110,7 +115,17 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 
 併用（panel + background Worker）は v1 では無し。
 
-- iframe: `sandbox="allow-scripts"`（opaque origin）、srcdoc、CSP
+- iframe: `sandbox="allow-scripts allow-forms"`（opaque origin）、srcdoc、CSP。
+  allow-forms は panel 内 `<form>` の submit イベントを発火させるためだけ
+  （文書CSPの `form-action 'none'` で実送信・遷移は遮断）。Chrome拡張版では
+  manifest の sandbox CSP にも allow-forms が必要（無いと blob guest 文書で
+  form が再ブロックされ、mid-tools の検索等が無反応になる）。
+  Chrome拡張版ではMV3の `script-src 'self'` がsrcdoc内インライン
+  scriptとblob Workerを止めるため、manifestのsandboxページ
+  （`ext-sandbox.html`）経由で文書をblobとして読み込む
+  （Worker型も隠しsandbox文書で実行）。文書自体のCSP metaで
+  ネットワークは遮断したまま。ボタンはguest起動完了
+  （guest-ready）までキューされ、応答が無ければエラー表示される
   （`default-src 'none'; connect-src 'none'` 等）で外部接続を制限。
   host とは MessageChannel で RPC。panel.html 内の
   `<script src="panel.js">` / `<link href="panel.css">` は host が
@@ -220,7 +235,7 @@ lineext.ui.setTabsVisibility({ squares: false })      // ui.tabs
 
 // clipboard / network / notifications / assets
 lineext.clipboard.writeText(text)
-lineext.clipboard.writeImage(mime, dataBase64)  // png/gif/jpeg/webp
+lineext.clipboard.writeImage(mime, dataBase64)  // png/gif/jpeg/webp（gif以外はhostがcanvasでPNG化して書く）
 lineext.network.fetch(url, { method, headers, body })
   // -> { status, ok, headers, bodyText }
 lineext.notifications.show(title, body)
@@ -241,7 +256,7 @@ lineext.on("square.message.read", ({ chatMid, messageId, readerMid, at, self }) 
 lineext.on("square.message.unsent" / "square.chat.updated", ...)
 lineext.on("button.clicked", ({ buttonId, context }) => {})
    // context: location に応じて chatMid / messageId / userMid / message。
-   // Squareルームでは square: true（chatMid は squareChatMid）
+   // オープンチャットルームでは square: true（chatMid は squareChatMid）
 lineext.on("options.changed", ({ options }) => {})
 lineext.on("panel.opened" / "panel.closed", () => {})
 
@@ -317,7 +332,7 @@ const token = await lineext.liff.requestToken({
 | K2ge3Air機能 | 同梱拡張 | 必要スコープ | 備考 |
 | --- | --- | --- | --- |
 | iPad版ログイン | 本体設定（device IOSIPAD）で対応済み | - | 済 |
-| 既読ユーザーの表示 | `read-users`（panel） | talk.events, talk.read, square.events, square.read, friends.read, storage, ui.button, ui.panel | グループ・Square両対応。既読イベントを記録。インストール前の既読は人数（readCount）のみで誰かは分からない |
+| 既読ユーザーの表示 | `read-users`（panel） | talk.events, talk.read, square.events, square.read, friends.read, storage, ui.button, ui.panel | グループ・オープンチャット両対応。既読イベントを記録。インストール前の既読は人数（readCount）のみで誰かは分からない |
 | 既読を隠す（返信時に送信・特定ユーザー例外） | `hide-read`（Worker） | talk.hook.read, talk.write, talk.events, talk.read, profile.read, storage | 例外midは設定。自分の送信を検知して flush |
 | 送信取り消し無効化（[取消済]表示） | `unsend-keep`（Worker） | talk.events, square.events, storage, ui.render | 拡張稼働中に受信したメッセージのみ保持可能 |
 | 着せ替え管理 | `theme`（panel） | ui.theme, storage, ui.panel, ui.toast | ローカルテーマのみ。ショップDLはAPI不明のため対象外。ランダム適用あり |
@@ -335,7 +350,7 @@ const token = await lineext.liff.requestToken({
 
 - 折りたたみ式レイアウト（≤760px）: 下部タブバー + 一覧の単ペイン表示。
   トークルームを開くと一覧とタブバーを折りたたんで全幅表示し、
-  戻るボタンまたは左端からの右スワイプで展開に戻る。Square・ノートも同様。
+  戻るボタンまたは左端からの右スワイプで展開に戻る。オープンチャット・ノートも同様。
 - 設定画面はセクションを横スクロールチップ化し、拡張管理画面の各セクションは
   折りたたみ（details）式。
 - 拡張 panel はスマホではボトムシート（全幅・最大88dvh・閉じるボタン付き）、
@@ -350,8 +365,10 @@ const token = await lineext.liff.requestToken({
 - 実サーバー・実アカウントでは未検証（開発は legy-mock-proxy と
   MockBackend のみ）。`message.read` / `member.joined|left` の
   operation param 対応付けは best-effort。
-- Square / note の mock が未完成な環境では MockBackend で代替確認する。
-- clipboard image/gif はブラウザ依存（Chrome でも環境により拒否される）。
+- オープンチャット / note の mock が未完成な環境では MockBackend で代替確認する。
+- clipboard image/gif はブラウザ依存（Chrome は `Type image/gif not
+  supported on write` で拒否。jpeg/webp も同様のため、host は gif 以外を
+  canvas で PNG 化して書く。gif はそのまま試行し、失敗は呼び出し側へ返す）。
 - panel 内の相対参照は script/css のインライン化のみ。画像等の asset は
   `lineext.assets.getDataUrl` で取得して使う。
 - 拡張の自動更新・署名検証・ストア配布は無い（zip手動インストールのみ）。

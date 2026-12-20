@@ -4,8 +4,15 @@
 import { useCallback, useEffect, useState } from "preact/hooks";
 import type { LineBackend, NoteCommentDto, NoteDto, NoteScope, ProfileDto } from "../backend/types";
 import { Icon } from "./icons";
-import { Avatar, EmptyState, ErrorBox, Spinner } from "./components";
-import { errText, formatDateLabel, formatTime } from "./format";
+import {
+  Avatar,
+  EmptyState,
+  ErrorBox,
+  ProfileModal,
+  Spinner,
+  type ProfileModalUser,
+} from "./components";
+import { errText, formatDateLabel, formatTime, tt } from "./format";
 import { navigate, noteEditPath, noteNewPath, notePath, notesPath } from "./router";
 
 interface Props {
@@ -31,6 +38,14 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
   const [busy, setBusy] = useState(false);
   const [formText, setFormText] = useState("");
   const [commentText, setCommentText] = useState("");
+  const [profileUser, setProfileUser] = useState<ProfileModalUser | null>(null);
+  const openAuthor = (mid: string, name: string) =>
+    setProfileUser({
+      mid,
+      displayName: name,
+      isSelf: mid === profile.mid,
+      isFriend: false,
+    });
 
   const loadList = useCallback(async () => {
     setError("");
@@ -125,11 +140,11 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
 
   const header = (backLabel: string, back: () => void) => (
     <header class="notes-header">
-      <button type="button" class="btn btn-ghost" onClick={back} aria-label="戻る">
+      <button type="button" class="btn btn-ghost" onClick={back} aria-label={tt("common.btn.back", "戻る")}>
         <Icon name="back" size={16} /> {backLabel}
       </button>
       <div class="room-title">
-        <span class="room-name"><Icon name="note" size={18} /> ノート</span>
+        <span class="room-name"><Icon name="note" size={18} />  {tt("talk.menu.notes", "ノート")}</span>
         {title && <span class="room-sub">{title}</span>}
       </div>
       {view === "list" && (
@@ -143,8 +158,8 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
   if (view === "new" || view === "edit") {
     const back = () => navigate(view === "new" || !postId ? notesPath(scope) : notePath(scope, postId));
     return (
-      <section class="notes-page" aria-label="ノート">
-        {header(view === "new" ? "ノート一覧" : "ノート", back)}
+      <section class="notes-page" aria-label={tt("talk.menu.notes", "ノート")}>
+        {header(view === "new" ? "ノート一覧" : tt("talk.menu.notes", "ノート"), back)}
         <div class="notes-body">
           {error && <ErrorBox message={error} onRetry={() => void loadDetail()} />}
           {view === "edit" && !note && !error && <Spinner />}
@@ -169,10 +184,11 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
               <footer class="settings-footer footer">
                 <div class="button-group">
                   <button type="button" class="btn btn-outline button-cancel" disabled={busy} onClick={back}>
-                    キャンセル
+                    
+                    {tt("common.btn.cancel", "キャンセル")}
                   </button>
                   <button type="submit" class="btn btn-primary button-confirm" disabled={busy || !formText.trim()}>
-                    {busy ? "保存中..." : "保存"}
+                    {busy ? tt("keep.desc.saving", "保存中...") : tt("common.btn.save", "保存")}
                   </button>
                 </div>
               </footer>
@@ -186,16 +202,26 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
   if (view === "detail") {
     const own = note?.authorMid === profile.mid;
     return (
-      <section class="notes-page" aria-label="ノート">
+      <section class="notes-page" aria-label={tt("talk.menu.notes", "ノート")}>
         {header("ノート一覧", () => navigate(notesPath(scope)))}
+        {profileUser && (
+          <ProfileModal user={profileUser} onClose={() => setProfileUser(null)} />
+        )}
         <div class="notes-body">
           {error && <ErrorBox message={error} onRetry={() => void loadDetail()} />}
           {!note && !error && <Spinner />}
           {note && (
             <article class="note-detail">
               <div class="note-meta">
-                <Avatar name={note.authorName} size={28} />
-                <span>{note.authorName}</span>
+                <button
+                  type="button"
+                  class="note-author-button"
+                  aria-label={`${note.authorName}のプロフィール`}
+                  onClick={() => openAuthor(note.authorMid, note.authorName)}
+                >
+                  <Avatar name={note.authorName} size={28} mid={note.authorMid} />
+                  <span>{note.authorName}</span>
+                </button>
                 <span class="muted">{formatWhen(note.createdAt)}</span>
                 {note.updatedAt > note.createdAt && (
                   <span class="muted">（更新 {formatWhen(note.updatedAt)}）</span>
@@ -210,16 +236,18 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                   disabled={busy}
                   onClick={toggleLike}
                 >
-                  <Icon name="heart" size={14} /> いいね {note.likeCount}
+                  <Icon name="heart" size={14} />  {tt("timeline.footer.like", "いいね")} {note.likeCount}
                 </button>
                 <span class="muted"><Icon name="comment" size={14} /> コメント {note.commentCount}</span>
                 {own && postId && (
                   <>
                     <button type="button" class="btn btn-ghost btn-small" onClick={() => navigate(noteEditPath(scope, postId))}>
-                      編集
+                      
+                      {tt("keep.label.edit", "編集")}
                     </button>
                     <button type="button" class="btn btn-ghost btn-small note-delete" disabled={busy} onClick={remove}>
-                      削除
+                      
+                      {tt("common.menu.delete", "削除")}
                     </button>
                   </>
                 )}
@@ -231,10 +259,23 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                 {comments !== null && comments.length === 0 && <EmptyState text="コメントはまだありません" />}
                 {(comments ?? []).map((comment) => (
                   <div key={comment.commentId} class="note-comment">
-                    <Avatar name={comment.authorName} size={32} />
+                    <button
+                      type="button"
+                      class="note-author-button"
+                      aria-label={`${comment.authorName}のプロフィール`}
+                      onClick={() => openAuthor(comment.authorMid, comment.authorName)}
+                    >
+                      <Avatar name={comment.authorName} size={32} mid={comment.authorMid} />
+                    </button>
                     <div class="note-comment-main">
                       <div class="note-meta">
-                        <span>{comment.authorName}</span>
+                        <button
+                          type="button"
+                          class="note-author-name"
+                          onClick={() => openAuthor(comment.authorMid, comment.authorName)}
+                        >
+                          {comment.authorName}
+                        </button>
                         <span class="muted">{formatWhen(comment.createdAt)}</span>
                       </div>
                       <div class="note-comment-text">{comment.text}</div>
@@ -250,12 +291,13 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                 >
                   <input
                     value={commentText}
-                    placeholder="コメントを入力"
-                    aria-label="コメントを入力"
+                    placeholder={tt("timeline.comment.hint", "コメントを入力")}
+                    aria-label={tt("timeline.comment.hint", "コメントを入力")}
                     onInput={(e) => setCommentText((e.currentTarget as HTMLInputElement).value)}
                   />
                   <button type="submit" class="btn btn-primary btn-small" disabled={busy || !commentText.trim()}>
-                    送信
+                    
+                    {tt("msgbox.btn.send", "送信")}
                   </button>
                 </form>
               </section>
@@ -267,7 +309,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
   }
 
   return (
-    <section class="notes-page" aria-label="ノート">
+    <section class="notes-page" aria-label={tt("talk.menu.notes", "ノート")}>
       {header("トークに戻る", onBack)}
       <div class="notes-body">
         {error && <ErrorBox message={error} onRetry={() => void loadList()} />}

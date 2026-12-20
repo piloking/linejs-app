@@ -4,7 +4,7 @@ import { LOCALES } from "../i18n";
 import { effectiveEndpoint, saveSettings, type UiSettings } from "../state/settings";
 import { isExtensionRuntime, requestHostPermissionsFor } from "../state/runtime";
 import type { SettingsTab } from "./router";
-import { navigate } from "./router";
+import { chatPath, navigate } from "./router";
 import { Avatar } from "./components";
 import { ExtensionsPage } from "./Extensions";
 import { DebugLogPage } from "./DebugLog";
@@ -141,6 +141,13 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
                   {profile.statusMessage && <div class="muted">{profile.statusMessage}</div>}
                   <div class="muted mono">{profile.mid}</div>
                 </div>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-small"
+                  onClick={() => navigate(chatPath("chats", profile.mid))}
+                >
+                  {tt("Keep.info.from.keepmemo", "Keepメモ")}
+                </button>
               </div>
             )}
             <label class="field">
@@ -198,7 +205,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
               <input type="checkbox" checked={ui.notifications} onChange={(e) => onUiChange({ ...ui, notifications: (e.currentTarget as HTMLInputElement).checked })} />
               新着メッセージ通知
             </label>
-            <p class="muted">未読合計はタブのタイトルとトークタブのバッジに表示されます。ブラウザ通知は、許可済みかつタブが非表示のときに表示します。</p>
+            <p class="muted">未読はトークとオープンチャットで分けて、各タブのバッジ・タブのタイトル・拡張アイコン（内訳はツールチップとPopup）に表示されます。ブラウザ通知は、許可済みかつタブが非表示のときに、トーク／オープンチャット由来を表示して出します。</p>
             {"Notification" in window && Notification.permission === "default" && (
               <button type="button" class="btn btn-outline" onClick={() => { void Notification.requestPermission(); }}>
                 ブラウザ通知を許可
@@ -245,7 +252,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
             <p class="muted">現在の有効エンドポイント: <span class="mono">{effectiveEndpoint(draft)}</span></p>
             <p class="muted">
               {extension
-                ? "Chrome拡張版: host_permissions により通常RPC・LEGY暗号化（legyホストの/enc）・push・Square・ノート・OBSへ直接通信できます。起動ホストとエンドポイントが異なっても問題ありません。device/loginV3はToken V3系（DESKTOPWIN等）も使えます。"
+                ? "Chrome拡張版: host_permissions により通常RPC・LEGY暗号化（legyホストの/enc）・push・オープンチャット・ノート・OBSへ直接通信できます。起動ホストとエンドポイントが異なっても問題ありません。device/loginV3はToken V3系（DESKTOPWIN等）も使えます。"
                 : "ブックマークレット版: 起動ページと同一オリジンのRPCのみ通信できます。LEGY暗号化は起動ホストと同一オリジンの/encへ向きます。legacy-opaqueトークンではgf/enc・legyホスト/encとも実サーバー404（2026-12-20実測）で、directが正です。暗号化が404の場合は自動でdirectへ落とします。OBS直接通信はCORSでブロックされます。"}
             </p>
 
@@ -344,7 +351,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
                   <button type="button" class="btn btn-outline" onClick={() => location.reload()}>再読み込み</button>
                 )}
                 <button type="button" class="btn btn-primary button-confirm" disabled={saving} onClick={() => void save()}>
-                  {saving ? "保存中..." : tt("common.btn.save", "保存")}
+                  {saving ? tt("keep.desc.saving", "保存中...") : tt("common.btn.save", "保存")}
                 </button>
               </div>
             </footer>

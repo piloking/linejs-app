@@ -10,7 +10,7 @@
   "options": {
     "showFriends": { "type": "boolean", "label": "友だちタブを表示", "default": true },
     "showChats": { "type": "boolean", "label": "トークタブを表示", "default": true },
-    "showSquares": { "type": "boolean", "label": "Squareタブを表示", "default": true },
+    "showSquares": { "type": "boolean", "label": "オープンチャットタブを表示", "default": true },
     "showAddFriend": { "type": "boolean", "label": "友だち追加タブを表示", "default": true }
   }
 }

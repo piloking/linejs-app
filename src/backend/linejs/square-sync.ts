@@ -20,8 +20,15 @@
 // events are ignored.
 
 import type * as LINETypes from "@evex-dev/linejs-types";
-import type { SquareChatDto, SquareDto } from "../types";
-import { messageToDto, squareChatToDto, squareToDto, toNumber } from "./dto";
+import {
+  messageSummaryText,
+  normalizeTimestampMs,
+  updateChatWithMessage,
+  type MessageDto,
+  type SquareChatDto,
+  type SquareDto,
+} from "../types";
+import { messageToDto, squareChatToDto, squareToDto } from "./dto";
 
 export interface SquareSyncState {
   squares: Map<string, SquareDto>;
@@ -31,6 +38,14 @@ export interface SquareSyncState {
   syncToken?: string;
   /** True once a token-less bootstrap drain has completed. */
   bootstrapped: boolean;
+  /**
+   * Mids (Square or SquareChat) whose icon was already backfilled via
+   * a single getSquare/getSquareChat fetch and came back without a
+   * hash (genuinely no icon). Persisted so a hash-less Square is not
+   * refetched on every launch; an update event carrying a hash still
+   * fills pictureUrl afterwards.
+   */
+  iconBackfillAttempted: Set<string>;
 }
 
 export function createSquareSyncState(): SquareSyncState {
@@ -39,6 +54,7 @@ export function createSquareSyncState(): SquareSyncState {
     chats: new Map(),
     selfMember: new Map(),
     bootstrapped: false,
+    iconBackfillAttempted: new Set(),
   };
 }
 
@@ -86,16 +102,16 @@ function isChatJoinedState(state: unknown): boolean {
   return state !== 2 && state !== "LEFT" && state !== 4 && state !== "JOIN_RESERVATION_EXPIRED";
 }
 
-function summarize(raw: LINETypes.Message | undefined, chatMid: string): { text?: string; at?: number } {
-  if (!raw) return {};
+/** The actual last-message object (DTO), held on the SquareChatDto. */
+function lastMessageDto(
+  raw: LINETypes.Message | undefined,
+  chatMid: string,
+): MessageDto | undefined {
+  if (!raw) return undefined;
   try {
-    const dto = messageToDto(raw, { chatMid, e2eeState: "plain" });
-    return {
-      text: dto.text ?? (dto.kind === "sticker" ? "[スタンプ]" : `[${dto.kind}]`),
-      at: dto.createdAt || undefined,
-    };
+    return messageToDto(raw, { chatMid, e2eeState: "plain" });
   } catch {
-    return { at: toNumber(raw.createdTime) };
+    return undefined;
   }
 }
 
@@ -106,8 +122,14 @@ function upsertSquare(
 ): boolean {
   if (!raw?.mid) return false;
   const prev = state.squares.get(raw.mid);
+  const dto = squareToDto(raw, memberCount ?? prev?.memberCount);
   state.squares.set(raw.mid, {
-    ...squareToDto(raw, memberCount ?? prev?.memberCount),
+    ...dto,
+    // An event whose Square carries no profileImageObsHash (slim
+    // payload / hash-less update) must not wipe an icon already
+    // known from an earlier event or a getSquare backfill.
+    pictureUrl: dto.pictureUrl ?? prev?.pictureUrl,
+    name: dto.name || prev?.name || "",
   });
   return true;
 }
@@ -119,17 +141,23 @@ function upsertChat(
 ): boolean {
   if (!raw?.squareChatMid) return false;
   const prev = state.chats.get(raw.squareChatMid);
-  const last = status?.lastMessage?.message
-    ? summarize(status.lastMessage.message, raw.squareChatMid)
-    : undefined;
-  const dto = squareChatToDto(raw, status);
+  const last = lastMessageDto(status?.lastMessage?.message, raw.squareChatMid);
+  const dto = squareChatToDto(raw, status, last);
   state.chats.set(raw.squareChatMid, {
     ...prev,
     ...dto,
+    // Same as upsertSquare: a hash-less chatImageObsHash in an update
+    // event must not wipe a known icon; a name-less payload neither.
+    pictureUrl: dto.pictureUrl ?? prev?.pictureUrl,
+    name: dto.name || prev?.name || "",
+    squareMid: dto.squareMid || prev?.squareMid || "",
     // A status-less update (rename etc.) must not wipe unread/last.
     unreadCount: status?.otherStatus ? dto.unreadCount : (prev?.unreadCount ?? 0),
-    lastMessageText: last?.text ?? prev?.lastMessageText,
-    lastMessageAt: last?.at ?? prev?.lastMessageAt,
+    lastMessage: last ?? prev?.lastMessage,
+    lastMessageText: last ? messageSummaryText(last) : prev?.lastMessageText,
+    lastMessageAt: last
+      ? normalizeTimestampMs(last.createdAt) || undefined
+      : prev?.lastMessageAt,
   });
   return true;
 }
@@ -145,14 +173,68 @@ function ensureChat(state: SquareSyncState, chatMid: string, squareMid?: string)
   return chat;
 }
 
+function removeChat(state: SquareSyncState, chatMid: string): boolean {
+  state.iconBackfillAttempted.delete(chatMid);
+  return state.chats.delete(chatMid);
+}
+
 function removeSquare(state: SquareSyncState, squareMid: string | undefined): boolean {
   if (!squareMid || !state.squares.has(squareMid)) return false;
   state.squares.delete(squareMid);
   state.selfMember.delete(squareMid);
+  state.iconBackfillAttempted.delete(squareMid);
   for (const [mid, chat] of state.chats) {
-    if (chat.squareMid === squareMid) state.chats.delete(mid);
+    if (chat.squareMid === squareMid) removeChat(state, mid);
   }
   return true;
+}
+
+// ------------------------------------------------------- icon backfill --
+
+/**
+ * Joined Squares/SquareChats with no icon yet and no backfill attempt
+ * recorded. This is the state a pre-icon persisted sync (resumed from
+ * its syncToken, so create events never replay), a hash-less create
+ * event, or a chat first seen through a message event leaves behind:
+ * without a single-object fetch the icon stays unset forever.
+ */
+export function missingSquareIcons(state: SquareSyncState): {
+  squares: string[];
+  chats: string[];
+} {
+  return {
+    squares: [...state.squares.values()]
+      .filter((sq) => !sq.pictureUrl && !state.iconBackfillAttempted.has(sq.mid))
+      .map((sq) => sq.mid),
+    chats: [...state.chats.values()]
+      .filter((chat) => !chat.pictureUrl && !state.iconBackfillAttempted.has(chat.mid))
+      .map((chat) => chat.mid),
+  };
+}
+
+/**
+ * Fold a getSquare response into an existing entry and record the
+ * attempt (also when the hash is empty: no icon is a valid answer).
+ * Never resurrects a Square that left the joined set meanwhile.
+ */
+export function applyFetchedSquare(
+  state: SquareSyncState,
+  raw: LINETypes.Square | undefined,
+  memberCount?: number,
+): boolean {
+  if (!raw?.mid || !state.squares.has(raw.mid)) return false;
+  state.iconBackfillAttempted.add(raw.mid);
+  return upsertSquare(state, raw, memberCount);
+}
+
+/** getSquareChat counterpart of applyFetchedSquare. */
+export function applyFetchedSquareChat(
+  state: SquareSyncState,
+  raw: LINETypes.SquareChat | undefined,
+): boolean {
+  if (!raw?.squareChatMid || !state.chats.has(raw.squareChatMid)) return false;
+  state.iconBackfillAttempted.add(raw.squareChatMid);
+  return upsertChat(state, raw);
 }
 
 /**
@@ -182,7 +264,7 @@ export function applySquareEvent(state: SquareSyncState, event: LINETypes.Square
       const p = payload.notifiedCreateSquareChatMember;
       if (!p?.chat) return false;
       if (!isChatJoinedState(p.chatMember?.membershipState)) {
-        return state.chats.delete(p.chat.squareChatMid);
+        return removeChat(state, p.chat.squareChatMid);
       }
       return upsertChat(state, p.chat, p.chatStatus);
     }
@@ -233,7 +315,7 @@ export function applySquareEvent(state: SquareSyncState, event: LINETypes.Square
         | undefined;
       const member = p?.squareChatMember;
       if (member?.squareChatMid && !isChatJoinedState(member.membershipState)) {
-        return state.chats.delete(member.squareChatMid);
+        return removeChat(state, member.squareChatMid);
       }
       return false;
     }
@@ -242,7 +324,7 @@ export function applySquareEvent(state: SquareSyncState, event: LINETypes.Square
       if (!p?.squareChatMid) return false;
       const chat = state.chats.get(p.squareChatMid);
       const self = chat ? state.selfMember.get(chat.squareMid) : undefined;
-      if (self && p.squareMemberMid === self) return state.chats.delete(p.squareChatMid);
+      if (self && p.squareMemberMid === self) return removeChat(state, p.squareChatMid);
       return false;
     }
     case "NOTIFIED_DELETE_SQUARE_CHAT":
@@ -250,7 +332,7 @@ export function applySquareEvent(state: SquareSyncState, event: LINETypes.Square
       const mid =
         payload.notifiedDeleteSquareChat?.squareChat?.squareChatMid ??
         payload.notificationSquareChatDelete?.squareChatMid;
-      return mid ? state.chats.delete(mid) : false;
+      return mid ? removeChat(state, mid) : false;
     }
     case "NOTIFIED_SHUTDOWN_SQUARE":
     case "NOTIFICATION_SQUARE_DELETE": {
@@ -280,10 +362,10 @@ export function applySquareEvent(state: SquareSyncState, event: LINETypes.Square
       if (!chatMid || !raw) return false;
       const squareMid = payload.receiveMessage?.squareMid;
       const chat = ensureChat(state, chatMid, squareMid);
-      const last = summarize(raw, chatMid);
-      if (last.at !== undefined && (chat.lastMessageAt ?? 0) <= last.at) {
-        chat.lastMessageText = last.text;
-        chat.lastMessageAt = last.at;
+      const last = lastMessageDto(raw, chatMid);
+      if (last) {
+        // Replace the held last-message object with the event's.
+        Object.assign(chat, updateChatWithMessage(chat, last));
       }
       const notif = payload.notificationMessage;
       if (notif && typeof notif.unreadCount === "number") {
@@ -315,6 +397,8 @@ export interface PersistedSquareSync {
   squares: SquareDto[];
   chats: SquareChatDto[];
   selfMember: [string, string][];
+  /** Optional: absent in states persisted before icon backfill. */
+  iconBackfillAttempted?: string[];
 }
 
 export function serializeSquareSync(state: SquareSyncState): PersistedSquareSync {
@@ -324,6 +408,7 @@ export function serializeSquareSync(state: SquareSyncState): PersistedSquareSync
     squares: [...state.squares.values()],
     chats: [...state.chats.values()],
     selfMember: [...state.selfMember.entries()],
+    iconBackfillAttempted: [...state.iconBackfillAttempted],
   };
 }
 
@@ -335,6 +420,9 @@ export function restoreSquareSync(raw: unknown): SquareSyncState | null {
   for (const sq of data.squares) if (sq?.mid) state.squares.set(sq.mid, sq);
   for (const chat of data.chats) if (chat?.mid) state.chats.set(chat.mid, chat);
   for (const [k, v] of data.selfMember ?? []) state.selfMember.set(k, v);
+  for (const mid of data.iconBackfillAttempted ?? []) {
+    if (typeof mid === "string") state.iconBackfillAttempted.add(mid);
+  }
   state.syncToken = typeof data.syncToken === "string" ? data.syncToken : undefined;
   // A persisted state came from a completed bootstrap; resume from the
   // saved cursor. If the cursor is gone, the caller re-bootstraps.

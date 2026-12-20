@@ -86,9 +86,22 @@ function render() {
 
 lineext.on("button.clicked", async ({ context }) => {
   const status = document.getElementById("status");
-  await lineext.ui.openPanel();
+  try {
+    await lineext.ui.openPanel();
+  } catch (e) {
+    status.textContent = "パネルを開けませんでした: " + e.message;
+    try { await lineext.ui.toast("生データ表示を開けませんでした: " + e.message); } catch {}
+    return;
+  }
   const target = targetOf(context);
-  currentLabel = `${target.kind} ${target.chatMid || target.mid || target.squareMid || target.squareChatMid || ""}`;
+  // Label with the target's own id: a squareChat target also carries
+  // squareMid, which must not win over squareChatMid.
+  const targetId = target.squareChatMid || target.chatMid || target.mid || target.squareMid || "";
+  currentLabel = `${target.kind} ${targetId}`;
+  // Drop the previous target's tree so a slow/failed fetch never leaves
+  // stale data under the new label.
+  current = null;
+  render();
   status.textContent = `取得中: ${currentLabel}`;
   try {
     current = await lineext.debug.getRaw(target);
@@ -120,8 +133,13 @@ document.getElementById("collapse").addEventListener("click", () => {
 });
 document.getElementById("copy").addEventListener("click", async () => {
   if (current === null) return;
-  await lineext.clipboard.writeText(JSON.stringify(current, null, 2));
-  await lineext.ui.toast("生データをコピーしました");
+  try {
+    await lineext.clipboard.writeText(JSON.stringify(current, null, 2));
+    await lineext.ui.toast("生データをコピーしました");
+  } catch (e) {
+    document.getElementById("status").textContent =
+      "コピーできませんでした（ダウンロードを使ってください）: " + e.message;
+  }
 });
 document.getElementById("download").addEventListener("click", () => {
   if (current === null) return;

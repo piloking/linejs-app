@@ -280,6 +280,8 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .note-card-meta { color: var(--muted); font-size: 12px; }
 .note-detail, .note-form { max-width: 760px; margin: 0 auto; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 22px; }
 .note-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.note-author-button { display: inline-flex; align-items: center; gap: 8px; padding: 0; }
+.note-author-name { padding: 0; font-weight: 600; }
 .note-body-text { white-space: pre-wrap; word-break: break-word; line-height: 1.7; margin: 16px 0; }
 .note-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 14px; }
 .note-liked { border-color: var(--green); color: var(--green-dark); font-weight: 700; }
@@ -592,6 +594,14 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .list-row-name strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .list-row-sub { font-size: 12px; display: flex; align-items: center; gap: 4px; }
 .list-row-sub .description, .list-row-sub.description { min-width: 0; }
+/* Latest-message preview: exactly one line, cut with … (newlines in
+   the text collapse via nowrap; the row height never grows). The
+   text lives in its own span because text-overflow does not apply
+   to the anonymous flex item of .list-row-sub. */
+.list-row-preview {
+  flex: 1; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .list-row-time { font-size: 11px; }
 .member-count { font-size: 12px; }
 .mute-mark { display: inline-flex; color: var(--muted); flex: none; }
@@ -954,6 +964,16 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 /* Context menus are always overlays: fixed backdrop (outside click
    closes), menu clamped into the viewport, never in-flow. */
 .menu-backdrop { position: fixed; inset: 0; z-index: 140; background: transparent; }
+.list-menu-header {
+  font-weight: 700; padding: 6px 10px 8px; border-bottom: 1px solid var(--border);
+  margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.list-menu-separator { border-top: 1px solid var(--border); margin: 4px 0; }
+.list-notice {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  background: var(--bg-sub); color: var(--text); padding: 9px 16px; font-size: 13px;
+  border-bottom: 1px solid var(--border); overflow-wrap: anywhere;
+}
 .msg-menu-overlay {
   position: fixed; z-index: 141; margin: 0;
   width: min(280px, calc(100vw - 16px));
@@ -1255,4 +1275,180 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   .media-nav { width: 45px; min-height: 45px; }
   .media-select-bar { flex-wrap: wrap; }
   .media-action-row { font-size: 13px; }
+}
+
+/* Reply (official form) — replyMessageContent layout from the official
+   Chrome extension (UI-STRUCTURE.md リプライ表示): quote + reply body in
+   one bubble, no left bar. Light colors are the official values; the
+   official dark theme is unconfirmed, so dark values derive from the
+   existing theme tokens. */
+:root {
+  --reply-bg: #efefef;
+  --reply-bg-own: #c3f69d;
+  --reply-preview: #1f1f1f80;
+  --reply-divider: #0000001a;
+  --reply-bar-bg: #efefef99;
+  --reply-target-border: #00000014;
+}
+[data-theme="dark"] {
+  --reply-bg: var(--bubble-other);
+  --reply-bg-own: var(--bubble-own);
+  --reply-preview: color-mix(in srgb, var(--text) 50%, transparent);
+  --reply-divider: color-mix(in srgb, var(--text) 10%, transparent);
+  --reply-bar-bg: color-mix(in srgb, var(--bg-sub) 60%, transparent);
+  --reply-target-border: var(--border-soft);
+}
+.msg-col:has(> .msg-line > .bubble-reply) { max-width: min(85%, 690px); }
+.bubble.bubble-reply {
+  display: inline-flex; flex-direction: column;
+  max-width: 690px; padding: 0; position: relative;
+  background: var(--reply-bg); border-radius: 17.5px;
+  white-space: normal;
+}
+.bubble.bubble-reply.bubble-own { background: var(--reply-bg-own); }
+/* Bubble tail (official icon_tale.svg mask, 12px, top corner). */
+.bubble.bubble-reply::before {
+  content: ""; position: absolute; top: 0; left: -3px;
+  width: 12px; height: 12px; background: var(--reply-bg);
+  clip-path: path("M12 0 L4 0 C7 3 10 7 12 12 Z");
+}
+.bubble.bubble-reply.bubble-own::before {
+  left: auto; right: -3px; background: var(--reply-bg-own);
+  transform: scaleX(-1);
+}
+.reply-origin {
+  display: block; width: 100%; text-align: left;
+  padding: 8px 12px; margin: 0; border: 0; background: transparent;
+  font: inherit; color: inherit; cursor: pointer; user-select: none;
+  border-radius: 17.5px 17.5px 0 0;
+}
+.reply-origin-head { display: flex; align-items: center; gap: 7px; }
+.reply-origin-head .avatar { border-radius: 50%; flex: none; }
+.reply-origin-name { font-size: 13px; line-height: 14px; }
+.reply-origin-content {
+  display: flex; align-items: center; gap: 8px;
+  margin-left: 29px; margin-top: 2px;
+}
+.reply-origin-content.has-thumb { margin-left: 20px; }
+.reply-origin-text {
+  flex: 1; min-width: 0; color: var(--reply-preview);
+  font-size: 13px; line-height: 1.23077; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.reply-origin-thumb {
+  position: relative; flex: none; width: 28px; height: 28px;
+  border-radius: 5px; overflow: hidden; display: block;
+}
+.reply-origin-thumb img {
+  width: 100%; height: 100%; object-fit: contain; display: block;
+}
+.reply-origin-thumb-empty {
+  display: block; width: 100%; height: 100%; background: var(--border-soft);
+}
+.reply-origin-video-overlay {
+  position: absolute; inset: 0; background: #0000004d;
+  display: flex; align-items: center; justify-content: center;
+}
+.reply-origin-video-play {
+  width: 8px; height: 8px; background: #fff;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+.reply-origin-missing {
+  padding: 20px 12px; color: var(--reply-preview); cursor: default;
+}
+.reply-body {
+  border-top: 1px solid var(--reply-divider);
+  padding: 10px 12px; white-space: pre-wrap;
+}
+/* Sticker reply: bubble itself is transparent; the quote carries the
+   background/radius, and the sticker sits beside a reply icon. */
+.bubble.bubble-reply-sticker {
+  background: transparent; box-shadow: none;
+}
+.bubble.bubble-reply-sticker::before { display: none; }
+.bubble.bubble-reply-sticker .reply-origin {
+  background: var(--reply-bg); border-radius: 17.5px; position: relative;
+}
+.bubble.bubble-reply-sticker.bubble-own .reply-origin { background: var(--reply-bg-own); }
+.bubble.bubble-reply-sticker .reply-origin::before {
+  content: ""; position: absolute; top: 0; left: -3px;
+  width: 12px; height: 12px; background: var(--reply-bg);
+  clip-path: path("M12 0 L4 0 C7 3 10 7 12 12 Z");
+}
+.bubble.bubble-reply-sticker.bubble-own .reply-origin::before {
+  left: auto; right: -3px; background: var(--reply-bg-own);
+  transform: scaleX(-1);
+}
+.bubble.bubble-reply-sticker .reply-body {
+  border-top: 0; padding: 5px 5px 5px 20px; position: relative;
+}
+.bubble.bubble-reply-sticker .reply-body::before {
+  content: ""; position: absolute; left: 5px; top: 5px;
+  width: 15px; height: 15px; background: #808080b3;
+  transform: rotate(180deg);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cpath d='M6 2.5 2 6.5l4 4M2 6.5h7a3.5 3.5 0 0 1 3.5 3.5v2.5' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cpath d='M6 2.5 2 6.5l4 4M2 6.5h7a3.5 3.5 0 0 1 3.5 3.5v2.5' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  -webkit-mask-size: contain; mask-size: contain;
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+}
+/* Jump shake: 1.8s, initial amplitude 26.4px, decaying. */
+@keyframes reply-shake-right {
+  0% { transform: translateX(0); }
+  10% { transform: translateX(26.4px); }
+  20% { transform: translateX(-21px); }
+  30% { transform: translateX(16px); }
+  40% { transform: translateX(-12px); }
+  50% { transform: translateX(8.5px); }
+  60% { transform: translateX(-5.5px); }
+  70% { transform: translateX(3.5px); }
+  80% { transform: translateX(-2px); }
+  90% { transform: translateX(1px); }
+  100% { transform: translateX(0); }
+}
+@keyframes reply-shake-left {
+  0% { transform: translateX(0); }
+  10% { transform: translateX(-26.4px); }
+  20% { transform: translateX(21px); }
+  30% { transform: translateX(-16px); }
+  40% { transform: translateX(12px); }
+  50% { transform: translateX(-8.5px); }
+  60% { transform: translateX(5.5px); }
+  70% { transform: translateX(-3.5px); }
+  80% { transform: translateX(2px); }
+  90% { transform: translateX(-1px); }
+  100% { transform: translateX(0); }
+}
+.reply-shake { animation-duration: 1.8s; animation-timing-function: ease-in-out; }
+.reply-shake-right { animation-name: reply-shake-right; }
+.reply-shake-left { animation-name: reply-shake-left; }
+/* "元のメッセージに戻る" bar (36px) under the message list. */
+.reply-return-bar {
+  flex: none; width: 100%; height: 36px; border: 0;
+  background: var(--reply-bar-bg); color: var(--text);
+  font: inherit; cursor: pointer; text-align: center;
+}
+/* Composer reply-target band (50px, 1-line preview, 34px thumbnail). */
+.reply-target {
+  position: relative; flex: none; height: 50px;
+  background: var(--bg); border-top: 1px solid var(--reply-target-border);
+}
+.reply-target-main {
+  display: block; width: 100%; height: 100%; text-align: left;
+  padding: 6px 36px 4px 12px; margin: 0; border: 0; background: transparent;
+  font: inherit; color: inherit; cursor: pointer; user-select: none;
+}
+.reply-target .reply-origin-content { margin-top: 1px; }
+.reply-target .reply-origin-content.has-thumb { padding-right: 42px; }
+.reply-target .reply-origin-text {
+  -webkit-line-clamp: 1; font-size: 0.85em; line-height: 1.3;
+}
+.reply-target .reply-origin-thumb {
+  position: absolute; right: 40px; top: 50%; transform: translateY(-50%);
+  width: 34px; height: 34px;
+}
+.reply-target-close {
+  position: absolute; right: 10px; top: 2px; color: #949494;
+  background: transparent; border: 0; padding: 2px; cursor: pointer;
+  display: flex;
 }

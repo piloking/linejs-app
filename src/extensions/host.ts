@@ -91,6 +91,10 @@ interface Running {
   transport: GuestTransport;
   hooks: Set<HookName>;
   hookWaiters: Map<number, { resolve: (v: unknown) => void }>;
+  /** Guest SDK accepted the port (guest-ready). False = still loading
+   *  or the guest document never ran (e.g. CSP-blocked). */
+  ready: boolean;
+  pendingClicks: { buttonId: string; context: ButtonContext; timer: ReturnType<typeof setTimeout> }[];
 }
 
 const METHOD_SCOPES: Record<string, Scope | null> = {
@@ -194,6 +198,19 @@ export class ExtensionHost {
     this.#nameCache.clear();
     this.#renderCache.clear();
     for (const fn of [...this.#listeners]) { try { fn(); } catch { /* ignore */ } }
+  }
+
+  /**
+   * A guest storage write may change its displayName hook output (e.g.
+   * display-name aliases, saved from the panel): the host caches hook
+   * results in #nameCache and the UI only re-runs the hook on a change
+   * notification, so without this a saved alias never appears until
+   * some unrelated change. Scoped to displayName hook owners so
+   * high-frequency writers (read-users, hide-read, unsend-keep) do not
+   * force a UI re-render on every event.
+   */
+  #storageChanged(extId: string): void {
+    if (this.#running.get(extId)?.hooks.has("displayName")) this.#changed();
   }
 
   records(): InstalledExtension[] {
@@ -313,9 +330,16 @@ export class ExtensionHost {
       transport = this.#createTransport(record);
     } catch (e) {
       console.error(`[lineext] failed to start ${record.id}`, e);
+      this.#ui.toast(
+        `拡張機能「${record.manifest.name}」を起動できませんでした: ${e instanceof Error ? e.message : String(e)}`,
+        record.manifest.name,
+      );
       return;
     }
-    const running: Running = { record, transport, hooks: new Set(), hookWaiters: new Map() };
+    const running: Running = {
+      record, transport, hooks: new Set(), hookWaiters: new Map(),
+      ready: false, pendingClicks: [],
+    };
     this.#running.set(record.id, running);
     transport.onMessage((msg) => { void this.#onGuestMessage(record.id, msg); });
     transport.post({ kind: "init", manifest: record.manifest, options: record.options });
@@ -324,6 +348,7 @@ export class ExtensionHost {
   #stopOne(id: string): void {
     const running = this.#running.get(id);
     if (!running) return;
+    for (const pending of running.pendingClicks) clearTimeout(pending.timer);
     this.#running.delete(id);
     try { running.transport.terminate(); } catch { /* ignore */ }
   }
@@ -340,6 +365,17 @@ export class ExtensionHost {
   async #onGuestMessage(extId: string, msg: GuestMessage): Promise<void> {
     const running = this.#running.get(extId);
     if (!running) return;
+    if (msg.kind === "guest-ready") {
+      running.ready = true;
+      for (const pending of running.pendingClicks.splice(0)) {
+        clearTimeout(pending.timer);
+        this.#sendEvent(extId, "button.clicked", {
+          buttonId: pending.buttonId, context: pending.context,
+        });
+      }
+      this.#changed();
+      return;
+    }
     if (msg.kind === "register-hook") {
       const scope = HOOK_SCOPES[msg.name];
       if (scope && running.record.manifest.scopes.includes(scope)) {
@@ -463,9 +499,14 @@ export class ExtensionHost {
         const serialized = JSON.stringify(p.value ?? null);
         if (serialized.length > 1024 * 1024) throw new Error("storage value too large (>1MB)");
         await this.#store.kvSet(extId, key, p.value ?? null);
+        this.#storageChanged(extId);
         return null;
       }
-      case "storage.delete": await this.#store.kvDelete(extId, str(p.key, "key")); return null;
+      case "storage.delete": {
+        await this.#store.kvDelete(extId, str(p.key, "key"));
+        this.#storageChanged(extId);
+        return null;
+      }
       case "storage.keys": return this.#store.kvKeys(extId);
       case "options.getAll": return record.options;
       case "options.set": await this.setOption(extId, str(p.key, "key"), p.value); return record.options;
@@ -571,8 +612,13 @@ export class ExtensionHost {
       case "profile": return sanitizeRaw(toLineProfile(await backend.getProfile()));
       case "user": {
         const found = (await backend.listFriends()).find((f) => f.mid === target.mid);
-        if (!found) throw new Error(`user not found: ${target.mid}`);
-        return sanitizeRaw(toLineContact(found));
+        if (found) return sanitizeRaw(toLineContact(found));
+        // Own profile is not a friend entry (same as friends.searchByMid).
+        const profile = await backend.getProfile().catch(() => null);
+        if (profile?.mid === target.mid) {
+          return sanitizeRaw(toLineContact({ ...profile, isFriend: false }));
+        }
+        throw new Error(`user not found: ${target.mid}`);
       }
       case "chat":
       case "group": {
@@ -635,7 +681,7 @@ export class ExtensionHost {
       : contextMid.startsWith("u") ? "1:1トーク"
       : contextMid.startsWith("c") ? "グループ"
       : contextMid.startsWith("r") ? "複数人トーク"
-      : "SquareChat";
+      : "オープンチャット";
     const remembered = hasLiffGrant(record.id, declared.liffId, requestedScopes, contextMid ?? "");
     if (!remembered) {
       const input: LiffApprovalInput = {
@@ -777,8 +823,84 @@ export class ExtensionHost {
   clickButton(extId: string, buttonId: string, context: ButtonContext): void {
     const record = this.#records.get(extId);
     const button = record?.manifest.ui?.buttons?.find((b) => b.id === buttonId);
-    if (!record || !button) return;
-    this.#sendEvent(extId, "button.clicked", { buttonId, context });
+    if (!record || !button) {
+      this.#ui.toast("拡張機能のボタンが見つかりません（再インストールしてください）", extId);
+      return;
+    }
+    if (!record.manifest.scopes.includes("ui.button")) {
+      this.#ui.toast(
+        `拡張機能「${record.manifest.name}」に ui.button スコープがありません`,
+        record.manifest.name,
+      );
+      return;
+    }
+    let running = this.#running.get(extId);
+    if (!running) {
+      if (!record.enabled) {
+        this.#ui.toast(`拡張機能「${record.manifest.name}」は無効です`, record.manifest.name);
+        return;
+      }
+      // Start failed earlier or was stopped: retry once, queue the click.
+      this.#startOne(record);
+      running = this.#running.get(extId);
+      if (!running) return; // #startOne already toasted the failure
+    }
+    if (running.ready) {
+      this.#sendEvent(extId, "button.clicked", { buttonId, context });
+      return;
+    }
+    // Guest document still loading (or never ran): queue briefly, then
+    // surface the failure instead of silently dropping the click.
+    const timer = setTimeout(() => {
+      const current = this.#running.get(extId);
+      if (current) {
+        current.pendingClicks = current.pendingClicks.filter((p) => p.timer !== timer);
+      }
+      this.#ui.toast(
+        `拡張機能「${record.manifest.name}」が応答しません。設定 > 拡張機能で再起動・再インストールしてください`,
+        record.manifest.name,
+      );
+    }, 5000);
+    running.pendingClicks.push({ buttonId, context, timer });
+  }
+
+  /** Whether the guest document of an extension accepted its port. */
+  isGuestReady(id: string): boolean {
+    return this.#running.get(id)?.ready ?? false;
+  }
+
+  /**
+   * Update installed bundled extensions to the shipped versions.
+   * Only records installed from the bundled set, only when the shipped
+   * manifest is newer and its scopes are a subset of the approved
+   * scopes (no silent scope expansion); enabled state and options are
+   * preserved by install(). Returns the updated extension ids.
+   */
+  async updateBundled(
+    bundled: { id: string; files: Record<string, string> }[],
+  ): Promise<string[]> {
+    const encoder = new TextEncoder();
+    const updated: string[] = [];
+    for (const entry of bundled) {
+      const existing = this.#records.get(entry.id);
+      if (!existing?.bundled) continue;
+      const files = Object.fromEntries(
+        Object.entries(entry.files).map(([path, text]) => [path, encoder.encode(text)]),
+      );
+      let manifest;
+      try {
+        manifest = parseManifest(files);
+      } catch {
+        continue;
+      }
+      if (compareVersions(manifest.version, existing.manifest.version) <= 0) continue;
+      if (!manifest.scopes.every((scope) => existing.manifest.scopes.includes(scope))) {
+        continue; // scope expansion needs manual re-approval
+      }
+      await this.install(files, { bundled: true });
+      updated.push(entry.id);
+    }
+    return updated;
   }
 
   /** Buttons declared by enabled extensions for a location. */
@@ -1036,4 +1158,15 @@ export function validateTabsVisibility(value: unknown): Record<string, boolean> 
     out[key] = raw;
   }
   return out;
+}
+
+/** Numeric dotted-version compare: >0 when a is newer than b. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split(".").map((v) => Number.parseInt(v, 10) || 0);
+  const pb = b.split(".").map((v) => Number.parseInt(v, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff) return diff;
+  }
+  return 0;
 }

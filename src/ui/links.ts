@@ -13,6 +13,7 @@
 // message/postback actions stay unsent (existing policy).
 
 import { navigate } from "./router";
+import { tt } from "./format";
 
 export interface LiffLaunch {
   liffId: string;
@@ -139,7 +140,7 @@ function resolveLineUri(url: URL): LinkAction {
       return unsupported("通話・ライブ");
     case "calendar":
     case "moa":
-      return unsupported(host === "calendar" ? "カレンダー" : "アルバム");
+      return unsupported(host === "calendar" ? tt("access.chat.search.calendar", "カレンダー") : tt("chat.inputbar.msg.album", "アルバム"));
     case "ai":
     case "ai_common":
     case "ai-friends":
@@ -149,7 +150,7 @@ function resolveLineUri(url: URL): LinkAction {
     case "oc":
     case "lc":
     case "oamessage":
-      return unsupported("公式アカウント");
+      return unsupported(tt("desktop.chatfolder.tab.officialaccounts", "公式アカウント"));
     case "friend":
       return { kind: "route", path: "#/friends" };
     case "chat":
@@ -168,7 +169,7 @@ function resolveLineUri(url: URL): LinkAction {
         case "chat": return { kind: "route", path: "#/chats" };
         case "addFriends": return { kind: "route", path: "#/addFriend" };
         case "more": return { kind: "route", path: "#/settings/basic" };
-        case "call": return unsupported("通話");
+        case "call": return unsupported(tt("setting.tab.voip", "通話"));
         default: return unsupported(`nv/${a ?? ""}`);
       }
     }
@@ -190,7 +191,7 @@ function resolveLineUri(url: URL): LinkAction {
         }
         return notice("グループ招待リンクの受付は未対応です（自動参加はしません）");
       }
-      return unsupported("友だち追加");
+      return unsupported(tt("menu.menubar.friend.addFriend", "友だち追加"));
     }
     case "square": {
       const chatMid = param("squareChatMid") ?? param("chatMid");
@@ -241,7 +242,7 @@ function resolveLineUri(url: URL): LinkAction {
         // Official web shop page; user-initiated https navigation.
         return { kind: "external", href: `https://line.me/S/sticker/${id}` };
       }
-      return unsupported("スタンプショップ");
+      return unsupported(tt("sticker.btn.openWebStore", "スタンプショップ"));
     }
     case "emoji":
       return unsupported("絵文字ショップ");

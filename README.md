@@ -19,18 +19,18 @@ Chrome拡張版も同じUI/adapterを共通化する。
 - `extension/`, `scripts/build-extension.mjs` — MV3拡張版
 - `public/i18n/` — 公式拡張の言語パック12言語（流用、ja/en組込・他lazy load）
 
-## Square / ノート（linejs-app独自追加）
+## オープンチャット / ノート（linejs-app独自追加）
 
-公式Chrome拡張にはSquareもノートも無い。以下はlinejs-app独自の追加。
+公式Chrome拡張にはオープンチャットもノートも無い。以下はlinejs-app独自の追加。
 
-- Square: タブ `#/squares` → Square一覧 → SquareChat一覧 →
+- オープンチャット: タブ `#/squares` → オープンチャット一覧 → オープンチャットのチャット一覧 →
   トークルーム（履歴・テキスト送信・既読・リアクション・送信取消・
-  スタンプ。既存TalkRoomを再利用し、SquareChatのメンバー名で送信者表示）。
+  スタンプ。既存TalkRoomを再利用し、オープンチャットのチャットのメンバー名で送信者表示）。
   adapterは既存の `listSquares` / `listSquareChats` / `listSquareMembers` /
   `listSquareMessages` / `sendSquareText` を使い、汎用の
   `sendText` / `markRead` / `react` / `unsend` はsquareChatMid
-  （m/t始まり）でSquare分岐する。
-- ノート: グループトークルームとSquareChatのヘッダ「📝 ノート」から
+  （m/t始まり）でオープンチャット分岐する。
+- ノート: グループトークルームとオープンチャットのチャットのヘッダ「📝 ノート」から
   `#/notes/group/:chatMid` / `#/notes/square/:squareChatMid` へ。
   一覧→閲覧→作成/編集/削除（自分のノートのみ）、コメント、いいね。
   adapter契約は `listNotes(scope)` / `getNote` / `createNote` /
@@ -41,7 +41,7 @@ Chrome拡張版も同じUI/adapterを共通化する。
   `listGroupNotes` / `getGroupNote` / `createGroupNote` /
   `updateGroupNote` / `deleteGroupNote` / `listGroupNoteComments` /
   `createGroupNoteComment` / `likeGroupNote` / `unlikeGroupNote` と
-  Square版 `listSquareNotes` 等。将来linejs本体へPRできる形で
+  オープンチャット版 `listSquareNotes` 等。将来linejs本体へPRできる形で
   browser-standardブランチに置いた）。app側
   `src/backend/linejs/note.ts` はNoteDto（本文textのみ）への薄い
   アダプタのみで、エンドポイント・ヘッダ・body形は持たない。
@@ -62,10 +62,10 @@ Chrome拡張版も同じUI/adapterを共通化する。
   未検証。author/いいね数/コメント数のフィールド名も未検証
   （緩い正規化で複数表記を許容）。
 - ノートにタイトル概念は無い（2026-12-21廃止）: DTO・UIとも
-  本文textのみ。一覧は本文の先頭行を見出し表示する。Squareの
+  本文textのみ。一覧は本文の先頭行を見出し表示する。オープンチャットの
   wire title/bodyが返る場合は本文へ統合して表示し、作成時は
   title空・body=本文で送る。
-- Squareノートはvylineでも未実装で裏付けが無いため、従来の
+- オープンチャットノートはvylineでも未実装で裏付けが無いため、従来の
   `/sn` + SQUARE_NOTE `1657618623` + `chatMid` 形式をlinejs側に
   移しただけで**実サーバー未検証のまま**（channelAccessToken
   抽出だけグループと共通）。
@@ -187,14 +187,14 @@ CRXのインストール（proof-missingについて）: 生成CRXは開発者�
 
 ## 2026-12-20 追加（v0.2.0）
 
-- **Square一覧は fetchMyEvents ベース**: 実サーバーで
+- **オープンチャット一覧は fetchMyEvents ベース**: 実サーバーで
   `getJoinedSquareChats()` が機能しない（ユーザー実測）ため、
   `getJoinedSquares` / `getJoinedSquareChats` は両方とも廃止し
   （fallbackも無し）、token無し `fetchMyEvents` のbootstrap drain
   （`NOTIFIED_CREATE_SQUARE_MEMBER` / `NOTIFIED_CREATE_SQUARE_CHAT_MEMBER`
   等を畳み込む。linejs本体の `Client.fetchJoinedSquareChats` も同じ方式）
   + syncToken永続化 + 3秒poll統合（`src/backend/linejs/square-sync.ts`）で
-  参加中Square/SquareChat一覧を再構成する。実サーバー単発検証
+  参加中オープンチャット/オープンチャットのチャット一覧を再構成する。実サーバー単発検証
   （2026-12-20、IOSIPAD legacy-opaque）: fetchMyEvents成功32件
   （NOTIFIED_CREATE_SQUARE_MEMBER 13 / NOTIFIED_CREATE_SQUARE_CHAT_MEMBER
   19、syncTokenあり、continuationToken/subscriptionなし）。
@@ -202,17 +202,17 @@ CRXのインストール（proof-missingについて）: 生成CRXは開発者�
   成功13件。**イベントの全種別・payload詳細は未検証**。
 - **Talk一覧ソート切替**: 未読順（既定、未読数降順→ピン留め→最終更新降順）/
   最終更新順 / 未読のみ。一覧画面で切替、localStorageに永続化。
-  Square一覧は対象外。
+  オープンチャット一覧は対象外。
 - **仮想リスト**: メッセージ一覧・トークリスト・友だちリストは
   可視範囲+overscanのみDOM描画（高さ推定+ResizeObserver実測、
   prepend時のスクロール位置維持、最下部追従）。QA計測:
   チャット300件超でDOM行16、メッセージ3000件超でDOM項目31。
 - **履歴遡り**: 上スクロールで自動追加読み込み（Talk:
-  `getPreviousMessagesV2WithRequest`、Square:
+  `getPreviousMessagesV2WithRequest`、オープンチャット:
   `fetchSquareChatEvents` BACKWARD）。重複排除・終端表示・
   失敗時リトライ付き。**実サーバーの取得可能範囲・件数制限は未検証**。
 - **メンション/replacee**: `contentMetadata` の MENTION / REPLACE を
-  linejs `getTextDecorations` と同じ意味論で解釈（E2EE復号後・Square含む）。
+  linejs `getTextDecorations` と同じ意味論で解釈（E2EE復号後・オープンチャット含む）。
   自分宛メンション強調、タップで名前表示、LINE絵文字は画像置換。
   送信側は `@` 入力補完（メンバー候補）+ MENTION metadata生成。
 - **Flex Message**: 既存ライブラリ `line-flex-message-preview`
@@ -239,7 +239,7 @@ CRXのインストール（proof-missingについて）: 生成CRXは開発者�
 - **公式UI資産の流用**（出所: 抽出済み公式LINE Chrome拡張
   `~/workspace/line-chrome-ext-analysis/ext/`）:
   - アイコンSVG: バンドル `static/js/main.js` 内laiconアイコンセットから
-    パスデータ抽出（友だち=LarUsers、トーク=LarChat、Square=LabsLineOpenchat、
+    パスデータ抽出（友だち=LarUsers、トーク=LarChat、オープンチャット=LabsLineOpenchat、
     友だち追加=LarUserPlus、設定=LarGear、ノート=LarNote、絵文字=LarSmile、
     送信=LarPaperPlane、検索=LarSearch、ピン=LarPin、戻る=LarChevronLeft、
     メニュー=LarEllipsisHorizontal、閉じる=LarTimes、鍵=LarLock、
@@ -286,7 +286,7 @@ GNB、新着ジャンプ等）で、互換を壊す変更は無いため。
   tooltip（`data-tooltip`）、未読バッジ、下部に設定+自分の
   プロフィール。スマホ（≤760px）は現行の下部タブバー（ラベル表示）
   を維持する。
-- **トーク/友だち/Square一覧**: 公式 `chatlistItem` /
+- **トーク/友だち/オープンチャット一覧**: 公式 `chatlistItem` /
   `friendlistItem` 様式（thumbnail + info + title_box/name_box +
   description + date + 未読バッジ）。ピン留め、メンバー数、
   通知オフ（グループは `Chat.notificationDisabled` を
@@ -321,7 +321,7 @@ GNB、新着ジャンプ等）で、互換を壊す変更は無いため。
 - **アクセシビリティ/属性**: aria-label/role（dialog/log/tablist等）
   を拡充し、メッセージ行に `data-message-id`/`data-mid`、一覧行・
   アバター・プロフィールに `data-mid` を付与。focus-visible表示追加。
-- 独自機能（Square、ノート、拡張基盤・同梱拡張、スマホ折りたたみ、
+- 独自機能（オープンチャット、ノート、拡張基盤・同梱拡張、スマホ折りたたみ、
   仮想リスト、ソート切替、スタンプ/絵文字、Flex、mention/replacee、
   履歴遡り、既読ユーザー等）は維持し、公式に無い画面も同じ
   トークン・部品様式に統一した。
@@ -345,14 +345,14 @@ minor bumpの理由はOBSメディア送受信と拡張版の直接通信とい�
 
 - **OBSメディア送受信**: 添付ボタン・ドラッグ&ドロップ・貼り付けから
   画像/動画/音声/ファイルを送信（確認モーダル、進捗表示、キャンセル）。
-  Talk/Square両対応。画像はインライン自動表示、動画/音声は
+  Talk/オープンチャット両対応。画像はインライン自動表示、動画/音声は
   タップで読み込み再生、メディアビューアでも再生・ダウンロード可能。
 - **OBS E2EE**: Talk 1:1/グループはlinejsの `uploadMediaByE2EE` /
   `downloadMediaByE2EE` を使用。keyMaterialで暗号化した暗号文
   （+preview/hash sidecar）だけがOBSへ上がり、keyMaterialはE2EE
   メッセージのchunks内を流れる。平文はOBSに上がらない
   （legy-mock-proxy相手に暗号文保存・復号往復をQA確認）。
-  Square/ルームは平文OBS（reqseq / 予約ID方式）。
+  オープンチャット/ルームは平文OBS（reqseq / 予約ID方式）。
 - **Chrome拡張版はLEGY系も直接通信**: `host_permissions` で
   legy/legy-jp/legy-backup、gf（LEGY /enc）、gw（ノート系）、
   OBS、stickershop/profile CDNへCORSなしで直接fetchする。
@@ -373,12 +373,12 @@ minor bumpの理由はOBSメディア送受信と拡張版の直接通信とい�
   動作するのを防ぐため）。`line.me/R/*`・`/S/sticker/*`・`/ti/*`
   形式も正規化する。
 - **Talk受信fallback**: LEGY pusher（/PUSH）が届かない環境向けに
-  /SYNC4ポーリングを追加（SquareのfetchMyEvents fallbackと同様）。
+  /SYNC4ポーリングを追加（オープンチャットのfetchMyEvents fallbackと同様）。
 - **ブックマークレット版は従来通り**: 同一オリジンRPC前提、
   obsMode既定disabled（自前proxyのみ）、device既定IOSIPAD、
   direct選択不可・CORS警告あり。
 - **実サーバー未検証**: OBSの実仕様（大容量上限、encrypted access
-  token要否、Square reqseqの実挙動）、legy-jp/enc受理、
+  token要否、オープンチャット reqseqの実挙動）、legy-jp/enc受理、
   実Chromeでの拡張動作・ホスト権限プロンプト。
 
 ## 2026-12-20 追加（v0.5.0）
@@ -490,7 +490,7 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   無効化・削除で消える。`ui.tabs` とは別権限。
 - **拡張リアクション（PaidReaction、Talk限定）**: 受信はsticon画像表示、
   送信はメッセージ操作メニューから保有LINE絵文字でリアクション、
-  取り消しは cancelReaction。Squareでは出さない。
+  取り消しは cancelReaction。オープンチャットでは出さない。
 - **複合スタンプ（スタンプアレンジ、最大6個、Talk限定）**:
   キャンバス配置UI（ドラッグ移動・拡縮・回転スライダー、スマホ操作）、
   availableForCombinationSticker/useType（SAME_PACKAGE制限）で対象制限、
@@ -521,10 +521,10 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   ボタンを置き、そこからLINE絵文字リアクションピッカーを開く
   （従来の「LINE絵文字でリアクション」ボタンは廃止）。
 - **push/SYNC4毎秒リクエストのバグ修正**: 原因はpush接続がすぐ
-  切れる環境で固定約4秒再接続+Talk SYNC4 3秒poll+Square 3秒pollが
+  切れる環境で固定約4秒再接続+Talk SYNC4 3秒poll+オープンチャット 3秒pollが
   重なり毎秒交互に見えたこと。linejs側push再接続を指数バックオフ
   （4秒→最大120秒、30秒以上生存でリセット）、アプリ側Talk再起動も
-  指数バックオフ（5秒→60秒）、SYNC4/Square pollを10秒間隔・
+  指数バックオフ（5秒→60秒）、SYNC4/オープンチャット pollを10秒間隔・
   エラー時30秒に変更。pushが壊れた環境では受信遅延最大約10秒。
 - **LEGY宛先をlegyホストに統一**: gf.line.naver.jp/encをやめ、
   RPCホスト同一ホストの/encを既定にした（legyEndpoint空=追従。
@@ -588,23 +588,23 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   次を送る前に前をabort、初期化・読み取りはsingle-flight、
   停止/再開はgeneration管理に修正。再接続バックオフ
   （4秒→最大120秒）は維持。
-- **常時poll廃止（PUSH主体）**: SYNC4常時pollとSquare
+- **常時poll廃止（PUSH主体）**: SYNC4常時pollとオープンチャット
   `fetchMyEvents`常時pollを削除。原本linejs/APK同様、PUSH主体＋
   再接続・サインオンsyncでの欠落補完。代替経路を残すのは
   ローカルmock endpointのみ（plain HTTPではPUSHのstreaming
   request bodyがChromeで送れないため）で、その場合もpollは
-  push切断を検知している間だけ。Square一覧の初期構築に使う
+  push切断を検知している間だけ。オープンチャット一覧の初期構築に使う
   `fetchMyEvents` は起動時1回のみ（`getJoinedSquareChats` が
   実サーバーで使えないため）。フォールバックでdeprecated/別APIを
   多用しない方針に沿う。
-- **Squareアイコン**: `profileImageObsHash` / `chatImageObsHash` /
+- **オープンチャットアイコン**: `profileImageObsHash` / `chatImageObsHash` /
   メンバー画像hashを `https://profile.line-scdn.net/<hash>`
   （APK `ar8/b.h`、認証ヘッダ無し）として一覧・ルームヘッダに表示。
   取得失敗時はイニシャル表示。実サーバーでの取得可否は未検証。
 - **並び順をAPKに合わせた**: Talk未読順はピン留め→メンション→
   未読→既読（各最終メッセージ時刻降順）、最終更新順はピン＋時刻。
-  SquareChatはピン＋最終メッセージ時刻降順（未読数は順序に
-  影響しない）。Square履歴は `fetchSquareChatEvents`
+  オープンチャットのチャットはピン＋最終メッセージ時刻降順（未読数は順序に
+  影響しない）。オープンチャット履歴は `fetchSquareChatEvents`
   limit 50 / BACKWARD / syncTokenカーソル（APKの履歴遡り既定と
   一致、`continuationToken` は送らない）。
 - **メディアUIを公式拡張に合わせた**: 常時「表示/ダウンロード」
@@ -619,13 +619,13 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   ダウンロードオーバーレイ（タップ代替）。
 - **メディア下部アクション行「保存 | 名前を付けて保存 | 転送」**:
   名前を付けて保存は `showSaveFilePicker` 優先、無ければ名前入力。
-  転送は送信先トーク/Square選択。転送は公式拡張のような
+  転送は送信先トーク/オープンチャット選択。転送は公式拡張のような
   サーバー側コピー（`copyForMessage`）ではなく、メディア本体を
   ダウンロードして送信先へ再アップロードする代替経路です。
   linejsに `copyForMessage` 相当が無く、legy直接の同等
   エンドポイントも未確認のためです（実サーバー未検証）。
   E2EEトーク宛ては復号後に宛先向けに再暗号化して送信します。
-  公式拡張に無いSquare宛て転送も、この経路で送信できます。
+  公式拡張に無いオープンチャット宛て転送も、この経路で送信できます。
 - **ログのconsole.log出力**: 設定 > ログに「console.logへ出力」
   トグル（既定OFF、永続化）。ONの間、捕捉ログ（マスク済み）を
   console.logにも出す。自分の出力を再捕捉しない。
@@ -647,7 +647,7 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   `base.timeline` の型付きメソッドとして実装（approve
   フォールバック・401再発行込み）。app側は本文textのみのDTOへの
   薄いアダプタのみ（v0.8.6でタイトル概念自体を廃止）。
-  Squareノートもlinejs側へ移したが形式は従来通りで未検証。
+  オープンチャットノートもlinejs側へ移したが形式は従来通りで未検証。
   legy-mock-proxyのノートAPIも実形式に更新（v0.5.4）。
 - **OBS暗号化アクセストークンをlinejsへ移設**: ttl解析・
   キャッシュ・ttl手前再発行・単一飛行・staleフォールバックと、
@@ -679,11 +679,50 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   追随変更は不要だった。
 - **ノートのタイトル廃止**: DTO・作成/編集UI・一覧/詳細表示・
   MockBackend・拡張API（`note.create/update` のinputは `{text}`）
-  からタイトル概念を除去し、本文のみにした。Squareノートも同様。
+  からタイトル概念を除去し、本文のみにした。オープンチャットノートも同様。
 - **WebCrypto必須**: `crypto.subtle` が無い環境（非セキュア
   コンテキスト、Node.js 19未満）では該当操作が明示的なエラーで
   失敗する。ブックマークレット（legy-jpはHTTPS）・拡張・
   Node.js 19+はいずれも満たす。
+
+## 2026-12-21 追加（v0.8.7）
+
+- **ユーザー/トーク/オープンチャット右クリック操作オーバーレイ**:
+  友だち・トーク・オープンチャット/チャット行の右クリックで
+  操作メニューを表示（対象名ヘッダ、Esc/外側クリックで閉じる）。
+  拡張機能ボタンもこの中に出る（従来の行内ボタンは廃止）。
+  既存APIで実行できる操作のみ（開く、既読、ノート、midコピー、
+  お気に入り等）。ブロック/ピン/通知/退出は対応APIが無いため出さない。
+- **同梱拡張ボタン不作動の修正**: 原因はMV3拡張ページのCSP
+  （`script-src 'self'`）がsrcdoc panel/blob Workerのinline scriptを
+  止めていたこと。sandbox page（`ext-sandbox.html`）経由で
+  panel/Worker文書をblob化して実行する形に変更。guest-readyまで
+  クリックをキューし、無応答時はトースト表示。同梱拡張は
+  versionが新しくscopeが増えていない場合に自動更新。
+- **リプライ表示を公式形式へ**: 引用と本文を1吹き出しに統合、
+  引用クリックで元メッセージへジャンプ+shake、「元のメッセージに
+  戻る」バー、ダブルクリックでリプライ開始、入力欄上プレビュー帯。
+  relationはテキストとスタンプ送信のみ。
+- **イベント描画とgetMessageBoxes**: 初期ロードとイベントの競合で
+  受信メッセージが消える問題を修正。getMessageBoxesは初回同期のみ
+  取得し、以後はevent差分更新（未読・最終メッセージ実オブジェクト・
+  lastDeliveredMessageId）。一覧の最終メッセージは実message
+  オブジェクト保持に変更し、降順表示と1行省略表示を修正。
+- **Keepメモ**: 自分自身のmidのトーク名を「Keepメモ」に統一。
+- **Unicode絵文字選択を削除**: 絵文字ピッカーはLINE絵文字のみ。
+- **所持sticon/sticker詳細修正**: getProductByVersion実形状
+  （ProductDetail fid95 productProperty unionのstickerIds/sticonIds）
+  を読むよう修正。mockも実形状化（legy-mock-proxy v0.5.6）。
+- **オープンチャット履歴修正**: 初期取得はdirectionなしで最新50件、
+  過去はBACKWARD+先頭syncToken（実測確定）。linejsに
+  fetchSquareChatEventsのinclusive/continuationToken/fetchType追加。
+- **オープンチャット表記・未読分離・アイコン**: 表示表記を
+  「Square」から「オープンチャット」へ（内部名・URLは互換維持）。
+  未読バッジ/通知をトークとオープンチャットで分離。obsアイコン
+  hashが永続化再開で入らなかった問題を修正。
+- **プロフィールからトークへ**: プロフィール表示にトークボタン追加。
+- **i18nキー化**: 資産ja値と完全一致する表示文字列167箇所・79種を
+  tt(key, fallback)化。オープンチャット表記もキー使用。
 
 ## 既知の制限
 
@@ -713,9 +752,9 @@ LIFF権限・カスタムタブ・生thrift表示・ログ確認）と拡張リ�
   インライン表示・ビューア再生・ダウンロード対応（v0.4.0）。
   E2EEメディアは全体をメモリに載せて暗号化/復号するため、
   巨大ファイルではメモリ使用量が増える。
-- Squareノートは実サーバー未検証。グループノートは一覧のみ
+- オープンチャットノートは実サーバー未検証。グループノートは一覧のみ
   実測済みで、作成/編集/削除/いいね/コメントとauthor/件数
-  フィールド名は未検証（上記）。Square履歴は
+  フィールド名は未検証（上記）。オープンチャット履歴は
   `fetchSquareChatEvents` のBACKWARD走査で、実サーバーでの
   ページング挙動も未確認。
 - LTSM sandboxはしない。E2EEはlinejsバックエンド担当。

@@ -174,7 +174,7 @@ async function installBundled(page, name) {
     });
     await page.waitForTimeout(500);
     const railText = await page.locator(".rail").innerText();
-    check("tab-manager hides Square tab", !railText.includes("Square"), railText.replace(/\n/g, " "));
+    check("tab-manager hides オープンチャット tab", !railText.includes("オープンチャット"), railText.replace(/\n/g, " "));
     await page.evaluate(async () => {
       await window.__lineextHost.setOption("tab-manager", "showSquares", true);
     });
@@ -261,7 +261,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 800 }
     // Square + notes reachable.
     await page.evaluate(() => { location.hash = "#/squares"; });
     await page.waitForSelector(".list-pane");
-    check(`${tag}: square list`, (await page.locator(".list-pane").innerText()).includes("Square"));
+    check(`${tag}: square list`, (await page.locator(".list-pane").innerText()).includes("オープンチャット"));
     await page.evaluate(() => { location.hash = "#/notes/group/c-group-dev"; });
     await page.waitForSelector(".notes-page", { timeout: 10000 });
     check(`${tag}: notes page`, true);

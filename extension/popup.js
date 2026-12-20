@@ -1,11 +1,18 @@
-// Action popup: shows unread count / login / sync state from the
+// Action popup: shows Talk / オープンチャット unread counts (kept
+// separate, never summed), login / sync state from the
 // service worker (which asks the app tab when one is open, else uses
 // the last reported state), and dispatches button actions to it.
 const $ = (id) => document.getElementById(id);
-let state = { unread: 0, loggedIn: false, syncStopped: false, appTabOpen: false };
+let state = { unreadTalk: 0, unreadSquare: 0, loggedIn: false, syncStopped: false, appTabOpen: false };
 
 function render() {
-  $("unread").innerHTML = `未読 <b>${state.unread > 999 ? "999+" : state.unread}</b> 件`;
+  // Legacy state without the split counts: show its total as Talk
+  // until the app tab reports (the worker migrates the same way).
+  const talk = state.unreadTalk ?? state.unread ?? 0;
+  const square = state.unreadSquare ?? 0;
+  const fmt = (n) => (n > 999 ? "999+" : n);
+  $("unread").innerHTML =
+    `トーク <b>${fmt(talk)}</b> 件 / オープンチャット <b>${fmt(square)}</b> 件`;
   const parts = [state.loggedIn ? "ログイン中" : "未ログイン"];
   parts.push(state.syncStopped ? "同期停止中" : "同期中");
   if (!state.appTabOpen) parts.push("アプリタブ未起動（最後の状態）");
@@ -28,7 +35,7 @@ async function act(action) {
     const res = await chrome.runtime.sendMessage({ type: "linejs-app:popup-action", action });
     if (res?.state) state = { ...state, ...res.state };
   } catch { /* ignore */ }
-  if (action === "talk" || action === "settings" || action === "auth") {
+  if (action === "talk" || action === "square" || action === "settings" || action === "auth") {
     window.close();
     return;
   }
@@ -36,6 +43,7 @@ async function act(action) {
 }
 
 $("talk").addEventListener("click", () => void act("talk"));
+$("square").addEventListener("click", () => void act("square"));
 $("settings").addEventListener("click", () => void act("settings"));
 $("sync").addEventListener("click", () => void act(state.syncStopped ? "resume" : "stop"));
 $("auth").addEventListener("click", () => void act(state.loggedIn ? "logout" : "login"));

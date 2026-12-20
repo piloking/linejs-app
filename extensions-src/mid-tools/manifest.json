@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "mid-tools",
   "name": "midコピー / mid検索",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "midをコピーしたり、midでユーザーを検索します（K2ge3Air同梱）",
   "author": "piloking",
   "ui": {

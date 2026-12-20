@@ -14,9 +14,16 @@
 // addition is the 保存 | 名前を付けて保存 | 転送 text-link row under
 // each media message (user request 2026-12-21, desktop-LINE style).
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ChatDto, LineBackend, MessageDto, SquareChatDto, SquareDto } from "../backend/types";
+import {
+  chatLastMessageAt,
+  type ChatDto,
+  type LineBackend,
+  type MessageDto,
+  type SquareChatDto,
+  type SquareDto,
+} from "../backend/types";
 import { Avatar, PopupShell } from "./components";
-import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay } from "./format";
+import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay, tt } from "./format";
 import { Icon } from "./icons";
 
 interface CachedMedia {
@@ -107,9 +114,9 @@ function useMediaBlob(backend: LineBackend, message: MessageDto, auto: boolean) 
   return { state, load: () => setAttempt((n) => n + 1) };
 }
 
-const KIND_LABEL: Record<string, string> = {
-  image: "画像", video: "動画", audio: "音声", file: "ファイル",
-};
+const KIND_LABEL = (): Record<string, string> => ({
+  image: tt("chat.popup.btn.pasteAsImage", "画像"), video: tt("chat.video.tooltip", "動画"), audio: tt("chat.audio.tooltip", "音声"), file: tt("common.label.file", "ファイル"),
+});
 
 export const MEDIA_KINDS = ["image", "video", "audio", "file"];
 
@@ -167,7 +174,7 @@ function SelectionOverlay({ selection }: { selection?: MediaSelection }) {
 }
 
 const selectLabel = (selection: MediaSelection | undefined, label: string): string =>
-  selection ? `${label}を${selection.selected ? "選択解除" : "選択"}` : label;
+  selection ? `${label}を${selection.selected ? "選択解除" : tt("capture.tool.select", "選択")}` : label;
 
 // ---- save / save-as / forward helpers ----
 
@@ -183,7 +190,7 @@ export function defaultMediaFileName(m: MessageDto, blob?: Blob): string {
   const name = m.media?.fileName?.trim();
   if (name) return name;
   const ext = (blob && MIME_EXT[blob.type]) || "";
-  return `${KIND_LABEL[m.kind] ?? "media"}-${m.id}${ext}`;
+  return `${KIND_LABEL()[m.kind] ?? "media"}-${m.id}${ext}`;
 }
 
 function triggerDownload(href: string, fileName: string): void {
@@ -237,7 +244,7 @@ export async function saveMediaAs(
     handle = await picker({
       suggestedName,
       ...(blob.type && ext
-        ? { types: [{ description: KIND_LABEL[m.kind] ?? "ファイル", accept: { [blob.type]: [ext] } }] }
+        ? { types: [{ description: KIND_LABEL()[m.kind] ?? tt("common.label.file", "ファイル"), accept: { [blob.type]: [ext] } }] }
         : {}),
     });
   } catch (e) {
@@ -291,11 +298,11 @@ export function MediaActionRow({
 }) {
   return (
     <span class="media-action-row">
-      <button type="button" class="media-action-link" onClick={() => actions.onSave(messages)}>保存</button>
+      <button type="button" class="media-action-link" onClick={() => actions.onSave(messages)}>{tt("common.btn.save", "保存")}</button>
       <span class="media-action-sep" aria-hidden="true">|</span>
-      <button type="button" class="media-action-link" onClick={() => actions.onSaveAs(messages)}>名前を付けて保存</button>
+      <button type="button" class="media-action-link" onClick={() => actions.onSaveAs(messages)}>{tt("common.menu.saveAs", "名前を付けて保存")}</button>
       <span class="media-action-sep" aria-hidden="true">|</span>
-      <button type="button" class="media-action-link" onClick={() => actions.onForward(messages)}>転送</button>
+      <button type="button" class="media-action-link" onClick={() => actions.onForward(messages)}>{tt("common.menu.forward", "転送")}</button>
     </span>
   );
 }
@@ -333,7 +340,7 @@ function ImageTile({ backend, message: m, obsEnabled, grouped, selection, onOpen
         <img
           class="media-preview thumbnail"
           src={src}
-          alt={m.media?.fileName ?? "画像"}
+          alt={m.media?.fileName ?? tt("chat.popup.btn.pasteAsImage", "画像")}
           loading="lazy"
           draggable={false}
           referrerPolicy="no-referrer"
@@ -376,11 +383,12 @@ function ImageTile({ backend, message: m, obsEnabled, grouped, selection, onOpen
             class="btn btn-small btn-outline"
             onClick={(e) => { e.stopPropagation(); load(); }}
           >
-            再試行
+            
+            {tt("common.btn.retry", "再試行")}
           </button>
         </>
       ) : (
-        <span class="media-placeholder-reason">読み込み中...</span>
+        <span class="media-placeholder-reason">{tt("common.loading", "読み込み中...")}</span>
       )}
       <SelectionOverlay selection={selection} />
     </span>
@@ -528,7 +536,7 @@ function AudioPlayer({ backend, message: m, obsEnabled, selection }: TileProps) 
           <button
             type="button"
             class="media-select-cover"
-            aria-label={selectLabel(selection, "音声")}
+            aria-label={selectLabel(selection, tt("chat.audio.tooltip", "音声"))}
             aria-pressed={selection.selected}
             onClick={selection.onToggle}
           />
@@ -557,7 +565,7 @@ function AudioPlayer({ backend, message: m, obsEnabled, selection }: TileProps) 
       {state.status === "error" && (
         <span class="media-note" role="alert">
           音声を取得できませんでした: {state.message}{" "}
-          <button type="button" class="btn btn-small btn-outline" onClick={load}>再試行</button>
+          <button type="button" class="btn btn-small btn-outline" onClick={load}>{tt("common.btn.retry", "再試行")}</button>
         </span>
       )}
     </span>
@@ -583,7 +591,7 @@ function FileCard({ message: m, obsEnabled, selection, onOpenViewer, onDownload 
         {ext ? <span class="media-file-ext">{ext.slice(0, 4)}</span> : <Icon name="sendFile" size={26} />}
       </span>
       <span class="media-file-info info">
-        <span class="media-file-name name">{m.media?.fileName ?? "ファイル"}</span>
+        <span class="media-file-name name">{m.media?.fileName ?? tt("common.label.file", "ファイル")}</span>
         {meta && <span class="media-file-size size">{meta}</span>}
         {!obsEnabled && <span class="media-file-size">OBS無効のため取得できません</span>}
       </span>
@@ -595,7 +603,8 @@ function FileCard({ message: m, obsEnabled, selection, onOpenViewer, onDownload 
       {obsEnabled && !selection && (
         <span class="media-file-download-overlay button-download" aria-hidden="true">
           <span class="media-file-download-icon">↓</span>
-          ダウンロード
+          
+          {tt("keep.label.download", "ダウンロード")}
         </span>
       )}
       <SelectionOverlay selection={selection} />
@@ -646,11 +655,11 @@ export function MediaStage({ backend, message: m, obsEnabled }: StageProps) {
   const { state, load } = useMediaBlob(backend, m, auto);
 
   if (m.kind === "sticker" && m.sticker) {
-    return <img class="media-stage-img" src={m.sticker.imageUrl} alt="スタンプ" referrerPolicy="no-referrer" />;
+    return <img class="media-stage-img" src={m.sticker.imageUrl} alt={tt("chat.btn.sticker", "スタンプ")} referrerPolicy="no-referrer" />;
   }
   if (state.status === "ready") {
     if (m.kind === "image") {
-      return <img class="media-stage-img" src={state.url} alt={m.media?.fileName ?? "画像"} />;
+      return <img class="media-stage-img" src={state.url} alt={m.media?.fileName ?? tt("chat.popup.btn.pasteAsImage", "画像")} />;
     }
     if (m.kind === "video") {
       return <video class="media-stage-video" src={state.url} controls autoPlay playsInline />;
@@ -660,12 +669,12 @@ export function MediaStage({ backend, message: m, obsEnabled }: StageProps) {
     }
   }
   if (m.media?.previewUrl && state.status !== "error") {
-    return <img class="media-stage-img" src={m.media.previewUrl} alt={m.media.fileName ?? "画像"} referrerPolicy="no-referrer" />;
+    return <img class="media-stage-img" src={m.media.previewUrl} alt={m.media.fileName ?? tt("chat.popup.btn.pasteAsImage", "画像")} referrerPolicy="no-referrer" />;
   }
   return (
     <div class="media-stage-placeholder">
       <Icon name="mediaDefault" size={48} />
-      <strong>{KIND_LABEL[m.kind] ?? m.kind}</strong>
+      <strong>{KIND_LABEL()[m.kind] ?? m.kind}</strong>
       {m.media?.fileName && <span>{m.media.fileName}</span>}
       <span class="muted">
         {[formatSize(m.media?.size), formatDuration(m.media?.durationSec)].filter(Boolean).join(" / ")}
@@ -673,11 +682,11 @@ export function MediaStage({ backend, message: m, obsEnabled }: StageProps) {
       {!obsEnabled ? (
         <span class="muted">OBS無効のためメディア本体を表示できません（設定 &gt; 接続設定で変更できます）</span>
       ) : state.status === "loading" ? (
-        <span class="muted" role="status">読み込み中...</span>
+        <span class="muted" role="status">{tt("common.loading", "読み込み中...")}</span>
       ) : state.status === "error" ? (
         <span class="muted" role="alert">
           メディアを取得できませんでした: {state.message}{" "}
-          <button type="button" class="btn btn-small btn-outline" onClick={load}>再試行</button>
+          <button type="button" class="btn btn-small btn-outline" onClick={load}>{tt("common.btn.retry", "再試行")}</button>
         </span>
       ) : (
         <span class="muted">プレビューはありません。ダウンロードして確認してください。</span>
@@ -745,7 +754,7 @@ export function MediaViewer({ backend, items, index, obsEnabled, nameOf, onClose
           <button
             type="button"
             class="popup-close button-close media-viewer-close"
-            aria-label="閉じる"
+            aria-label={tt("chat.btn.close.tooltip", "閉じる")}
             autoFocus
             onClick={onClose}
           >
@@ -788,7 +797,7 @@ export function MediaViewer({ backend, items, index, obsEnabled, nameOf, onClose
               >
                 {thumb
                   ? <img class="thumbnail" src={thumb} alt="" loading="lazy" draggable={false} referrerPolicy="no-referrer" />
-                  : <span>{KIND_LABEL[item.kind] ?? item.kind}</span>}
+                  : <span>{KIND_LABEL()[item.kind] ?? item.kind}</span>}
               </button>
             );
           })}
@@ -805,14 +814,15 @@ export function MediaViewer({ backend, items, index, obsEnabled, nameOf, onClose
             ))}
           </div>
           <div class="button-group">
-            <button type="button" class="btn btn-outline button-cancel" onClick={onClose}>閉じる</button>
+            <button type="button" class="btn btn-outline button-cancel" onClick={onClose}>{tt("chat.btn.close.tooltip", "閉じる")}</button>
             {(obsEnabled || current.kind === "sticker") && (
               <button
                 type="button"
                 class="btn btn-primary button-confirm media-download-btn"
                 onClick={() => onDownload(current)}
               >
-                ダウンロード
+                
+                {tt("keep.label.download", "ダウンロード")}
               </button>
             )}
           </div>
@@ -834,28 +844,29 @@ export function SaveAsDialog({
 }) {
   const single = messages.length === 1;
   const [name, setName] = useState(
-    single ? defaultMediaFileName(messages[0]) : "画像",
+    single ? defaultMediaFileName(messages[0]) : tt("chat.popup.btn.pasteAsImage", "画像"),
   );
   return (
     <PopupShell
-      title="名前を付けて保存"
+      title={tt("common.menu.saveAs", "名前を付けて保存")}
       onClose={onClose}
       footer={(
         <>
-          <button type="button" class="btn btn-outline button-cancel" onClick={onClose}>キャンセル</button>
+          <button type="button" class="btn btn-outline button-cancel" onClick={onClose}>{tt("common.btn.cancel", "キャンセル")}</button>
           <button
             type="button"
             class="btn btn-primary button-confirm"
             disabled={!name.trim()}
             onClick={() => onSave(name.trim())}
           >
-            保存
+            
+            {tt("common.btn.save", "保存")}
           </button>
         </>
       )}
     >
       <label class="media-saveas-label">
-        {single ? "ファイル名" : `ファイル名の先頭（${messages.length}件、連番が付きます）`}
+        {single ? tt("viewer.menu.info.name", "ファイル名") : `ファイル名の先頭（${messages.length}件、連番が付きます）`}
         <input
           class="media-saveas-input"
           type="text"
@@ -869,7 +880,7 @@ export function SaveAsDialog({
       </label>
       {!single && (
         <p class="muted media-saveas-note">
-          例: {name.trim() || "画像"}-1.jpg、{name.trim() || "画像"}-2.jpg …
+          例: {name.trim() || tt("chat.popup.btn.pasteAsImage", "画像")}-1.jpg、{name.trim() || tt("chat.popup.btn.pasteAsImage", "画像")}-2.jpg …
         </p>
       )}
     </PopupShell>
@@ -884,6 +895,8 @@ interface ForwardTarget {
   pictureUrl?: string;
   section: "talk" | "square";
   sub?: string;
+  /** Latest activity, from the held last-message object. */
+  lastAt: number;
 }
 
 export function ForwardDialog({
@@ -917,12 +930,14 @@ export function ForwardDialog({
             pictureUrl: c.pictureUrl,
             section: "talk",
             sub: c.type === "group" ? `グループ${c.memberCount != null ? ` ${c.memberCount}人` : ""}` : undefined,
+            lastAt: chatLastMessageAt(c),
           })),
           ...squareChats.map((c: SquareChatDto): ForwardTarget => ({
             mid: c.mid,
             name: c.name,
             section: "square",
             sub: squareName.get(c.squareMid),
+            lastAt: chatLastMessageAt(c),
           })),
         ]);
       } catch (e) {
@@ -937,7 +952,10 @@ export function ForwardDialog({
     (t) => !q || t.name.toLowerCase().includes(q) || (t.sub ?? "").toLowerCase().includes(q),
   );
   const section = (kind: "talk" | "square", label: string) => {
-    const list = visible.filter((t) => t.section === kind);
+    // Newest activity first within each section.
+    const list = visible
+      .filter((t) => t.section === kind)
+      .sort((a, b) => b.lastAt - a.lastAt);
     if (!list.length) return null;
     return (
       <div class="forward-section" key={kind}>
@@ -971,7 +989,7 @@ export function ForwardDialog({
       title={messages.length > 1 ? `${messages.length}件のメディアを転送` : "メディアを転送"}
       onClose={onClose}
       footer={(
-        <button type="button" class="btn btn-outline button-cancel" onClick={onClose}>キャンセル</button>
+        <button type="button" class="btn btn-outline button-cancel" onClick={onClose}>{tt("common.btn.cancel", "キャンセル")}</button>
       )}
     >
       <input
@@ -984,13 +1002,13 @@ export function ForwardDialog({
         onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
       />
       {error && <div class="error-box" role="alert">送信先を取得できませんでした: {error}</div>}
-      {targets === null && !error && <p class="muted" role="status">読み込み中...</p>}
+      {targets === null && !error && <p class="muted" role="status">{tt("common.loading", "読み込み中...")}</p>}
       {targets !== null && visible.length === 0 && (
         <p class="muted">送信先がありません</p>
       )}
       <div class="forward-sections">
-        {section("talk", "トーク")}
-        {section("square", "Square")}
+        {section("talk", tt("menu.menubar.view.chat", "トーク"))}
+        {section("square", tt("menu.menubar.view.openchat", "オープンチャット"))}
       </div>
     </PopupShell>
   );

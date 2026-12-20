@@ -23,7 +23,7 @@ import {
 import { isExtensionRuntime } from "../state/runtime";
 import type { LiffLaunch } from "./links";
 import { PopupShell, Spinner } from "./components";
-import { errText } from "./format";
+import { errText, tt } from "./format";
 
 const BRIDGE_SCRIPT_ID = "linejs-app-liff-bridge";
 const DNR_RULE_ID = 9101;
@@ -340,7 +340,7 @@ export function LiffOverlay({
             {(phase.name === "open" || phase.name === "ready" || phase.name === "starting") &&
               ` / ${phase.origin}`}
           </span>
-          <button type="button" class="btn btn-ghost" onClick={close}>閉じる</button>
+          <button type="button" class="btn btn-ghost" onClick={close}>{tt("chat.btn.close.tooltip", "閉じる")}</button>
         </header>
 
         {phase.name === "confirm" && (
@@ -372,7 +372,7 @@ export function LiffOverlay({
                   外部ブラウザで開く
                 </button>
               )}
-              <button type="button" class="btn" onClick={close}>キャンセル</button>
+              <button type="button" class="btn" onClick={close}>{tt("common.btn.cancel", "キャンセル")}</button>
             </div>
           </div>
         )}
@@ -397,9 +397,10 @@ export function LiffOverlay({
                 class="btn btn-primary"
                 onClick={() => void startDisplay(phase.view, phase.origin)}
               >
-                表示する
+                
+                {tt("chat.label.open", "表示する")}
               </button>
-              <button type="button" class="btn" onClick={close}>キャンセル</button>
+              <button type="button" class="btn" onClick={close}>{tt("common.btn.cancel", "キャンセル")}</button>
             </div>
           </div>
         )}
@@ -439,7 +440,7 @@ export function LiffOverlay({
               <button type="button" class="btn" onClick={() => void issue()}>
                 同意後に再試行
               </button>
-              <button type="button" class="btn" onClick={close}>閉じる</button>
+              <button type="button" class="btn" onClick={close}>{tt("chat.btn.close.tooltip", "閉じる")}</button>
             </div>
           </div>
         )}
@@ -455,7 +456,7 @@ export function LiffOverlay({
               >
                 外部ブラウザで開く
               </button>
-              <button type="button" class="btn" onClick={close}>閉じる</button>
+              <button type="button" class="btn" onClick={close}>{tt("chat.btn.close.tooltip", "閉じる")}</button>
             </div>
           </div>
         )}
@@ -471,7 +472,7 @@ export function LiffOverlay({
             <button type="button" class="btn btn-primary" onClick={() => {
               confirmReq.resolve(true);
               setConfirmReq(null);
-            }}>許可する</button>
+            }}>{tt("call.youtube.popupbutton.allow", "許可する")}</button>
             <button type="button" class="btn" onClick={() => {
               confirmReq.resolve(false);
               setConfirmReq(null);
@@ -553,7 +554,8 @@ function LiffScanDialog({ onResult }: { onResult: (value: string | null) => void
       )}
       <div class="liff-actions">
         <button type="button" class="btn" onClick={() => onResult(null)}>
-          キャンセル
+          
+          {tt("common.btn.cancel", "キャンセル")}
         </button>
       </div>
     </PopupShell>

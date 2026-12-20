@@ -1,8 +1,10 @@
 // Guest SDK source, injected before extension code in both the sandbox
 // iframe (panel) and the Worker. Defines globalThis.lineext.
 //
-// The host transfers a MessagePort via postMessage({kind:"init-port"}).
-// Calls/hooks/events registered before the port arrives are queued.
+// The host transfers a MessagePort via postMessage({kind:"init-port"}),
+// but only after this SDK announces {kind:"guest-listening"} to the
+// parent window (see below). Calls/hooks/events registered before the
+// port arrives are queued.
 
 export const SDK_SOURCE = `
 (() => {
@@ -67,12 +69,28 @@ export const SDK_SOURCE = `
     port.onmessage = onPortMessage;
     if (port.start) port.start();
     for (const msg of queued.splice(0)) port.postMessage(msg);
+    port.postMessage({ kind: "guest-ready" });
   }
   globalThis.addEventListener("message", (event) => {
     if (event.data && event.data.kind === "init-port" && event.ports && event.ports[0]) {
       acceptPort(event.ports[0]);
     }
   });
+  // Announce that the init-port listener above is registered; the host
+  // sends the port only in response to this. It must not use the iframe
+  // load event instead: in the extension sandbox route the sandbox page
+  // posts "sandbox-ready" while it is still parsing (before its load
+  // event), so the host would mistake the sandbox page's own load for
+  // the guest document load, post the port to the sandbox document
+  // (which has no init-port listener), and lose it. Window contexts
+  // only: in a Worker there is no parent (the host posts init-port
+  // directly to the worker, whose message queue holds it until this
+  // listener exists).
+  try {
+    if (globalThis.parent && globalThis.parent !== globalThis) {
+      globalThis.parent.postMessage({ kind: "guest-listening" }, "*");
+    }
+  } catch {}
 
   const api = (method) => (params) => call(method, params);
   globalThis.lineext = {

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>linejs-app extension sandbox</title></head>
+<body>
+<script>
+// MV3 sandbox page (manifest "sandbox.pages"): extension pages run
+// under script-src 'self', which blocks the inline scripts of a
+// srcdoc panel document and blob: Workers. Sandbox pages may run
+// inline script, so the host hands the panel/worker document HTML
+// over postMessage and this page navigates to it as a blob document
+// (inheriting the sandbox CSP). The document itself carries the
+// restrictive panel CSP meta (no network) from buildPanelHtml.
+"use strict";
+addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || data.kind !== "panel-document" || typeof data.html !== "string") return;
+  const url = URL.createObjectURL(new Blob([data.html], { type: "text/html" }));
+  location.replace(url);
+});
+parent.postMessage({ kind: "sandbox-ready" }, "*");
+</script>
+</body>
+</html>

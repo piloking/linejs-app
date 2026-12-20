@@ -2,13 +2,17 @@ import { useEffect, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { tt } from "./format";
 import { Icon } from "./icons";
+import { chatPath, navigate } from "./router";
 import type { ExtensionHost } from "../extensions/host";
 import { toLineContact } from "../extensions/normalize";
 
 export function Avatar({ name, pictureUrl, size = 44, mid }: { name: string; pictureUrl?: string; size?: number; mid?: string }) {
-  const [broken, setBroken] = useState(false);
+  // Remember which URL failed, not just that one did: when a later
+  // sync/backfill supplies a (different) icon URL for the same row,
+  // it must be tried instead of staying on the initial forever.
+  const [brokenUrl, setBrokenUrl] = useState<string | undefined>(undefined);
   const initial = (name || "?").trim().charAt(0).toUpperCase() || "?";
-  if (pictureUrl && !broken) {
+  if (pictureUrl && pictureUrl !== brokenUrl) {
     return (
       <img
         class="avatar thumbnail"
@@ -18,7 +22,7 @@ export function Avatar({ name, pictureUrl, size = 44, mid }: { name: string; pic
         alt=""
         loading="lazy"
         referrerPolicy="no-referrer"
-        onError={() => setBroken(true)}
+        onError={() => setBrokenUrl(pictureUrl)}
       />
     );
   }
@@ -79,7 +83,7 @@ export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () =
     <div class="error-box" role="alert">
       <Icon name="errorItem" />
       <p>{message}</p>
-      {onRetry && <button type="button" class="btn btn-ghost" onClick={onRetry}>再試行</button>}
+      {onRetry && <button type="button" class="btn btn-ghost" onClick={onRetry}>{tt("common.btn.retry", "再試行")}</button>}
     </div>
   );
 }
@@ -93,6 +97,81 @@ export function LockIcon({ title }: { title: string }) {
 }
 
 export const searchPlaceholder = () => tt("desktop.addchatpopup.placeholder.search", "検索");
+
+/* ---- Row right-click overlay (user / chat / Square lists) ----
+   Same overlay form as the message menu: fixed at the pointer point,
+   clamped into the viewport, backdrop click / right-click / Esc
+   closes, selecting an item closes. Extension buttons for the row
+   location are appended by the caller as items after a separator. */
+export type ContextMenuItem =
+  | { separator: true }
+  | {
+      separator?: false;
+      label: string;
+      title?: string;
+      danger?: boolean;
+      disabled?: boolean;
+      onClick: () => void;
+    };
+
+export function RowContextMenu({ title, x, y, items, onClose }: {
+  title: string;
+  x: number;
+  y: number;
+  items: ContextMenuItem[];
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const estHeight = Math.min(520, 44 + items.length * 42);
+  return (
+    <div class="menu-backdrop" onClick={onClose}
+      onContextMenu={(e: MouseEvent) => { e.preventDefault(); onClose(); }}>
+      <div class="msg-menu msg-menu-overlay list-menu-overlay" role="menu" aria-label={`${title}の操作`}
+        style={{
+          left: Math.max(8, Math.min(x, window.innerWidth - 288)),
+          top: Math.max(8, Math.min(y, window.innerHeight - estHeight - 8)),
+        }}
+        onClick={(e: MouseEvent) => e.stopPropagation()}>
+        <div class="list-menu-header" title={title}>{title}</div>
+        {items.map((item, i) => item.separator ? (
+          <div key={`sep-${i}`} class="list-menu-separator" role="separator" />
+        ) : (
+          <button key={`${item.label}-${i}`} type="button" role="menuitem"
+            class={item.danger ? "danger" : undefined}
+            title={item.title} disabled={item.disabled}
+            onClick={() => { onClose(); item.onClick(); }}>
+            {item.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Inline notice bar for list panes (copy / mark-read results). */
+export function ListNotice({ text, onClose }: { text: string; onClose: () => void }) {
+  if (!text) return null;
+  return (
+    <div class="list-notice" role="status">
+      <span>{text}</span>
+      <button type="button" aria-label={tt("chat.btn.close.tooltip", "閉じる")} onClick={onClose}><Icon name="close" size={16} /></button>
+    </div>
+  );
+}
+
+/** Copy text; resolves false when the clipboard is unavailable. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /* ---- Official-style popup skeleton (modal: header / content / footer,
    footerButtonGroup button_cancel + button_confirm) ---- */
@@ -119,7 +198,7 @@ export function PopupShell({ title, onClose, children, footer, wide }: {
       >
         <header class="popup-header header">
           <h2 class="popup-title title">{title}</h2>
-          <button type="button" class="popup-close button-close" aria-label="閉じる" onClick={onClose}>
+          <button type="button" class="popup-close button-close" aria-label={tt("chat.btn.close.tooltip", "閉じる")} onClick={onClose}>
             <Icon name="close" size={18} />
           </button>
         </header>
@@ -176,6 +255,32 @@ export interface ProfileModalUser {
   isSelf?: boolean;
 }
 
+/**
+ * App-level resolver for the profile "トーク" button, registered by
+ * App (it knows the chat/friend lists, so it can open the existing
+ * 1:1 chat). This is how profile modals rendered deep inside
+ * TalkRoom (message sender / group & Square members) get the button
+ * without TalkRoom itself wiring a callback. Without a registered
+ * opener the button navigates straight to the user-mid room.
+ */
+let profileChatOpener: ((user: ProfileModalUser) => void) | null = null;
+export function setProfileChatOpener(
+  opener: ((user: ProfileModalUser) => void) | null,
+): void {
+  profileChatOpener = opener;
+}
+
+/**
+ * Whether a 1:1 talk can be opened for this profile: only a normal
+ * user mid (u…) identifies a Talk peer. Square members carry a
+ * Square-only member mid (p…) with no mapping to a user mid in the
+ * DTOs, so no button is shown for them. Self opens Keepメモ.
+ */
+export function profileChatTarget(user: ProfileModalUser): "chat" | "keepMemo" | null {
+  if (user.isSelf) return "keepMemo";
+  return user.mid.startsWith("u") ? "chat" : null;
+}
+
 /* profileModal-style profile: background_area / info_area (name_box,
    description_box) / action_area / bottom_box. Only fields the DTOs
    actually carry are shown (no cover image / region / birthday). */
@@ -208,7 +313,7 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
           style={user.pictureUrl ? { backgroundImage: `url("${user.pictureUrl.replace(/"/g, "%22")}")` } : undefined}
           aria-hidden="true"
         />
-        <button type="button" class="popup-close button-close profile-close" aria-label="閉じる" onClick={onClose}>
+        <button type="button" class="popup-close button-close profile-close" aria-label={tt("chat.btn.close.tooltip", "閉じる")} onClick={onClose}>
           <Icon name="close" size={18} />
         </button>
         {!user.isSelf && (
@@ -216,8 +321,8 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
             type="button"
             class={`profile-favorite button-favorite ${favorite ? "active" : ""}`}
             aria-pressed={favorite}
-            aria-label={favorite ? "お気に入りから外す" : "お気に入りに追加"}
-            title={favorite ? "お気に入りから外す" : "お気に入りに追加"}
+            aria-label={favorite ? "お気に入りから外す" : tt("talk.menu.addfavorite", "お気に入りに追加")}
+            title={favorite ? "お気に入りから外す" : tt("talk.menu.addfavorite", "お気に入りに追加")}
             onClick={() => toggleFavoriteFriend(user.mid)}
           >
             <Icon name="heart" size={20} />
@@ -229,7 +334,7 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
             <div class="profile-name-box name-box">
               <strong class="profile-name">{user.displayName}</strong>
               {user.isSelf && <span class="profile-self-badge">自分</span>}
-              {favorite && <span class="profile-fav-badge">お気に入り</span>}
+              {favorite && <span class="profile-fav-badge">{tt("talk.label.favorite.title", "お気に入り")}</span>}
             </div>
             <div class="profile-description-box description-box">
               {user.statusMessage
@@ -238,13 +343,21 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
             </div>
           </div>
           <div class="profile-actions action-area">
-            {onOpenChat && !user.isSelf && (
+            {profileChatTarget(user) && (
               <button
                 type="button"
-                class="btn btn-primary profile-action button-action"
-                onClick={() => { onClose(); onOpenChat(user.mid); }}
+                class="btn btn-primary profile-action button-action profile-chat-button"
+                onClick={() => {
+                  onClose();
+                  if (onOpenChat) onOpenChat(user.mid);
+                  else if (profileChatOpener) profileChatOpener(user);
+                  else navigate(chatPath("chats", user.mid));
+                }}
               >
-                <Icon name="chats" size={18} /> {tt("buddy.btn.chat", "トーク")}
+                <Icon name="chats" size={18} />{" "}
+                {profileChatTarget(user) === "keepMemo"
+                  ? tt("Keep.info.from.keepmemo", "Keepメモ")
+                  : tt("buddy.btn.chat", "トーク")}
               </button>
             )}
             <button
@@ -286,8 +399,8 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
               <dd class="mono">{user.mid}</dd>
               {!user.isSelf && (
                 <>
-                  <dt>友だち</dt>
-                  <dd>{user.isFriend ? "友だち" : "友だち一覧にいません"}</dd>
+                  <dt>{tt("menu.menubar.view.friend", "友だち")}</dt>
+                  <dd>{user.isFriend ? tt("menu.menubar.view.friend", "友だち") : "友だち一覧にいません"}</dd>
                 </>
               )}
             </dl>
