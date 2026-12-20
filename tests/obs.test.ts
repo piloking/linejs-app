@@ -173,3 +173,151 @@ describe("MockBackend media transfer", () => {
     }
   });
 });
+
+describe("createLineFetch OBS encrypted access token", () => {
+  function stubObsAuth() {
+    const calls: string[] = [];
+    let issued = 0;
+    return {
+      calls,
+      auth: {
+        getToken: async (featureType: 1 | 2) => {
+          calls.push(`get:${featureType}`);
+          return `enc-${featureType}-${issued}`;
+        },
+        renewToken: async (featureType: 1 | 2) => {
+          calls.push(`renew:${featureType}`);
+          return `enc-${featureType}-${++issued}`;
+        },
+      },
+    };
+  }
+
+  it("replaces the normal token with the OBS_GENERAL encrypted token", async () => {
+    const seen: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (request: Request) => {
+      seen.push(request.headers.get("x-line-access"));
+      return new Response("ok");
+    });
+    const { auth, calls } = stubObsAuth();
+    const fetchFn = createLineFetch(
+      { ...DEFAULT_SETTINGS, obsMode: "direct" },
+      createObsTransferControl(),
+      auth,
+    );
+    await fetchFn(
+      new Request("https://obs.line-apps.com/r/talk/m/1", {
+        headers: { "x-line-access": "normal-token" },
+      }),
+    );
+    expect(seen).toEqual(["enc-2-0"]);
+    expect(calls).toEqual(["get:2"]);
+  });
+
+  it("channel-token requests carry no x-line-access and skip issuance", async () => {
+    const seen: { access: string | null; channel: string | null }[] = [];
+    vi.stubGlobal("fetch", async (request: Request) => {
+      seen.push({
+        access: request.headers.get("x-line-access"),
+        channel: request.headers.get("x-line-channeltoken"),
+      });
+      return new Response("ok");
+    });
+    const { auth, calls } = stubObsAuth();
+    const fetchFn = createLineFetch(
+      { ...DEFAULT_SETTINGS, obsMode: "direct" },
+      createObsTransferControl(),
+      auth,
+    );
+    await fetchFn(
+      new Request("https://obs.line-apps.com/r/myhome/m/1", {
+        headers: {
+          "x-line-access": "normal-token",
+          "x-line-channeltoken": "channel-token",
+        },
+      }),
+    );
+    expect(seen).toEqual([{ access: null, channel: "channel-token" }]);
+    expect(calls).toEqual([]);
+  });
+
+  it("401 renews the token and retries once (upload body replayed)", async () => {
+    const seen: { access: string | null; body: string }[] = [];
+    vi.stubGlobal("fetch", async (request: Request) => {
+      seen.push({
+        access: request.headers.get("x-line-access"),
+        body: await request.text(),
+      });
+      return new Response(seen.length === 1 ? "" : "ok", {
+        status: seen.length === 1 ? 401 : 200,
+        headers: { "x-obs-oid": "42" },
+      });
+    });
+    const { auth, calls } = stubObsAuth();
+    const fetchFn = createLineFetch(
+      { ...DEFAULT_SETTINGS, obsMode: "direct" },
+      createObsTransferControl(),
+      auth,
+    );
+    const res = await fetchFn(
+      new Request("https://obs.line-apps.com/r/talk/m/reqseq", {
+        method: "POST",
+        body: "ciphertext",
+        headers: { "x-line-access": "normal-token" },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(seen).toEqual([
+      { access: "enc-2-0", body: "ciphertext" },
+      { access: "enc-2-1", body: "ciphertext" },
+    ]);
+    expect(calls).toEqual(["get:2", "renew:2"]);
+  });
+
+  it("playback.obs uses OBS_VIDEO and Cookie: la=", async () => {
+    const seen: { access: string | null; cookie: string | null }[] = [];
+    vi.stubGlobal("fetch", async (request: Request) => {
+      seen.push({
+        access: request.headers.get("x-line-access"),
+        cookie: request.headers.get("cookie"),
+      });
+      return new Response("ok");
+    });
+    const { auth, calls } = stubObsAuth();
+    const fetchFn = createLineFetch(
+      { ...DEFAULT_SETTINGS, obsMode: "direct" },
+      createObsTransferControl(),
+      auth,
+    );
+    await fetchFn(new Request("https://obs.line-apps.com/r/talk/m/1/playback.obs"));
+    expect(seen).toEqual([{ access: "enc-1-0", cookie: "la=enc-1-0" }]);
+    expect(calls).toEqual(["get:1"]);
+  });
+
+  it("issuance failure falls through with the original headers", async () => {
+    const seen: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (request: Request) => {
+      seen.push(request.headers.get("x-line-access"));
+      return new Response("ok");
+    });
+    const fetchFn = createLineFetch(
+      { ...DEFAULT_SETTINGS, obsMode: "direct" },
+      createObsTransferControl(),
+      {
+        getToken: async () => {
+          throw new Error("rpc down");
+        },
+        renewToken: async () => {
+          throw new Error("rpc down");
+        },
+      },
+    );
+    const res = await fetchFn(
+      new Request("https://obs.line-apps.com/r/talk/m/1", {
+        headers: { "x-line-access": "normal-token" },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(seen).toEqual(["normal-token"]);
+  });
+});

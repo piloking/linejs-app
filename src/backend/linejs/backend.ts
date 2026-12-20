@@ -57,6 +57,7 @@ import {
   type ObsTransferControl,
 } from "./fetch";
 import { NoteApi } from "./note";
+import { EncryptedAccessTokenManager } from "./obs-token";
 import {
   applySquareEvent,
   createSquareSyncState,
@@ -114,6 +115,18 @@ export class LinejsBackend implements LineBackend {
   #noteApi: NoteApi | null = null;
   /** Progress/cancel plumbing for the OBS transfer in flight (fetch.ts). */
   #obsControl: ObsTransferControl = createObsTransferControl();
+  /**
+   * OBS encrypted access tokens (obs-token.ts). The acquire callback
+   * reads #base at call time; the RPC itself goes through the same
+   * custom fetch on a non-OBS path, so there is no recursion. Shared
+   * across client rebuilds like #obsControl; cleared on logout,
+   * transport change and dispose. Memory-only, never logged.
+   */
+  #obsTokens = new EncryptedAccessTokenManager(async (featureType) => {
+    const base = this.#base;
+    if (!base?.authToken) throw new Error("ログインしていません");
+    return base.talk.acquireEncryptedAccessToken({ featureType });
+  });
 
   constructor(settings: ConnectionSettings) {
     this.#settings = settings;
@@ -171,7 +184,10 @@ export class LinejsBackend implements LineBackend {
       device: settings.device as Device,
       endpoint: resolveEndpoint(settings).host,
       storage: this.#storage,
-      fetch: createLineFetch(settings, this.#obsControl),
+      fetch: createLineFetch(settings, this.#obsControl, {
+        getToken: (featureType) => this.#obsTokens.get(featureType),
+        renewToken: (featureType) => this.#obsTokens.renew(featureType),
+      }),
       legy: {
         encrypted: this.#legyEncrypted(),
         endpoint: settings.legyEndpoint.trim() || undefined,
@@ -188,6 +204,7 @@ export class LinejsBackend implements LineBackend {
     base.on("end", () => {
       // NOT_AUTHORIZED_DEVICE: the session is gone server-side.
       if (this.#base === base) {
+        this.#obsTokens.clear();
         this.#stopListen();
         void this.#storage.delete(AUTH_TOKEN_KEY).catch(() => {});
         this.#setSession({ status: "logged-out" });
@@ -220,7 +237,10 @@ export class LinejsBackend implements LineBackend {
       prev.obsMode !== settings.obsMode ||
       prev.obsProxyUrl !== settings.obsProxyUrl;
     this.#settings = settings;
-    if (transportChanged) this.#noteApi?.clearTokens();
+    if (transportChanged) {
+      this.#noteApi?.clearTokens();
+      this.#obsTokens.clear();
+    }
     if (!transportChanged || !this.#base) return;
     // Endpoint/device/legy/OBS-fetch are constructor-time in linejs, so the
     // client is rebuilt and listen is re-established on the new transport.
@@ -240,6 +260,7 @@ export class LinejsBackend implements LineBackend {
 
   dispose(): void {
     this.#noteApi?.clearTokens();
+    this.#obsTokens.clear();
     this.#stopListen();
     this.#generation++;
     this.#handlers.clear();
@@ -353,6 +374,7 @@ export class LinejsBackend implements LineBackend {
 
   async logout(): Promise<void> {
     this.#noteApi?.clearTokens();
+    this.#obsTokens.clear();
     this.#stopListen();
     this.#generation++;
     // Drop tokens; keep certs/E2EE keys so the next login on this device

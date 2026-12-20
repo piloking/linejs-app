@@ -11,7 +11,8 @@ Chrome拡張版も同じUI/adapterを共通化する。
 
 - `src/ui/`, `src/app.tsx` — Preact UI（タブ `/friends` `/chats` `/squares` `/addFriend` × トークルーム、設定6タブ+接続設定、ノート `/notes/:kind/:chatMid`）
 - `src/backend/types.ts` — LineBackend adapter契約（DTO+イベント）
-- `src/backend/linejs/` — LinejsBackend（linejs browser build化、Node依存shim、E2EEはlinejs担当）
+- `src/backend/linejs/` — LinejsBackend（ブラウザ標準化linejs、E2EEはlinejs担当）
+- `vendor/linejs/` — ブラウザ標準化linejsのvendoring（下記）
 - `src/backend/mock.ts` — MockBackend（UI開発・表示確認用）
 - `src/bookmarklet-entry.ts`, `bookmarklet/` — ブックマークレットloader（scriptタグ生成・base64url data形式）
 - `site/`, `docs/`, `scripts/build-pages.mjs` — GitHub Pages配信（`https://piloking.github.io/linejs-app/` 想定、mainの`docs/`）
@@ -53,7 +54,10 @@ Chrome拡張版も同じUI/adapterを共通化する。
   実アカウントでは未検証**（開発では一切接続していない）。応答DTOの
   フィールド名も契約形を正としつつ別名を許容する緩い正規化にしてある。
 
-linejsは隣のcheckout `../linejs` を読むだけ（変更しない）。
+linejsは `vendor/linejs/` にvendoringしたブラウザ標準化版を使う
+（piloking/linejs `browser-standard` ブランチ、commitは
+`vendor/linejs/VENDOR.json` に固定。更新は隣のcheckoutを
+browser-standardにして `npm run vendor:linejs`）。
 mock serverは別プロジェクト `~/workspace/legy-mock-proxy/`
 （全mockプリセット plain HTTP `http://127.0.0.1:8917`）。本リポジトリには内包しない。
 
@@ -98,8 +102,8 @@ emailログインは `mock@example.invalid` / `mock-password`。
 - 配信は `https://piloking.github.io/linejs-app/linejs-app-<version>.js`
   を想定。方式はmainブランチ `docs/` へのビルド出力
   （`npm run build:pages`）+ Pages source `main` / `/docs`。
-  Actionsを使わないのは、ビルドに隣のprivate linejs checkoutが要り
-  既定 `GITHUB_TOKEN` では読めないため。
+  Actionsを使わないのは従来の経緯（linejs vendoring後は
+  checkout不要になったが、配信方式は維持している）。
 - **Pages有効化済み**（2026-12-20、repo public化と同時）。
   配信ページ https://piloking.github.io/linejs-app/ 、
   bundle・loader.txt とも200確認済み（bundleはdocs/のファイルと
@@ -369,12 +373,43 @@ minor bumpの理由はLIFF内蔵表示という機能追加のため。
   実Chromeでの注入/DNR/権限プロンプト。legy-mock-proxyの
   issueLiffView mock＋テストLIFFページ相手にQA済み。
 
+## 2026-12-20 追加（v0.6.0）
+
+minor bumpの理由は、ブラウザ標準化linejsへの切替とOBS認証の
+encrypted access token対応のため。
+
+- **ブラウザ標準化linejs組み込み**: piloking/linejs
+  `browser-standard` ブランチ（430f8c8）を `vendor/linejs/` に
+  vendoring（base+types、commit固定、MIT LICENSE同梱）。
+  thrift TBinary/TCompact・crypto（AES/MD5/SHA-1/SHA-256/HMAC/HKDF/
+  AES-GCM/GCM-SIV/RSA/X25519）はlinejs内製、E2EEも内製cryptoへ移行済み。
+  これによりlinejs-app側のNode依存shim（node-crypto/events/util/
+  stream/empty/undici、Buffer global）を全削除し、`buffer` /
+  `@noble/ciphers` / `@noble/hashes` 依存も削除した。
+  bookmarklet bundleは 1,956,726 → 1,740,334 bytes
+  （-216,392、gzip 424,878 bytes）。
+  ビルドは隣のcheckout無しで再現可能になった。
+- **OBS encrypted access token**: 公式クライアント同様、
+  `acquireEncryptedAccessToken`（OBS_GENERAL、playback.obsは
+  OBS_VIDEO＋`Cookie: la=`）で取得したトークンを `x-line-access`
+  に載せ、通常トークンはOBSへ送らない。応答 `<ttl>\x1e<token>` を
+  パースし、ttl−マージン（Android方式）で事前再発行、同時要求は
+  1本化、再発行失敗時は旧キャッシュ、OBS 401時は再発行して1回
+  リトライ（Chrome拡張方式）。channel token経路では付けない。
+  永続化はしない（メモリのみ、ログアウト/transport変更で破棄。
+  bearer credentialを増やさないため。初回OBS操作で1 RPCかかる）。
+  legy-mock-proxyも実形式発行＋OBS認証ゲート対応（v0.5.1）で、
+  通常トークン401・失効後401→再発行リトライ成功をQA確認済み。
+- **実サーバー未検証**: 実OBSでのencrypted token受理、ttl実値、
+  大容量上限、実アカウント全般。
+
 ## 既知の制限
 
 - OBS: Chrome拡張版は `host_permissions` で直接通信（既定direct）。
   ブックマークレット版はCORS制約のため既定無効、自前proxy設定時のみ有効。
-  共有proxyは既定にしない。実サーバーOBS仕様（大容量上限・
-  encrypted access token要否等）は未検証。
+  共有proxyは既定にしない。認証は公式同様encrypted access token
+  （v0.6.0）。実サーバーOBS仕様（大容量上限等）と実サーバーでの
+  トークン受理は未検証。
 - 実アカウント未検証。全RPCはlegy-mock-proxy相手の確認のみ。
 - `legy-jp.line-apps.com/enc` がLEGY暗号化POSTを受理するかは未確定
   （有効tokenなしではgf/encと同一の404）。ホストは設定で変更可能。

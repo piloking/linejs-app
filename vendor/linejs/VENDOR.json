@@ -1,0 +1,10 @@
+{
+  "repo": "https://github.com/piloking/linejs",
+  "branch": "browser-standard",
+  "commit": "430f8c86e8eb0687cd0ff0a9fa1badd6e33ff950",
+  "paths": [
+    "packages/linejs/base",
+    "packages/types/line_types.ts",
+    "packages/types/thrift.ts"
+  ]
+}

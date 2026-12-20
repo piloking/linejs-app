@@ -1,8 +1,5 @@
 {
   "dependencies": {
-    "@noble/ciphers": "^2.2.0",
-    "@noble/hashes": "^2.0.0",
-    "buffer": "^6.0.3",
     "line-flex-message-preview": "^0.2.0",
     "preact": "^10.27.0",
     "qrcode": "^1.5.4"
@@ -28,8 +25,9 @@
     "typecheck": "tsc --noEmit",
     "build:pages": "npm run build:bookmarklet && node scripts/build-pages.mjs",
     "build:extensions": "node scripts/build-extensions.mjs",
-    "build:crx": "npm run build:extension && node scripts/build-crx.mjs"
+    "build:crx": "npm run build:extension && node scripts/build-crx.mjs",
+    "vendor:linejs": "node scripts/vendor-linejs.mjs"
   },
   "type": "module",
-  "version": "0.5.0"
+  "version": "0.6.0"
 }

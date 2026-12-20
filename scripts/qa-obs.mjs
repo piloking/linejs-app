@@ -130,10 +130,10 @@ try {
   const state1 = await mockState();
   const e2eeObj = state1.obsObjects.find((o) => o.path?.includes("/talk/emi/") && !o.path.includes("__ud-"));
   check("OBS holds E2EE object under talk/emi", Boolean(e2eeObj), JSON.stringify(e2eeObj ?? null));
-  const stored = Buffer.from(
-    await (await fetch(`${mockBase}/r/talk/emi/${e2eeObj.oid}`)).arrayBuffer(),
-  ).toString("latin1");
-  check("OBS object is ciphertext (no plaintext marker)", !stored.includes(MARKER));
+  // Unauthenticated OBS download is rejected (encrypted access token
+  // gate); the ciphertext check itself is the viewer decrypt below.
+  const unauth = await fetch(`${mockBase}/r/talk/emi/${e2eeObj.oid}`);
+  check("OBS download without encrypted token is 401", unauth.status === 401, `${unauth.status}`);
   const sentMsg = state1.messages.find((m) => m.contentMetadata?.OID === e2eeObj.oid);
   check("message carries OID + chunks", Boolean(sentMsg?.chunks?.length));
 
@@ -149,6 +149,31 @@ try {
   ]);
   check("download filename", download.suggestedFilename() === "qa-secret.png", download.suggestedFilename());
   await page.keyboard.press("Escape");
+
+  // Encrypted access token: issued for the OBS transfers above; after
+  // admin revocation the next download must 401 -> renew -> retry.
+  const tokens1 = await (await fetch(`${mockBase}/__mock__/encrypted-access-tokens`)).json();
+  check("encrypted access token issued", tokens1.issueCount >= 1, `issueCount=${tokens1.issueCount}`);
+  await fetch(`${mockBase}/__mock__/revoke-encrypted-access-tokens`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  await page.waitForTimeout(400);
+  // Upload again: the cached token is revoked, so the OBS POST must
+  // 401, renew via acquireEncryptedAccessToken, and retry once.
+  await page.locator(".file-input-hidden").setInputFiles(imageFile);
+  await page.waitForSelector(".upload-list", { timeout: 10000 });
+  await page.locator("button", { hasText: "送信（1件）" }).click();
+  await page.waitForFunction(
+    () => !document.querySelector(".upload-list"),
+    { timeout: 20000 },
+  );
+  await page.waitForTimeout(1000);
+  const tokens2 = await (await fetch(`${mockBase}/__mock__/encrypted-access-tokens`)).json();
+  check("401 renew+retry after revocation",
+    tokens2.issueCount > tokens1.issueCount,
+    `issueCount ${tokens1.issueCount} -> ${tokens2.issueCount}`);
   await page.waitForTimeout(400);
 
   // Push inject arrives in the open room.

@@ -16,6 +16,11 @@
 //    what makes mock verification of the direct path possible.
 //    Auth headers linejs set are preserved, which is what the proxy needs;
 //    they are never logged here.
+//  - OBS auth: official clients send an encrypted access token
+//    (acquireEncryptedAccessToken, OBS_GENERAL) as x-line-access instead
+//    of the normal access token linejs attached; channel-token requests
+//    keep only x-line-channeltoken. On 401 the token is renewed and the
+//    request retried once (Chrome extension behaviour). See obs-token.ts.
 //  - OBS transfer progress/cancel: the backend installs a control object
 //    for the duration of an upload/download. Uploads then go through
 //    XMLHttpRequest (fetch has no upload progress), downloads count bytes
@@ -77,10 +82,15 @@ function abortError(): Error {
   return error;
 }
 
-async function rewriteRequest(request: Request, newUrl: string, signal?: AbortSignal | null): Promise<Request> {
+async function rewriteRequest(
+  request: Request,
+  newUrl: string,
+  signal?: AbortSignal | null,
+  headers?: Headers,
+): Promise<Request> {
   const init: RequestInit = {
     method: request.method,
-    headers: request.headers,
+    headers: headers ?? request.headers,
     signal: signal ?? request.signal,
     credentials: request.credentials,
     redirect: request.redirect,
@@ -104,13 +114,14 @@ async function xhrUpload(
   request: Request,
   url: string,
   control: ObsTransferControl,
+  headers?: Headers,
 ): Promise<Response> {
   const body = request.body ? await request.clone().blob() : null;
   return new Promise<Response>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(request.method, url, true);
     xhr.responseType = "blob";
-    request.headers.forEach((value, name) => {
+    (headers ?? request.headers).forEach((value, name) => {
       try {
         xhr.setRequestHeader(name, value);
       } catch {
@@ -188,6 +199,15 @@ function withDownloadProgress(response: Response, control: ObsTransferControl): 
 export type FetchLike = (request: Request) => Promise<Response>;
 
 /**
+ * Encrypted-access-token source for OBS requests (obs-token.ts).
+ * featureType: 1 = OBS_VIDEO (playback.obs), 2 = OBS_GENERAL.
+ */
+export interface ObsAuth {
+  getToken(featureType: 1 | 2): Promise<string>;
+  renewToken(featureType: 1 | 2): Promise<string>;
+}
+
+/**
  * Builds the fetch function for one settings snapshot. The returned function
  * reads OBS settings from the snapshot, so applySettings creates a new
  * BaseClient (endpoint/device/legy are constructor-time in linejs anyway).
@@ -196,6 +216,7 @@ export type FetchLike = (request: Request) => Promise<Response>;
 export function createLineFetch(
   settings: ConnectionSettings,
   control: ObsTransferControl = createObsTransferControl(),
+  obsAuth: ObsAuth | null = null,
 ): FetchLike {
   const endpoint = resolveEndpoint(settings);
   const obsProxyBase = settings.obsProxyUrl.trim().replace(/\/+$/, "");
@@ -235,13 +256,52 @@ export function createLineFetch(
       }
 
       const isUpload = request.method !== "GET" && request.method !== "HEAD";
-      if (isUpload && control.onProgress && typeof XMLHttpRequest !== "undefined") {
-        const response = await xhrUpload(request, target, control);
-        if (response.ok) control.onProgress({ phase: "sending" });
-        return response;
+      const sendOnce = async (headers: Headers): Promise<Response> => {
+        if (isUpload && control.onProgress && typeof XMLHttpRequest !== "undefined") {
+          return xhrUpload(request, target, control, headers);
+        }
+        const rewritten = await rewriteRequest(request, target, control.signal, headers);
+        return globalThis.fetch(rewritten);
+      };
+
+      // OBS auth (obs-token.ts): channel-token requests carry only
+      // x-line-channeltoken; everything else gets the encrypted access
+      // token in x-line-access, replacing the normal token linejs set.
+      // playback.obs uses OBS_VIDEO and Cookie: la= on Android; browsers
+      // forbid setting Cookie, so x-line-access is kept as well.
+      const headers = new Headers(request.headers);
+      const isPlayback = path.includes("playback.obs");
+      const featureType: 1 | 2 = isPlayback ? 1 : 2;
+      let attachedToken: string | null = null;
+      if (headers.has("x-line-channeltoken")) {
+        headers.delete("x-line-access");
+      } else if (obsAuth) {
+        try {
+          attachedToken = await obsAuth.getToken(featureType);
+          headers.set("x-line-access", attachedToken);
+          if (isPlayback) headers.set("cookie", `la=${attachedToken}`);
+        } catch {
+          // No cached token and re-issue failed: fall through with the
+          // headers linejs attached rather than failing the transfer here.
+          attachedToken = null;
+        }
       }
-      const rewritten = await rewriteRequest(request, target, control.signal);
-      const response = await globalThis.fetch(rewritten);
+
+      let response = await sendOnce(headers);
+      if (response.status === 401 && attachedToken !== null && obsAuth) {
+        // Chrome-extension behaviour: renew once and retry. The request
+        // body is replayable (rewriteRequest buffers it; xhrUpload reads
+        // a clone), so uploads retry safely too.
+        try {
+          const renewed = await obsAuth.renewToken(featureType);
+          const retryHeaders = new Headers(headers);
+          retryHeaders.set("x-line-access", renewed);
+          if (isPlayback) retryHeaders.set("cookie", `la=${renewed}`);
+          response = await sendOnce(retryHeaders);
+        } catch {
+          // Renewal failed: surface the original 401.
+        }
+      }
       if (isUpload) {
         if (response.ok) control.onProgress?.({ phase: "sending" });
         return response;
