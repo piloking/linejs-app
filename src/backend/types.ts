@@ -130,14 +130,16 @@ export interface MessagePage {
 }
 
 /**
- * Talk chat list order: unread count descending first, then pinned,
- * then last message time descending (the previous order within equal
- * unread counts). Square lists do not use this.
+ * Talk chat list order, aligned with the APK ChatListSortManager:
+ * pinned first; UNREAD mode then puts mentioned chats first, then
+ * unread, then read, each by last message time descending. DEFAULT
+ * (recent) is pinned + last message time only.
  */
 export function compareChatsByUnread(a: ChatDto, b: ChatDto): number {
   return (
-    b.unreadCount - a.unreadCount ||
     Number(b.pinned ?? false) - Number(a.pinned ?? false) ||
+    Number(b.mentioned ?? false) - Number(a.mentioned ?? false) ||
+    Number(b.unreadCount > 0) - Number(a.unreadCount > 0) ||
     (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0)
   );
 }
@@ -159,7 +161,19 @@ export function applyChatSort(chats: ChatDto[], mode: ChatSortMode): ChatDto[] {
 }
 
 export interface SquareDto { mid: string; name: string; pictureUrl?: string; memberCount?: number }
-export interface SquareChatDto { mid: string; squareMid: string; name: string; unreadCount: number; lastMessageText?: string; lastMessageAt?: number; mentioned?: boolean }
+export interface SquareChatDto { mid: string; squareMid: string; name: string; pictureUrl?: string; unreadCount: number; lastMessageText?: string; lastMessageAt?: number; mentioned?: boolean; pinned?: boolean }
+
+/**
+ * SquareChat list order (APK SquareTabViewModel): pinned chats first
+ * (stable), then last message time descending. Unread count does not
+ * affect the order.
+ */
+export function compareSquareChats(a: SquareChatDto, b: SquareChatDto): number {
+  return (
+    Number(b.pinned ?? false) - Number(a.pinned ?? false) ||
+    (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0)
+  );
+}
 
 /** Note (ノート) scope: a group chat, or a Square chat. */
 export interface StickerPackageDto {
@@ -308,6 +322,9 @@ export interface LineBackend {
   loginWithPassword(email: string, password: string, events: LoginEvents): Promise<SessionState>;
   loginWithToken(token: string): Promise<SessionState>;
   logout(): Promise<void>;
+  /** Stop/resume background sync (PUSH subscription + polling). */
+  setSyncEnabled?(enabled: boolean): void;
+  readonly syncEnabled?: boolean;
   getProfile(): Promise<ProfileDto>;
   listFriends(): Promise<UserDto[]>;
   listChats(): Promise<ChatDto[]>;

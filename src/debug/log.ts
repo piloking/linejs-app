@@ -69,11 +69,34 @@ export function formatDetail(value: unknown): string | undefined {
   }
 }
 
+const CONSOLE_OUTPUT_KEY = "linejs-app:logConsoleOutput";
+
+function loadConsoleOutput(): boolean {
+  try {
+    return localStorage.getItem(CONSOLE_OUTPUT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+// Original console.log, captured before installConsoleCapture wraps it,
+// so mirroring entries to the console cannot re-enter the store.
+let originalConsoleLog: ((...args: unknown[]) => void) | null = null;
+
 class LogStore {
   #entries: LogEntry[] = [];
   #listeners = new Set<(entry: LogEntry) => void>();
   #nextId = 1;
   cap = 1000;
+  /** Mirror captured entries to console.log (設定 > ログ, default OFF). */
+  consoleOutput = loadConsoleOutput();
+
+  setConsoleOutput(enabled: boolean): void {
+    this.consoleOutput = enabled;
+    try {
+      localStorage.setItem(CONSOLE_OUTPUT_KEY, enabled ? "1" : "0");
+    } catch { /* ignore */ }
+  }
 
   add(level: LogLevel, source: string, message: string, detail?: unknown): LogEntry {
     const entry: LogEntry = {
@@ -90,6 +113,17 @@ class LogStore {
     }
     for (const fn of [...this.#listeners]) {
       try { fn(entry); } catch { /* ignore */ }
+    }
+    // Mirror to console.log when enabled. Entries are already masked,
+    // and console-sourced entries are skipped (they came from the
+    // console in the first place); the original unwrapped console.log
+    // prevents re-capture loops.
+    if (this.consoleOutput && entry.source !== "console") {
+      const out = originalConsoleLog ?? console.log.bind(console);
+      try {
+        out(`[linejs-app] ${entry.level} ${entry.source}: ${entry.message}`,
+          ...(entry.detail ? [entry.detail] : []));
+      } catch { /* never break logging */ }
     }
     return entry;
   }
@@ -127,6 +161,7 @@ let consoleInstalled = false;
 export function installConsoleCapture(): void {
   if (consoleInstalled || typeof console === "undefined") return;
   consoleInstalled = true;
+  originalConsoleLog = console.log.bind(console);
   const levels: [keyof Console, LogLevel][] = [
     ["debug", "debug"],
     ["log", "info"],

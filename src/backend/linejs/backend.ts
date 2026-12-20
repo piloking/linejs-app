@@ -99,6 +99,7 @@ export class LinejsBackend implements LineBackend {
   /** Incremented whenever the client/listen loops are replaced. */
   #generation = 0;
   #listening = false;
+  #syncEnabled = true;
   /** Talk stream restart delay; doubles on repeated failure (cap 60s). */
   #restartDelayMs = 5000;
   /** `${chatMid}:${messageId}` -> raw message (for OBS/E2EE media download). */
@@ -118,7 +119,6 @@ export class LinejsBackend implements LineBackend {
   #squareSyncInFlight: Promise<void> | null = null;
   #squareSyncOwnerMid = "";
   /** Talk sync (/SYNC4) polling fallback revision; null = not baselined. */
-  #talkSyncRevision: bigint | null = null;
   #noteApi: NoteApi | null = null;
   /** Progress/cancel plumbing for the OBS transfer in flight (fetch.ts). */
   #obsControl: ObsTransferControl = createObsTransferControl();
@@ -1455,16 +1455,37 @@ export class LinejsBackend implements LineBackend {
 
   // ---------------------------------------------------------------- listen ---
 
+  get syncEnabled(): boolean {
+    return this.#syncEnabled;
+  }
+
+  /** Popup 停止/再開: actually drops the PUSH subscription and poll. */
+  setSyncEnabled(enabled: boolean): void {
+    if (this.#syncEnabled === enabled) return;
+    this.#syncEnabled = enabled;
+    if (!enabled) {
+      this.#stopListen();
+      this.#emit({ type: "connection", connected: false });
+    } else if (this.#session.status === "ready") {
+      this.#restartDelayMs = 4000;
+      this.#startListen();
+    }
+  }
+
   #startListen(): void {
-    if (this.#listening || !this.#base?.authToken) return;
+    if (this.#listening || !this.#syncEnabled || !this.#base?.authToken) return;
     this.#listening = true;
     const generation = this.#generation;
     const base = this.#base;
     this.#emit({ type: "connection", connected: true });
     void this.#talkLoop(base, generation);
-    void this.#talkSyncLoop(base, generation);
     void this.#squareLoop(base, generation);
-    void this.#squarePollLoop(base, generation);
+    // One-time Square list bootstrap/resume via fetchMyEvents. After
+    // that, Square events arrive over PUSH like Talk; there is no
+    // constant fetchMyEvents poll (see #pushFallbackEnabled).
+    void this.#ensureSquareSync().catch(() => {
+      // listSquares/listSquareChats surface the error on demand.
+    });
   }
 
   #stopListen(): void {
@@ -1479,9 +1500,24 @@ export class LinejsBackend implements LineBackend {
     }
   }
 
+  /**
+   * Whether linejs' polling fallback may run. PUSH is the primary
+   * (and, against the real server, only) event path, matching the
+   * original linejs/APK design: reconnect + sign-on sync fills gaps,
+   * with no constant SYNC4 / fetchMyEvents polling. The fallback is
+   * enabled only for a local mock endpoint, where PUSH cannot work
+   * at all (plain HTTP; Chrome requires HTTP/2 for streaming request
+   * bodies), and even there it polls only while push is down.
+   */
+  #pushFallbackEnabled(): boolean {
+    return resolveEndpoint(this.#settings).rewriteOrigin !== null;
+  }
+
   async #talkLoop(base: BaseClient, generation: number): Promise<void> {
     try {
-      for await (const operation of base.poll.listenTalkEvents()) {
+      for await (const operation of base.poll.listenTalkEvents({
+        fallbackToPolling: this.#pushFallbackEnabled(),
+      })) {
         if (generation !== this.#generation || !this.#listening) return;
         try {
           await this.#onTalkOperation(operation);
@@ -1502,66 +1538,18 @@ export class LinejsBackend implements LineBackend {
       const delay = this.#restartDelayMs;
       this.#restartDelayMs = Math.min(60000, this.#restartDelayMs * 2);
       setTimeout(() => {
-        if (generation === this.#generation && this.#session.status === "ready") {
+        if (generation === this.#generation && this.#syncEnabled && this.#session.status === "ready") {
           this.#startListen();
         }
       }, delay);
     }
   }
 
-  /**
-   * Talk sync polling fallback. listenTalkEvents rides the LEGY pusher
-   * (/PUSH, HTTP/2 ALPN), which does not reach every environment
-   * (plain-HTTP mock, some browsers); /SYNC4 polling guarantees Talk
-   * messages still arrive, mirroring the Square fetchMyEvents fallback.
-   * Polls every 10s (30s after errors): push is the primary path, and
-   * a 3s poll on top of push reconnects made /SYNC4 + /PUSH requests
-   * appear roughly every second.
-   * First response only baselines the revision so backlog is not
-   * replayed; duplicates against the push stream are suppressed in
-   * #onTalkOperation.
-   */
-  async #talkSyncLoop(base: BaseClient, generation: number): Promise<void> {
-    while (generation === this.#generation && this.#listening) {
-      try {
-        const response = await base.talk.sync({
-          revision: this.#talkSyncRevision ?? 0,
-          limit: 100,
-          timeout: 15000,
-        });
-        const operations = response.operationResponse?.operations ?? [];
-        const next =
-          response.fullSyncResponse?.nextRevision ??
-          operations.reduce<bigint | null>(
-            (max: bigint | null, op: LINETypes.Operation) =>
-              op.revision != null && (max == null || BigInt(op.revision) > max)
-                ? BigInt(op.revision)
-                : max,
-            null,
-          );
-        const baselined = this.#talkSyncRevision != null;
-        if (next != null) this.#talkSyncRevision = BigInt(next);
-        if (baselined) {
-          for (const operation of operations) {
-            if (generation !== this.#generation || !this.#listening) return;
-            try {
-              await this.#onTalkOperation(operation);
-            } catch {
-              // One bad operation must not kill polling.
-            }
-          }
-        }
-      } catch {
-        await new Promise((r) => setTimeout(r, 30000));
-        continue;
-      }
-      await new Promise((r) => setTimeout(r, 10000));
-    }
-  }
-
   async #squareLoop(base: BaseClient, generation: number): Promise<void> {
     try {
-      for await (const event of base.poll.listenSquareEvents()) {
+      for await (const event of base.poll.listenSquareEvents({
+        fallbackToPolling: this.#pushFallbackEnabled(),
+      })) {
         if (generation !== this.#generation || !this.#listening) return;
         try {
           await this.#onSquareEvent(event);
@@ -1571,37 +1559,6 @@ export class LinejsBackend implements LineBackend {
       }
     } catch {
       // Talk loop owns connection state/restart.
-    }
-  }
-
-  /**
-   * Square event polling fallback. listenSquareEvents rides the LEGY
-   * pusher, which does not reach every environment (plain-HTTP mock,
-   * some browsers); fetchMyEvents polling guarantees Square messages /
-   * read receipts still arrive. Duplicates against the push stream are
-   * suppressed in #onSquareEvent. First response only baselines the
-   * syncToken so backlog is not replayed as new events.
-   */
-  async #squarePollLoop(base: BaseClient, generation: number): Promise<void> {
-    // One fetchMyEvents consumer for both list reconstruction and
-    // message/read delivery: bootstrap/resume first (fold only, no
-    // backlog replay), then poll incrementally and emit.
-    try {
-      await this.#ensureSquareSync();
-    } catch {
-      // listSquares/listSquareChats surface the error; polling retries
-      // below once the sync can bootstrap.
-    }
-    while (generation === this.#generation && this.#listening) {
-      try {
-        if (!this.#squareSync.bootstrapped) await this.#ensureSquareSync();
-        await this.#drainSquareEvents(base, generation, true);
-        this.#persistSquareSync();
-      } catch {
-        await new Promise((r) => setTimeout(r, 30000));
-        continue;
-      }
-      await new Promise((r) => setTimeout(r, 10000));
     }
   }
 

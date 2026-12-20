@@ -9,7 +9,12 @@ import { renderMarkdown } from "../extensions/markdown";
 import { toLineChat, toLineMessage, toLineSquareChat, toSquareMessage } from "../extensions/normalize";
 import type { RenderMessageResult } from "../extensions/types";
 import { Picker } from "./Picker";
-import { loadMediaBlob, MediaStage, MessageMedia, seedLocalMedia } from "./Media";
+import {
+  buildMessageRows, defaultMediaFileName, ForwardDialog, forwardMedia,
+  hasSaveFilePicker, ImageGroup, loadMediaBlob, MEDIA_KINDS, MediaViewer,
+  MessageMedia, SaveAsDialog, saveMedia, saveMediaAs, seedLocalMedia,
+  type MediaActions, type MediaSelection,
+} from "./Media";
 import { isExtensionRuntime } from "../state/runtime";
 import { FlexMessageView } from "./FlexMessage";
 import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
@@ -116,6 +121,13 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [memberList, setMemberList] = useState<UserDto[] | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [mediaId, setMediaId] = useState<string | null>(null);
+  // Media selection mode (checkbox + dim overlay, bulk download).
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkDownloading, setBulkDownloading] = useState(false);
+  // 保存 | 名前を付けて保存 | 転送 action-row dialogs.
+  const [forwardFor, setForwardFor] = useState<MessageDto[] | null>(null);
+  const [saveAsFor, setSaveAsFor] = useState<MessageDto[] | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [pendingNew, setPendingNew] = useState(0);
   const [mutedLocal, setMutedLocal] = useState(false);
@@ -226,16 +238,19 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   }, [backend, chatMid, kind, markReadLatest]);
 
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => { setReplyTo(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setPendingNew(0); setAtBottom(true); setPendingFiles([]); setUploadState(null); }, [chatMid]);
+  useEffect(() => { setReplyTo(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setSelecting(false); setSelectedIds(new Set()); setForwardFor(null); setSaveAsFor(null); setPendingNew(0); setAtBottom(true); setPendingFiles([]); setUploadState(null); }, [chatMid]);
   // Overlay menus close on Esc (outside click is the backdrop).
   useEffect(() => {
-    if (!menuFor && !headerMenu) return;
+    if (!menuFor && !headerMenu && !selecting) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { closeMenu(); setHeaderMenu(false); }
+      if (e.key === "Escape") {
+        closeMenu(); setHeaderMenu(false);
+        setSelecting(false); setSelectedIds(new Set());
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [menuFor, headerMenu, closeMenu]);
+  }, [menuFor, headerMenu, selecting, closeMenu]);
   useEffect(() => {
     try { setMutedLocal(localStorage.getItem(`linejs-app:muted:${chatMid}`) === "1"); }
     catch { setMutedLocal(false); }
@@ -288,20 +303,32 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
 
   // Virtualized message list: only the visible window + overscan is in
   // the DOM. Heights are estimated by kind/text length, then measured.
-  const messageKeys = useMemo(() => (messages ?? []).map((m) => m.id), [messages]);
+  // Display rows: consecutive same-sender images bundle into one
+  // image_group row (buildMessageRows); everything else is 1 message.
+  const rows = useMemo(() => buildMessageRows(messages ?? []), [messages]);
+  const messageKeys = useMemo(() => rows.map((row) => row[0].id), [rows]);
   const estimateMessageHeight = useCallback((index: number) => {
-    const m = (messages ?? [])[index];
-    if (!m) return 64;
-    const prev = (messages ?? [])[index - 1];
-    const dateH = !prev || !sameDay(prev.createdAt, m.createdAt) ? 36 : 0;
+    const row = rows[index];
+    if (!row) return 64;
+    const m = row[row.length - 1];
+    const prevRow = rows[index - 1];
+    const prev = prevRow?.[prevRow.length - 1];
+    const dateH = !prev || !sameDay(prev.createdAt, row[0].createdAt) ? 36 : 0;
+    const reactionH = row.some((x) => (x.reactions?.length ?? 0) > 0) ? 30 : 0;
+    if (row.length > 1) {
+      // image_group grid: 2 columns of ~132px cells + action row.
+      return dateH + 44 + Math.ceil(row.length / 2) * 133 + reactionH;
+    }
     if (m.kind === "system") return dateH + 36;
     if (m.kind === "sticker") return dateH + 150;
     if (m.kind === "flex") return dateH + 280;
-    if (["image", "video", "audio", "file"].includes(m.kind)) return dateH + 200;
+    if (m.kind === "image" || m.kind === "video") return dateH + 240 + reactionH;
+    if (m.kind === "audio") return dateH + 110 + reactionH;
+    if (m.kind === "file") return dateH + 120 + reactionH;
     const len = (m.text ?? "").length;
     const lines = Math.max(1, Math.ceil(len / 28) + (m.text?.split("\n").length ?? 1) - 1);
-    return dateH + 52 + lines * 22 + ((m.reactions?.length ?? 0) > 0 ? 30 : 0);
-  }, [messages]);
+    return dateH + 52 + lines * 22 + reactionH;
+  }, [rows]);
   const virtual = useVirtualList({
     keys: messageKeys,
     estimateHeight: estimateMessageHeight,
@@ -455,19 +482,125 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     if (start && t && t.clientX - start.x > 70 && Math.abs(t.clientY - start.y) < 60) onBack();
   };
 
-  const download = async (m: MessageDto) => {
+  const download = async (m: MessageDto, quiet = false): Promise<boolean> => {
     try {
-      const { blob, url } = m.kind === "sticker" && m.sticker
-        ? { blob: await backend.downloadMedia(m), url: "" }
-        : await loadMediaBlob(backend, m);
-      const href = url || URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = href;
-      a.download = m.media?.fileName ?? (blob instanceof File && blob.name ? blob.name : `media-${m.id}`);
-      a.click();
-      if (!url) setTimeout(() => URL.revokeObjectURL(href), 10000);
+      if (m.kind === "sticker" && m.sticker) {
+        const blob = await backend.downloadMedia(m);
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = href;
+        a.download = defaultMediaFileName(m, blob);
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(href), 10000);
+      } else {
+        await saveMedia(backend, m);
+      }
+      return true;
     } catch (e) {
-      setNotice(`メディアを取得できませんでした: ${errText(e)}`);
+      if (!quiet) setNotice(`メディアを取得できませんでした: ${errText(e)}`);
+      return false;
+    }
+  };
+
+  // 保存 | 名前を付けて保存 | 転送 (action row under media messages).
+  const mediaActions: MediaActions = {
+    onSave: (list) => {
+      void (async () => {
+        let ok = 0;
+        for (const m of list) if (await download(m, true)) ok++;
+        setNotice(ok === list.length
+          ? `${ok}件を保存しました`
+          : `${ok}/${list.length}件を保存しました（取得できないメディアがありました）`);
+      })();
+    },
+    onSaveAs: (list) => {
+      void (async () => {
+        // showSaveFilePicker names one file at a time; several images
+        // (image_group) go through the name-prefix dialog instead.
+        if (list.length === 1 && hasSaveFilePicker()) {
+          try {
+            if (await saveMediaAs(backend, list[0])) {
+              setNotice("保存しました");
+              return;
+            }
+          } catch (e) {
+            setNotice(`保存できませんでした: ${errText(e)}`);
+            return;
+          }
+        }
+        setSaveAsFor(list);
+      })();
+    },
+    onForward: (list) => setForwardFor(list),
+  };
+  const saveAsWithName = async (list: MessageDto[], name: string) => {
+    setSaveAsFor(null);
+    let ok = 0;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      try {
+        if (list.length === 1) {
+          await saveMedia(backend, m, name);
+        } else {
+          const { blob } = await loadMediaBlob(backend, m);
+          const ext = defaultMediaFileName(m, blob).match(/\.[^.]+$/)?.[0] ?? "";
+          await saveMedia(backend, m, `${name}-${i + 1}${ext}`);
+        }
+        ok++;
+      } catch { /* counted below */ }
+    }
+    setNotice(ok === list.length
+      ? `${ok}件を保存しました`
+      : `${ok}/${list.length}件を保存しました（取得できないメディアがありました）`);
+  };
+  const forwardTo = async (list: MessageDto[], dest: { mid: string; name: string }) => {
+    setForwardFor(null);
+    let ok = 0;
+    let lastError = "";
+    for (const m of list) {
+      try {
+        const sent = await forwardMedia(backend, m, dest.mid);
+        if (dest.mid === chatMid) appendOwn(sent);
+        ok++;
+      } catch (e) {
+        lastError = errText(e);
+      }
+    }
+    setNotice(ok === list.length
+      ? `${dest.name}に${ok}件を転送しました`
+      : `${ok}/${list.length}件を転送しました${lastError ? `: ${lastError}` : ""}`);
+  };
+
+  // Selection mode helpers.
+  const selectionFor = (m: MessageDto): MediaSelection | undefined =>
+    selecting && MEDIA_KINDS.includes(m.kind) && !m.unsent
+      ? {
+          selected: selectedIds.has(m.id),
+          onToggle: () => setSelectedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(m.id)) next.delete(m.id);
+            else next.add(m.id);
+            return next;
+          }),
+        }
+      : undefined;
+  const bulkDownload = async () => {
+    const list = (messages ?? []).filter((m) => selectedIds.has(m.id));
+    if (!list.length || bulkDownloading) return;
+    setBulkDownloading(true);
+    let ok = 0;
+    for (const m of list) {
+      if (await download(m, true)) ok++;
+      // Browsers throttle back-to-back downloads; space them out.
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    setBulkDownloading(false);
+    setNotice(ok === list.length
+      ? `${ok}件をダウンロードしました`
+      : `${ok}/${list.length}件をダウンロードしました（取得できないメディアがありました）`);
+    if (ok === list.length) {
+      setSelecting(false);
+      setSelectedIds(new Set());
     }
   };
 
@@ -603,14 +736,16 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         </button>
       );
     }
-    if (["image", "video", "audio", "file"].includes(m.kind)) {
+    if (MEDIA_KINDS.includes(m.kind)) {
       return (
         <MessageMedia
           backend={backend}
           message={m}
           obsEnabled={obsEnabled}
+          selection={selectionFor(m)}
           onOpenViewer={() => setMediaId(m.id)}
           onDownload={() => void download(m)}
+          actions={obsEnabled && !selecting ? mediaActions : undefined}
         />
       );
     }
@@ -651,6 +786,22 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       return <span class="msg-text">{badges}<LinkifiedText text={deco?.text ?? m.text} onNotice={setNotice} /></span>;
     }
     return <span class="msg-text muted">[{KIND_LABEL[m.kind] ?? m.kind}]</span>;
+  };
+
+  const renderRowBody = (row: MessageDto[]) => {
+    if (row.length > 1) {
+      return (
+        <ImageGroup
+          backend={backend}
+          messages={row}
+          obsEnabled={obsEnabled}
+          selectionFor={selectionFor}
+          onOpenViewer={(m) => setMediaId(m.id)}
+          actions={obsEnabled && !selecting ? mediaActions : undefined}
+        />
+      );
+    }
+    return renderBody(row[0]);
   };
 
   const menuMessage = menuFor ? (messages ?? []).find((msg) => msg.id === menuFor.id) : undefined;
@@ -841,14 +992,24 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         )}
         <div class="virtual-spacer" style={{ height: virtual.range.totalHeight }}>
           <div class="virtual-window" style={{ transform: `translateY(${virtual.range.offsetTop}px)` }}>
-        {(messages ?? []).slice(virtual.range.start, virtual.range.end).map((m, offset) => {
+        {rows.slice(virtual.range.start, virtual.range.end).map((row, offset) => {
           const i = virtual.range.start + offset;
-          const prev = (messages ?? [])[i - 1];
-          const showDate = !prev || !sameDay(prev.createdAt, m.createdAt);
+          const m = row[row.length - 1];
+          const first = row[0];
+          const prevRow = rows[i - 1];
+          const prev = prevRow?.[prevRow.length - 1];
+          const showDate = !prev || !sameDay(prev.createdAt, first.createdAt);
           const own = m.fromMid === profile.mid;
-          const quoted = m.replyToId ? byId.get(m.replyToId) : undefined;
+          const quoted = row.length === 1 && m.replyToId ? byId.get(m.replyToId) : undefined;
+          // Menu target: the tapped tile inside an image_group, else
+          // the row's (last) message.
+          const targetId = (e: Event): string => {
+            const id = (e.target as HTMLElement).closest?.("[data-message-id]")
+              ?.getAttribute("data-message-id");
+            return id && row.some((x) => x.id === id) ? id : m.id;
+          };
           const reactionCounts = new Map<string, { count: number; paid?: { imageUrl: string; productId: string; emojiId: string } }>();
-          for (const r of m.reactions ?? []) {
+          for (const r of row.flatMap((x) => x.reactions ?? [])) {
             const key = r.paid ? `paid:${r.paid.productId}:${r.paid.emojiId}` : r.reaction;
             const cur = reactionCounts.get(key) ?? { count: 0, paid: r.paid };
             cur.count += 1;
@@ -856,30 +1017,31 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           }
           if (m.kind === "system") {
             return (
-              <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item" data-message-id={m.id} data-mid={m.fromMid}>
+              <div key={first.id} ref={virtual.measureRef(first.id)} class="virtual-item" data-message-id={first.id} data-mid={m.fromMid}>
                 {showDate && <div class="date-separator date-wrap"><span class="date">{formatDateLabel(m.createdAt)}</span></div>}
                 <div class="system-msg system-message"><span class="text"><LinkifiedText text={m.text ?? ""} onNotice={setNotice} /></span></div>
               </div>
             );
           }
           return (
-            <div key={m.id} ref={virtual.measureRef(m.id)} class="virtual-item" data-message-id={m.id} data-mid={m.fromMid}>
-              {showDate && <div class="date-separator date-wrap"><span class="date">{formatDateLabel(m.createdAt)}</span></div>}
+            <div key={first.id} ref={virtual.measureRef(first.id)} class="virtual-item" data-message-id={first.id} data-mid={m.fromMid}>
+              {showDate && <div class="date-separator date-wrap"><span class="date">{formatDateLabel(first.createdAt)}</span></div>}
               <div class={`msg-row message ${own ? "own reverse" : "other"}`} data-message-id={m.id} data-mid={m.fromMid}
                 onContextMenu={(e: MouseEvent) => {
                   e.preventDefault();
                   setPaidPickerFor(null);
-                  setMenuFor({ id: m.id, x: e.clientX, y: e.clientY });
+                  setMenuFor({ id: targetId(e), x: e.clientX, y: e.clientY });
                 }}
                 onTouchStart={(e: TouchEvent) => {
                   const t = e.touches[0];
                   if (!t) return;
                   const x = t.clientX, y = t.clientY;
+                  const id = targetId(e);
                   longPressRef.current = {
                     x, y,
                     timer: window.setTimeout(() => {
                       setPaidPickerFor(null);
-                      setMenuFor({ id: m.id, x, y });
+                      setMenuFor({ id, x, y });
                     }, 500),
                   };
                 }}
@@ -923,14 +1085,14 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                         {m.e2eeState === "decrypted" && <LockIcon title="Letter Sealingで復号済み" />}
                       </span>
                     )}
-                    <div class={`bubble content-inner ${own ? "bubble-own" : "bubble-other"} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""} ${m.kind === "flex" && !m.unsent ? "bubble-flex" : ""}`}>
+                    <div class={`bubble content-inner ${own ? "bubble-own" : "bubble-other"} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""} ${m.kind === "flex" && !m.unsent ? "bubble-flex" : ""} ${(row.length > 1 || m.kind === "image" || m.kind === "video") && !m.unsent && m.e2eeState !== "failed" && m.e2eeState !== "no-key" ? "bubble-media" : ""}`}>
                       {m.replyToId && (
                         <div class="reply-quote">
                           <span class="reply-quote-name">{quoted ? nameOf(quoted.fromMid) : "返信先"}</span>
                           <span class="reply-quote-text">{quoted ? (quoted.text ?? `[${KIND_LABEL[quoted.kind] ?? quoted.kind}]`) : "返信先メッセージを表示できません"}</span>
                         </div>
                       )}
-                      {renderBody(m)}
+                      {renderRowBody(row)}
                     </div>
                     {!own && (
                       <span class="msg-meta meta">
@@ -1012,6 +1174,20 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     </button>
   )}
   <button type="button" onClick={() => { setReplyTo(m); setMenuFor(null); textareaRef.current?.focus(); }}>返信</button>
+  {MEDIA_KINDS.includes(m.kind) && !m.unsent && obsEnabled && (
+    <>
+      <button type="button" onClick={() => { setMenuFor(null); mediaActions.onSave([m]); }}>保存</button>
+      <button type="button" onClick={() => { setMenuFor(null); mediaActions.onSaveAs([m]); }}>名前を付けて保存</button>
+      <button type="button" onClick={() => { setMenuFor(null); mediaActions.onForward([m]); }}>転送</button>
+    </>
+  )}
+  {MEDIA_KINDS.includes(m.kind) && !m.unsent && (
+    <button type="button" onClick={() => {
+      setMenuFor(null);
+      setSelecting(true);
+      setSelectedIds(new Set([m.id]));
+    }}>メディアを選択</button>
+  )}
   {m.text && (
     <button type="button" onClick={() => void act(async () => { await navigator.clipboard.writeText(m.text ?? ""); }, "コピーできませんでした")}>
       {tt("chat.menu.copy", "コピー")}
@@ -1059,6 +1235,38 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       )}
 
       {notice && <div class="room-notice" role="alert">{notice}<button type="button" aria-label="閉じる" onClick={() => setNotice("")}><Icon name="close" size={16} /></button></div>}
+
+      {selecting && (
+        <div class="media-select-bar" role="toolbar" aria-label="メディア選択">
+          <span class="media-select-count">{selectedIds.size}件選択中</span>
+          {!obsEnabled && <span class="media-select-note">OBS無効のためダウンロードできません</span>}
+          <span class="media-select-spacer" />
+          <button
+            type="button"
+            class="btn btn-ghost btn-small"
+            onClick={() => setSelectedIds(new Set(
+              (messages ?? []).filter((x) => MEDIA_KINDS.includes(x.kind) && !x.unsent).map((x) => x.id),
+            ))}
+          >
+            全選択
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-small media-select-download"
+            disabled={!obsEnabled || selectedIds.size === 0 || bulkDownloading}
+            onClick={() => void bulkDownload()}
+          >
+            {bulkDownloading ? "ダウンロード中..." : "一括ダウンロード"}
+          </button>
+          <button
+            type="button"
+            class="btn btn-outline btn-small"
+            onClick={() => { setSelecting(false); setSelectedIds(new Set()); }}
+          >
+            キャンセル
+          </button>
+        </div>
+      )}
 
       {picker !== "none" && (
         <Picker
@@ -1279,79 +1487,34 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       )}
 
       {mediaCurrent && (
-        <div class="popup-backdrop media-view-backdrop" onClick={() => setMediaId(null)}>
-          <div
-            class="media-viewer media-view popup"
-            role="dialog"
-            aria-modal="true"
-            aria-label="メディア表示"
-            data-message-id={mediaCurrent.id}
-            data-mid={mediaCurrent.fromMid}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <header class="media-viewer-header view-control">
-              <div class="media-info">
-                <strong class="media-info-name name">{nameOf(mediaCurrent.fromMid)}</strong>
-                <time class="media-info-meta meta" dateTime={new Date(mediaCurrent.createdAt).toISOString()}>
-                  {formatDateLabel(mediaCurrent.createdAt)} {formatTime(mediaCurrent.createdAt)}
-                </time>
-              </div>
-              <span class="media-counter" aria-label={`${mediaItems.length}件中${mediaIndex + 1}件目`}>
-                {mediaIndex + 1} / {mediaItems.length}
-              </span>
-              <button type="button" class="popup-close button-close" aria-label="閉じる" onClick={() => setMediaId(null)}>
-                <Icon name="close" size={18} />
-              </button>
-            </header>
-            <div class="media-viewer-body media-view-inner">
-              <button
-                type="button"
-                class="media-nav button-prev"
-                aria-label="前のメディア"
-                disabled={mediaIndex <= 0}
-                onClick={() => setMediaId(mediaItems[mediaIndex - 1].id)}
-              >‹</button>
-              <div class="media-stage">
-                <MediaStage backend={backend} message={mediaCurrent} obsEnabled={obsEnabled} />
-                {mediaCurrent.text && mediaCurrent.kind !== "sticker" && <p class="media-caption">{mediaCurrent.text}</p>}
-              </div>
-              <button
-                type="button"
-                class="media-nav button-next"
-                aria-label="次のメディア"
-                disabled={mediaIndex >= mediaItems.length - 1}
-                onClick={() => setMediaId(mediaItems[mediaIndex + 1].id)}
-              >›</button>
-            </div>
-            <div class="media-gallery gallery-list" role="listbox" aria-label="メディア一覧">
-              {mediaItems.map((item, i) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="option"
-                  aria-selected={i === mediaIndex}
-                  aria-label={`${i + 1}件目のメディア`}
-                  class={`media-thumb ${i === mediaIndex ? "active" : ""}`}
-                  onClick={() => setMediaId(item.id)}
-                >
-                  {item.sticker?.imageUrl || item.media?.previewUrl
-                    ? <img src={item.sticker?.imageUrl ?? item.media?.previewUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
-                    : <span>{KIND_LABEL[item.kind] ?? item.kind}</span>}
-                </button>
-              ))}
-            </div>
-            <footer class="media-viewer-footer footer">
-              <div class="button-group">
-                <button type="button" class="btn btn-outline button-cancel" onClick={() => setMediaId(null)}>閉じる</button>
-                {(obsEnabled || mediaCurrent.kind === "sticker") && (
-                  <button type="button" class="btn btn-primary button-confirm" onClick={() => void download(mediaCurrent)}>
-                    ダウンロード
-                  </button>
-                )}
-              </div>
-            </footer>
-          </div>
-        </div>
+        <MediaViewer
+          backend={backend}
+          items={mediaItems}
+          index={mediaIndex}
+          obsEnabled={obsEnabled}
+          nameOf={nameOf}
+          onClose={() => setMediaId(null)}
+          onSelect={setMediaId}
+          onDownload={(m) => void download(m)}
+        />
+      )}
+
+      {forwardFor && (
+        <ForwardDialog
+          backend={backend}
+          messages={forwardFor}
+          currentChatMid={chatMid}
+          onClose={() => setForwardFor(null)}
+          onForward={(dest) => void forwardTo(forwardFor, dest)}
+        />
+      )}
+
+      {saveAsFor && (
+        <SaveAsDialog
+          messages={saveAsFor}
+          onClose={() => setSaveAsFor(null)}
+          onSave={(name) => void saveAsWithName(saveAsFor, name)}
+        />
       )}
     </section>
   );

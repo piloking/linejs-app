@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>LINE (linejs)</title>
+<style>
+  body { font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+         width: 260px; margin: 0; padding: 12px; color: #1a1a1a; background: #fff; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  .unread { font-size: 13px; color: #555; margin-bottom: 10px; }
+  .unread b { color: #06c755; font-size: 16px; }
+  .state { font-size: 12px; color: #777; margin-bottom: 10px; }
+  button { display: block; width: 100%; padding: 9px 10px; margin: 6px 0;
+           border: 1px solid #ddd; border-radius: 8px; background: #fafafa;
+           font-size: 14px; text-align: left; cursor: pointer; }
+  button:hover { background: #f0f0f0; }
+  button:disabled { opacity: .5; cursor: default; }
+  .danger { color: #c0392b; }
+</style>
+</head>
+<body>
+<h1>LINE (linejs)</h1>
+<div class="unread" id="unread">未読 <b>–</b> 件</div>
+<div class="state" id="state">状態を確認中…</div>
+<button id="talk" type="button">トーク</button>
+<button id="settings" type="button">設定</button>
+<button id="sync" type="button">停止</button>
+<button id="auth" type="button" class="danger">ログアウト</button>
+<script src="popup.js"></script>
+</body>
+</html>

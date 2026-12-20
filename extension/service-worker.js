@@ -9,12 +9,20 @@
 //   { type: "linejs-app:cache-sticker", url }        (stickershop PNG)
 //   { type: "linejs-app:cache-stickers", urls: [] }
 //   { type: "linejs-app:open-app" }                  (focus/open app tab)
+//   { type: "linejs-app:state", unread, loggedIn, syncStopped }
+// Popup -> worker:
+//   { type: "linejs-app:popup-state" }               (fresh or last state)
+//   { type: "linejs-app:popup-action", action }      talk/settings/
+//                                                    stop/resume/logout/login
+// Worker -> app tab (chrome.tabs.sendMessage):
+//   { type: "linejs-app:get-state" } / { type: "linejs-app:action", action }
 // Replies: { ok: true, ... } / { ok: false, error: string }
 
 const APP_PATH = "index.html";
 const STICKER_CACHE = "line-chrome-cache"; // same name as the official extension
 const STICKER_HOST = "stickershop.line-scdn.net";
 const TAB_ID_KEY = "linejs-app:appTabId";
+const STATE_KEY = "linejs-app:popupState";
 
 const appUrl = () => chrome.runtime.getURL(APP_PATH);
 
@@ -55,6 +63,69 @@ async function focusOrOpenAppTab() {
   const tab = await chrome.tabs.create({ url: appUrl() });
   await rememberAppTab(tab?.id);
   return tab;
+}
+
+async function loadState() {
+  const stored = await chrome.storage.local.get(STATE_KEY).catch(() => ({}));
+  return { unread: 0, loggedIn: false, syncStopped: false, ...(stored?.[STATE_KEY] ?? {}) };
+}
+
+const ICON_NORMAL = { 16: "icons/icon16.png", 48: "icons/icon48.png", 128: "icons/icon128.png" };
+const ICON_GRAY = { 16: "icons/icon16-gray.png", 48: "icons/icon48-gray.png", 128: "icons/icon128-gray.png" };
+
+async function saveState(patch) {
+  const next = { ...(await loadState()), ...patch };
+  await chrome.storage.local.set({ [STATE_KEY]: next }).catch(() => {});
+  await setBadge(next.loggedIn ? next.unread : 0);
+  // Gray icon while sync is stopped or logged out; badge stays as-is.
+  const gray = next.syncStopped || !next.loggedIn;
+  await chrome.action.setIcon({ path: gray ? ICON_GRAY : ICON_NORMAL }).catch(() => {});
+  return next;
+}
+
+/** Fresh state from the app tab when open; last reported otherwise. */
+async function currentState() {
+  const tab = await findAppTab();
+  if (tab) {
+    const fresh = await chrome.tabs
+      .sendMessage(tab.id, { type: "linejs-app:get-state" })
+      .catch(() => null);
+    if (fresh?.ok) {
+      const saved = await saveState(fresh.state);
+      return { ...saved, appTabOpen: true };
+    }
+  }
+  return { ...(await loadState()), appTabOpen: Boolean(tab) };
+}
+
+async function popupAction(action) {
+  if (action === "stop" || action === "resume") {
+    const syncStopped = action === "stop";
+    await saveState({ syncStopped });
+    const tab = await findAppTab();
+    if (tab) {
+      await chrome.tabs
+        .sendMessage(tab.id, { type: "linejs-app:action", action })
+        .catch(() => {});
+    }
+    // No app tab: the flag persists and the app applies it on launch.
+    return { ok: true, state: await currentState() };
+  }
+  const hash = action === "settings" ? "#/settings/basic" : "#/chats";
+  const existing = await findAppTab();
+  if (existing) {
+    await focusOrOpenAppTab();
+    await chrome.tabs
+      .sendMessage(existing.id, { type: "linejs-app:action", action, hash })
+      .catch(() => {});
+  } else {
+    // New tab: carry the action in the query so the app runs it on load
+    // (logout needs the backend; talk/settings/login are navigation).
+    const url = `${appUrl()}?popupAction=${encodeURIComponent(action)}${hash}`;
+    const tab = await chrome.tabs.create({ url });
+    await rememberAppTab(tab?.id);
+  }
+  return { ok: true, state: await currentState() };
 }
 
 async function setBadge(count) {
@@ -124,6 +195,18 @@ async function handleMessage(message) {
       }
       return { ok: true, results };
     }
+    case "linejs-app:state": {
+      const state = await saveState({
+        unread: Number(message.unread) || 0,
+        loggedIn: Boolean(message.loggedIn),
+        syncStopped: Boolean(message.syncStopped),
+      });
+      return { ok: true, state };
+    }
+    case "linejs-app:popup-state":
+      return { ok: true, state: await currentState() };
+    case "linejs-app:popup-action":
+      return popupAction(message.action);
     case "linejs-app:open-app":
     case "linejs-app:open-panel": // pre-v0.8.2 name, kept as an alias
       await focusOrOpenAppTab();
@@ -133,6 +216,9 @@ async function handleMessage(message) {
   }
 }
 
+// Icon click shows popup.html (action.default_popup); onClicked does
+// not fire while a popup is set. Kept as a fallback if the popup is
+// ever removed from the manifest.
 chrome.action.onClicked.addListener(() =>
   focusOrOpenAppTab().catch((e) => console.error("[linejs-app] open app tab failed:", e)),
 );

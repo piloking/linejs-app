@@ -48,6 +48,7 @@ export function App({ backend }: { backend: LineBackend }) {
   // chat-updated synchronously, and a single slot would drop the first.
   const [incoming, setIncoming] = useState<IncomingEvent[]>([]);
   const [connected, setConnected] = useState(true);
+  const [syncStopped, setSyncStopped] = useState(false);
   const [localeTick, setLocaleTick] = useState(0);
   const [extHost, setExtHost] = useState<ExtensionHost | null>(null);
   const [extTick, setExtTick] = useState(0);
@@ -374,6 +375,18 @@ export function App({ backend }: { backend: LineBackend }) {
     setSquareChats((prev) => prev?.map((c) => (c.mid === chatMid && c.unreadCount ? { ...c, unreadCount: 0 } : c)) ?? prev);
   }, []);
 
+  // Extension popup bridge: report unread/login/sync state to the
+  // service worker (badge + popup), answer its state queries, and run
+  // popup actions (talk/settings/stop/resume/logout/login).
+  const unreadRef = useRef(0);
+  unreadRef.current = unreadTotal;
+  const syncStoppedRef = useRef(false);
+  syncStoppedRef.current = syncStopped;
+  const applySync = useCallback((stopped: boolean) => {
+    setSyncStopped(stopped);
+    backend.setSyncEnabled?.(!stopped);
+  }, [backend]);
+
   const onLogout = useCallback(async () => {
     try { await backend.logout(); } catch { /* still drop to login */ }
     setSession({ status: "logged-out" });
@@ -383,6 +396,87 @@ export function App({ backend }: { backend: LineBackend }) {
     setSquareChats(null);
     navigate("#/chats");
   }, [backend]);
+
+  useEffect(() => {
+    if (!isExtensionRuntime()) return;
+    const chromeLike = (globalThis as {
+      chrome?: { runtime?: {
+        sendMessage?: (m: unknown) => Promise<unknown>;
+        onMessage?: { addListener: (fn: never) => void; removeListener: (fn: never) => void };
+      } };
+    }).chrome;
+    const runtime = chromeLike?.runtime;
+    if (!runtime?.sendMessage) return;
+    const report = () => {
+      void runtime.sendMessage!({
+        type: "linejs-app:state",
+        unread: unreadRef.current,
+        loggedIn: sessionRef.current?.status === "ready",
+        syncStopped: syncStoppedRef.current,
+      }).catch(() => {});
+    };
+    report();
+    const listener = (
+      message: { type?: string; action?: string; hash?: string },
+      _sender: unknown,
+      sendResponse: (r: unknown) => void,
+    ) => {
+      if (message?.type === "linejs-app:get-state") {
+        sendResponse({
+          ok: true,
+          state: {
+            unread: unreadRef.current,
+            loggedIn: sessionRef.current?.status === "ready",
+            syncStopped: syncStoppedRef.current,
+          },
+        });
+        return false;
+      }
+      if (message?.type === "linejs-app:action") {
+        const action = message.action;
+        if (action === "stop") applySync(true);
+        else if (action === "resume") applySync(false);
+        else if (action === "logout") void onLogout();
+        else if (message.hash) navigate(message.hash);
+        else if (action === "settings") navigate("#/settings/basic");
+        else navigate("#/chats");
+        sendResponse({ ok: true });
+        return false;
+      }
+      return false;
+    };
+    runtime.onMessage?.addListener(listener as never);
+    // Initial: a persisted 停止 from the popup (set while no app tab was
+    // open) and a popupAction carried by a freshly opened tab.
+    void (async () => {
+      try {
+        const res = await runtime.sendMessage!({ type: "linejs-app:popup-state" }) as
+          { ok?: boolean; state?: { syncStopped?: boolean } } | undefined;
+        if (res?.state?.syncStopped) applySync(true);
+      } catch { /* ignore */ }
+      const action = new URLSearchParams(location.search).get("popupAction");
+      if (action) {
+        history.replaceState(null, "", location.pathname + location.hash);
+        if (action === "logout") void onLogout();
+        else if (action === "settings") navigate("#/settings/basic");
+        else navigate("#/chats");
+      }
+    })();
+    return () => runtime.onMessage?.removeListener(listener as never);
+  }, [applySync, onLogout]);
+
+  useEffect(() => {
+    if (!isExtensionRuntime()) return;
+    const chromeLike = (globalThis as {
+      chrome?: { runtime?: { sendMessage?: (m: unknown) => Promise<unknown> } };
+    }).chrome;
+    void chromeLike?.runtime?.sendMessage?.({
+      type: "linejs-app:state",
+      unread: unreadTotal,
+      loggedIn: session?.status === "ready",
+      syncStopped,
+    }).catch(() => {});
+  }, [unreadTotal, session, syncStopped]);
 
   const extOverlay = (
     <>

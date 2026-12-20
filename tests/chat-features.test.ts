@@ -20,14 +20,14 @@ const chat = (mid: string, unreadCount: number, lastMessageAt: number, pinned = 
 
 describe("chat sort modes", () => {
   const chats = [chat("a", 0, 300), chat("b", 3, 100), chat("c", 3, 200), chat("d", 1, 400), chat("e", 0, 500, true)];
-  it("unread: unread desc, then pinned, then recent", () => {
-    expect(applyChatSort(chats, "unread").map((c) => c.mid)).toEqual(["c", "b", "d", "e", "a"]);
+  it("unread: APK order pinned, mentioned, unread, read, recent within", () => {
+    expect(applyChatSort(chats, "unread").map((c) => c.mid)).toEqual(["e", "d", "c", "b", "a"]);
   });
   it("recent: pinned first, then last updated", () => {
     expect(applyChatSort(chats, "recent").map((c) => c.mid)).toEqual(["e", "d", "a", "c", "b"]);
   });
   it("unreadOnly filters and keeps unread order", () => {
-    expect(applyChatSort(chats, "unreadOnly").map((c) => c.mid)).toEqual(["c", "b", "d"]);
+    expect(applyChatSort(chats, "unreadOnly").map((c) => c.mid)).toEqual(["d", "c", "b"]);
   });
 });
 

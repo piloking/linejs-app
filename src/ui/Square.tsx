@@ -15,6 +15,7 @@ import type {
 import type { UiSettings } from "../state/settings";
 import { Avatar, EmptyState, ErrorBox, SearchBox, Spinner, UnreadBadge } from "./components";
 import { formatListTime } from "./format";
+import { compareSquareChats } from "../backend/types";
 import { notesPath, navigate, squareChatPath, squarePath, squaresPath } from "./router";
 import { Icon } from "./icons";
 import { TalkRoom, type IncomingEvent } from "./TalkRoom";
@@ -41,15 +42,18 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
       map.set(chat.squareMid, [...(map.get(chat.squareMid) ?? []), chat]);
     }
     for (const list of map.values()) {
-      list.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
+      list.sort(compareSquareChats);
     }
     return map;
   }, [squareChats]);
 
   const q = query.trim().toLowerCase();
-  const visibleSquares = (squares ?? []).filter(
-    (s) => !q || s.name.toLowerCase().includes(q),
-  );
+  const visibleSquares = (squares ?? [])
+    .filter((s) => !q || s.name.toLowerCase().includes(q))
+    // Square list follows latest chat activity (APK chat order).
+    .sort((a, b) =>
+      ((chatsOf.get(b.mid)?.[0]?.lastMessageAt ?? 0) -
+        (chatsOf.get(a.mid)?.[0]?.lastMessageAt ?? 0)));
   const visibleChats = (squareMid ? (chatsOf.get(squareMid) ?? []) : []).filter(
     (c) => !q || c.name.toLowerCase().includes(q) || (c.lastMessageText ?? "").toLowerCase().includes(q),
   );
@@ -135,7 +139,7 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
               aria-label={`${chat.name}${chat.unreadCount ? `、未読${chat.unreadCount}件` : ""}${chat.mentioned ? "、メンションあり" : ""}`}
               onClick={() => navigate(squareChatPath(squareMid, chat.mid))}
             >
-              <Avatar name={chat.name} size={52} mid={chat.mid} />
+              <Avatar name={chat.name} pictureUrl={chat.pictureUrl} size={52} mid={chat.mid} />
               <span class="list-row-main info">
                 <span class="list-row-name title-box"><strong>{chat.name}</strong></span>
                 <span class="list-row-sub description">
@@ -198,6 +202,7 @@ export function SquareRoom({ backend, square, squareChat, profile, friends, ui, 
     mid: squareChat.mid,
     type: "group",
     name: squareChat.name,
+    pictureUrl: squareChat.pictureUrl ?? square?.pictureUrl,
     memberCount: members?.length,
     unreadCount: squareChat.unreadCount,
     lastMessageText: squareChat.lastMessageText,

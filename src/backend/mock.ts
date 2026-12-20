@@ -141,6 +141,12 @@ export class MockBackend implements LineBackend {
   private readonly fetchFn: typeof fetch;
 
   private session: SessionState = { status: "logged-out" };
+  syncEnabled = true;
+
+  setSyncEnabled(enabled: boolean): void {
+    this.syncEnabled = enabled;
+    this.emit({ type: "connection", connected: enabled });
+  }
   /** Same BrowserStorage as the real backend, so 設定 > storage works in mock QA. */
   private readonly storage = new BrowserStorage();
   private handlers = new Set<(event: BackendEvent) => void>();
@@ -359,11 +365,11 @@ export class MockBackend implements LineBackend {
     }
 
     this.squares = [
-      { mid: "s-hobby", name: "趣味の広場（モック）", memberCount: 128 },
-      { mid: "s-dev", name: "開発コミュニティ（モック）", memberCount: 512 },
+      { mid: "s-hobby", name: "趣味の広場（モック）", memberCount: 128, pictureUrl: "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='104' height='104'%3E%3Crect width='104' height='104' fill='%2306c755'/%3E%3Ctext x='52' y='66' font-size='44' text-anchor='middle' fill='white'%3E趣%3C/text%3E%3C/svg%3E" },
+      { mid: "s-dev", name: "開発コミュニティ（モック）", memberCount: 512, pictureUrl: "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='104' height='104'%3E%3Crect width='104' height='104' fill='%23457ed7'/%3E%3Ctext x='52' y='66' font-size='44' text-anchor='middle' fill='white'%3E開%3C/text%3E%3C/svg%3E" },
     ];
     this.squareChats = [
-      { mid: "m-hobby-talk", squareMid: "s-hobby", name: "雑談", unreadCount: 2 },
+      { mid: "m-hobby-talk", squareMid: "s-hobby", name: "雑談", unreadCount: 2, pictureUrl: "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='104' height='104'%3E%3Crect width='104' height='104' fill='%23f59e0b'/%3E%3Ctext x='52' y='66' font-size='44' text-anchor='middle' fill='white'%3E雑%3C/text%3E%3C/svg%3E" },
       { mid: "m-hobby-photo", squareMid: "s-hobby", name: "写真共有", unreadCount: 0 },
       { mid: "t-dev-qa", squareMid: "s-dev", name: "質問部屋", unreadCount: 2 },
     ];

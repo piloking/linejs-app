@@ -337,12 +337,24 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
   return dto;
 }
 
+/**
+ * Square profile/chat/member image hash -> profile CDN URL.
+ * APK (ar8/b.h): https://profile.line-scdn.net/<hash>[/preview],
+ * no auth header (the Glide header builder only signs OBS-host URLs).
+ * Empty hash means no icon; Avatar falls back to the initial.
+ */
+export function obsHashUrl(hash: string | undefined | null): string | undefined {
+  const h = hash?.trim();
+  if (!h) return undefined;
+  if (/^https?:\/\//.test(h)) return h;
+  return `https://profile.line-scdn.net/${h.replace(/^\/+/, "")}`;
+}
+
 export function squareToDto(raw: LINETypes.Square, memberCount?: number): SquareDto {
   return {
     mid: raw.mid,
     name: raw.name ?? "",
-    // profileImageObsHash is an OBS hash, not a public URL; there is no
-    // unauthenticated CDN form we can rely on, so no pictureUrl.
+    pictureUrl: obsHashUrl(raw.profileImageObsHash),
     memberCount,
   };
 }
@@ -356,6 +368,7 @@ export function squareChatToDto(
     mid: raw.squareChatMid,
     squareMid: raw.squareMid,
     name: raw.name ?? "",
+    pictureUrl: obsHashUrl(raw.chatImageObsHash),
     unreadCount: status?.otherStatus?.unreadMessageCount ?? 0,
     lastMessageText: lastMessage?.text,
     lastMessageAt: lastMessage?.createdAt,
@@ -366,6 +379,7 @@ export function squareMemberToUserDto(raw: LINETypes.SquareMember): UserDto {
   return {
     mid: raw.squareMemberMid,
     displayName: raw.displayName ?? "",
+    pictureUrl: obsHashUrl(raw.profileImageObsHash),
     isFriend: false,
   };
 }

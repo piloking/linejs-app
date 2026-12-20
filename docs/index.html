@@ -19,21 +19,21 @@
 <h1>linejs-app ブックマークレット</h1>
 <p>LINE Chrome拡張UIのPreact再実装（バックエンドはlinejs）を、
 <code>legy-jp.line-apps.com</code> のHTMLエラーページ上で起動するための
-ブックマークレット配布ページです。バージョン: <strong>0.8.3</strong></p>
+ブックマークレット配布ページです。バージョン: <strong>0.8.4</strong></p>
 
 <h2>登録</h2>
 <p>下のリンクをブックマークバーへドラッグ＆ドロップしてください。</p>
-<p><a class="drag" href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.3.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.3</a></p>
+<p><a class="drag" href="javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.4.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()">linejs-app 0.8.4</a></p>
 <p class="note">ドラッグできない場合は、下の文字列（通常の
 <code>javascript:</code> URL）をコピーして、ブックマークのURL欄に貼り付けてください。</p>
-<textarea rows="5" readonly onclick="this.select()">javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.3.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()</textarea>
+<textarea rows="5" readonly onclick="this.select()">javascript:(()=>{const u=&quot;https://piloking.github.io/linejs-app/linejs-app-0.8.4.js&quot;;const s=document.createElement(&quot;script&quot;);s.charset=&quot;utf-8&quot;;s.src=u+(u.includes(&quot;?&quot;)?&quot;&amp;&quot;:&quot;?&quot;)+&quot;t=&quot;+Date.now();s.onload=()=>s.remove();s.onerror=()=>{s.remove();alert(&quot;linejs-app の読み込みに失敗しました（詳細は取得できません。配信URLとHTTPSを確認してください）&quot;);};document.head.appendChild(s);})()</textarea>
 
 <h2>使い方</h2>
 <ol>
   <li><code>https://legy-jp.line-apps.com/sn</code> など、起動ホストの
       HTMLエラーページを開く。</li>
   <li>登録したブックマークをクリックするとアプリが起動する
-      （bundle: <code>https://piloking.github.io/linejs-app/linejs-app-0.8.3.js</code>）。</li>
+      （bundle: <code>https://piloking.github.io/linejs-app/linejs-app-0.8.4.js</code>）。</li>
   <li>もう一度クリックすると閉じて元のページに戻る。</li>
 </ol>
 
@@ -43,12 +43,12 @@
 インストール後、拡張アイコンをクリックすると通常タブでアプリが
 開きます（既に開いているタブがあればフォーカスします）。</p>
 <ul>
-  <li><a href="linejs-app-extension-0.8.3.zip" download>linejs-app-extension-0.8.3.zip</a>
+  <li><a href="linejs-app-extension-0.8.4.zip" download>linejs-app-extension-0.8.4.zip</a>
       （推奨。CRXの中身である拡張機能ファイル一式。展開して
       <code>chrome://extensions</code> で開発者モードを有効にし、
       「パッケージ化されていない拡張機能を読み込む」で展開先フォルダを指定。
       manifestの公開鍵により拡張機能IDはCRX版と同一になります）</li>
-  <li><a href="linejs-app-0.8.3.crx" download>linejs-app-0.8.3.crx</a>
+  <li><a href="linejs-app-0.8.4.crx" download>linejs-app-0.8.4.crx</a>
       （CRX3、開発者署名済み。ポリシー配布
       <code>ExtensionInstallForcelist</code>＋
       <a href="updates.xml">updates.xml</a> 用、またはChromium系ブラウザ用）</li>

@@ -97,10 +97,19 @@ async function rewriteRequest(
     redirect: request.redirect,
   };
   if (request.method !== "GET" && request.method !== "HEAD" && request.body) {
-    // Buffer the body: streaming request bodies (duplex:"half") require
-    // HTTP/2 in Chrome and fail with ERR_ALPN_NEGOTIATION_FAILED on
-    // plain-HTTP endpoints such as legy-mock-proxy.
-    init.body = await request.clone().arrayBuffer();
+    if (new URL(request.url).pathname.startsWith("/PUSH/")) {
+      // The push subscription body is an open-ended stream: buffering it
+      // would wait forever for the stream to close and the request
+      // would never be sent, while the reconnect loop kept issuing new
+      // subscriptions. Pass the stream (and its abort signal) through.
+      init.body = request.body;
+      (init as RequestInit & { duplex: "half" }).duplex = "half";
+    } else {
+      // Buffer the body: streaming request bodies (duplex:"half") require
+      // HTTP/2 in Chrome and fail with ERR_ALPN_NEGOTIATION_FAILED on
+      // plain-HTTP endpoints such as legy-mock-proxy.
+      init.body = await request.clone().arrayBuffer();
+    }
   }
   return new Request(newUrl, init);
 }

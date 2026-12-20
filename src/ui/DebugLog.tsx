@@ -28,6 +28,7 @@ export function DebugLogPage() {
   const [query, setQuery] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
   const [cap, setCap] = useState(logStore.cap);
+  const [consoleOutput, setConsoleOutput] = useState(logStore.consoleOutput);
   const [notice, setNotice] = useState("");
   const [grants, setGrants] = useState(loadLiffGrants);
   const listRef = useRef<HTMLDivElement>(null);
@@ -90,6 +91,19 @@ export function DebugLogPage() {
             onChange={(e) => setAutoScroll((e.currentTarget as HTMLInputElement).checked)}
           />
           自動スクロール
+        </label>
+        <label class="check-row">
+          <input
+            type="checkbox"
+            checked={consoleOutput}
+            aria-label="console.logへ出力"
+            onChange={(e) => {
+              const v = (e.currentTarget as HTMLInputElement).checked;
+              logStore.setConsoleOutput(v);
+              setConsoleOutput(v);
+            }}
+          />
+          console.logへ出力
         </label>
         <label>
           保持件数

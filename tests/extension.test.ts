@@ -81,6 +81,7 @@ function loadServiceWorker() {
       onClicked: on("action.onClicked"),
       setBadgeText: vi.fn(async () => {}),
       setBadgeBackgroundColor: vi.fn(async () => {}),
+      setIcon: vi.fn(async () => {}),
     },
     notifications: {
       create: vi.fn(async () => {}),
@@ -95,9 +96,17 @@ function loadServiceWorker() {
       create: vi.fn(async (opts: object) => ({ id: 7, windowId: 42, ...opts })),
       get: vi.fn(async (id: number) => ({ id, windowId: 42 })),
       update: vi.fn(async () => {}),
+      sendMessage: vi.fn(async () => { throw new Error("no receiver"); }),
       onRemoved: on("tabs.onRemoved"),
     },
     storage: {
+      local: {
+        get: vi.fn(async (key: string) => ({ [key]: storageData.get(`local:${key}`) })),
+        set: vi.fn(async (obj: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(obj)) storageData.set(`local:${k}`, v);
+        }),
+        remove: vi.fn(async (key: string) => storageData.delete(`local:${key}`)),
+      },
       session: {
         get: vi.fn(async (key: string) => ({ [key]: storageData.get(key) })),
         set: vi.fn(async (obj: Record<string, unknown>) => {
@@ -283,5 +292,68 @@ describe("scripts/build-extension.mjs", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("missing.js");
     expect(result.stderr).toContain("*://*/*");
+  });
+});
+
+describe("extension popup", () => {
+  it("manifest declares the popup and its files exist", () => {
+    expect(manifest.action.default_popup).toBe("popup.html");
+    for (const f of ["popup.html", "popup.js",
+      "icons/icon16-gray.png", "icons/icon48-gray.png", "icons/icon128-gray.png"]) {
+      expect(existsSync(join(repoRoot, "extension", f)), f).toBe(true);
+    }
+    const html = readFileSync(join(repoRoot, "extension/popup.html"), "utf8");
+    for (const label of ["トーク", "設定", "停止", "ログアウト"]) {
+      expect(html).toContain(label);
+    }
+  });
+
+  it("state report drives badge and gray icon; popup reads last state", async () => {
+    const { chrome, sendMessage } = loadServiceWorker();
+    // Logged out: badge cleared, gray icon.
+    await sendMessage({ type: "linejs-app:state", unread: 5, loggedIn: false, syncStopped: false });
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: "" });
+    expect(chrome.action.setIcon).toHaveBeenLastCalledWith({
+      path: expect.objectContaining({ 16: "icons/icon16-gray.png" }),
+    });
+    // Logged in + syncing: badge = unread, normal icon.
+    await sendMessage({ type: "linejs-app:state", unread: 5, loggedIn: true, syncStopped: false });
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: "5" });
+    expect(chrome.action.setIcon).toHaveBeenLastCalledWith({
+      path: expect.objectContaining({ 16: "icons/icon16.png" }),
+    });
+    // Stopped: gray icon, badge kept.
+    const stopped = await sendMessage({ type: "linejs-app:popup-action", action: "stop" }) as
+      { ok: boolean; state: { syncStopped: boolean; appTabOpen: boolean } };
+    expect(stopped.state.syncStopped).toBe(true);
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: "5" });
+    expect(chrome.action.setIcon).toHaveBeenLastCalledWith({
+      path: expect.objectContaining({ 16: "icons/icon16-gray.png" }),
+    });
+    // Resume toggles back.
+    const resumed = await sendMessage({ type: "linejs-app:popup-action", action: "resume" }) as
+      { state: { syncStopped: boolean } };
+    expect(resumed.state.syncStopped).toBe(false);
+    expect(chrome.action.setIcon).toHaveBeenLastCalledWith({
+      path: expect.objectContaining({ 16: "icons/icon16.png" }),
+    });
+    // No app tab: popup-state returns the last reported values.
+    const state = await sendMessage({ type: "linejs-app:popup-state" }) as
+      { state: { unread: number; loggedIn: boolean; appTabOpen: boolean } };
+    expect(state.state).toMatchObject({ unread: 5, loggedIn: true, appTabOpen: false });
+  });
+
+  it("popup actions open the app tab with the action carried over", async () => {
+    const { chrome, sendMessage } = loadServiceWorker();
+    await sendMessage({ type: "linejs-app:popup-action", action: "settings" });
+    expect(chrome.tabs.create).toHaveBeenCalledWith({
+      url: "chrome-extension://test-extension-id/index.html?popupAction=settings#/settings/basic",
+    });
+    // Existing tab: focused and messaged instead of a new tab.
+    (chrome.tabs.sendMessage as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true });
+    await sendMessage({ type: "linejs-app:popup-action", action: "talk" });
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(7,
+      expect.objectContaining({ type: "linejs-app:action", action: "talk" }));
   });
 });
