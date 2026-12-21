@@ -5,7 +5,7 @@
 import { render } from "preact";
 import { afterEach, describe, expect, it } from "vitest";
 import { MockBackend } from "../src/backend/mock";
-import { DEFAULT_SETTINGS } from "../src/backend/types";
+import { DEFAULT_SETTINGS, NOTE_PAGE_SIZE } from "../src/backend/types";
 import { NotesPage } from "../src/ui/Notes";
 import { SquaresList } from "../src/ui/Square";
 
@@ -149,5 +149,64 @@ describe("Notes UI (mock data)", () => {
     );
     await flush();
     expect(el.textContent).toContain("週末登山の持ち物リスト");
+  });
+
+  // jsdom has no layout; fake a scrolled-to-bottom notes-body.
+  function scrollNotesToBottom(el: HTMLElement) {
+    const body = el.querySelector(".notes-body") as HTMLElement;
+    Object.defineProperty(body, "scrollHeight", { value: 1000, configurable: true });
+    Object.defineProperty(body, "clientHeight", { value: 200, configurable: true });
+    Object.defineProperty(body, "scrollTop", { value: 900, configurable: true });
+    body.dispatchEvent(new Event("scroll"));
+  }
+
+  it("list loads the next page on scroll to the bottom, then stops", async () => {
+    const { backend: b, profile } = await loggedInBackend();
+    const scope = { kind: "group" as const, chatMid: "c-group-dev" };
+    const el = mount(
+      <NotesPage backend={b} scope={scope} view="list" profile={profile} title="開発チーム" onBack={() => {}} />,
+    );
+    await flush();
+    // Seeded group list exceeds one page; only the first page shows.
+    expect(el.querySelectorAll(".note-card")).toHaveLength(NOTE_PAGE_SIZE);
+    scrollNotesToBottom(el);
+    await flush();
+    const cards = el.querySelectorAll(".note-card");
+    expect(cards.length).toBeGreaterThan(NOTE_PAGE_SIZE);
+    expect(el.textContent).toContain("過去のノート 20");
+    // Short second page = end of list; scrolling adds nothing.
+    scrollNotesToBottom(el);
+    await flush();
+    expect(el.querySelectorAll(".note-card")).toHaveLength(cards.length);
+  });
+
+  it("load-more failure keeps the list and offers a retry", async () => {
+    const { backend: b, profile } = await loggedInBackend();
+    const scope = { kind: "group" as const, chatMid: "c-group-dev" };
+    const orig = b.listNotes.bind(b);
+    let failOnce = true;
+    b.listNotes = async (s, cursor) => {
+      if (cursor && failOnce) {
+        failOnce = false;
+        throw new Error("boom");
+      }
+      return orig(s, cursor);
+    };
+    const el = mount(
+      <NotesPage backend={b} scope={scope} view="list" profile={profile} title="開発チーム" onBack={() => {}} />,
+    );
+    await flush();
+    expect(el.querySelectorAll(".note-card")).toHaveLength(NOTE_PAGE_SIZE);
+    scrollNotesToBottom(el);
+    await flush();
+    expect(el.querySelectorAll(".note-card")).toHaveLength(NOTE_PAGE_SIZE);
+    expect(el.textContent).toContain("追加取得できませんでした");
+    const retry = [...el.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("再試行"),
+    )!;
+    retry.click();
+    await flush();
+    expect(el.querySelectorAll(".note-card").length).toBeGreaterThan(NOTE_PAGE_SIZE);
+    expect(el.textContent).not.toContain("追加取得できませんでした");
   });
 });

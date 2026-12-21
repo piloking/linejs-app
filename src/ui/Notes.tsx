@@ -2,8 +2,15 @@
 // addition (the official extension has no note surface either).
 // Routes: #/notes/group/:chatMid[...] and
 // #/notes/square/:squareMid/:squareChatMid[...] (see router.ts).
-import { useCallback, useEffect, useState } from "preact/hooks";
-import type { LineBackend, NoteDto, NoteLinkPreviewDto, NoteScope, ProfileDto } from "../backend/types";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import {
+  NOTE_PAGE_SIZE,
+  type LineBackend,
+  type NoteDto,
+  type NoteLinkPreviewDto,
+  type NoteScope,
+  type ProfileDto,
+} from "../backend/types";
 import { Icon } from "./icons";
 import {
   Avatar,
@@ -82,6 +89,15 @@ function NoteLinkPreview({ preview, asLink }: { preview: NoteLinkPreviewDto; asL
 
 export function NotesPage({ backend, scope, view, postId, profile, title, onBack }: Props) {
   const [notes, setNotes] = useState<NoteDto[] | null>(null);
+  // List paging: a full first page (NOTE_PAGE_SIZE) may have an
+  // older page, appended on scroll to the bottom. Only the first
+  // page is cached; appended pages are refetched per visit.
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState("");
+  const loadingMoreRef = useRef(false);
+  const listGenRef = useRef(0);
+  const listBodyRef = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState<NoteDto | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -98,24 +114,79 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
     });
 
   const loadList = useCallback(async () => {
+    // Invalidate any in-flight load-more from a previous list.
+    listGenRef.current++;
+    loadingMoreRef.current = false;
+    setLoadingMore(false);
+    setMoreError("");
+    setHasMore(false);
     setError("");
     // Within the cache TTL the list is served without a refetch;
-    // mutations below invalidate the scope first.
+    // mutations below invalidate the scope first. The cache holds
+    // only the first page; a full cached page can still page on.
     const cached = await loadNotesCache(profile.mid, scope);
     if (cached) {
       setNotes(cached);
+      setHasMore(cached.length === NOTE_PAGE_SIZE);
       return;
     }
     setNotes(null);
     try {
       const loaded = await backend.listNotes(scope);
       setNotes(loaded);
+      setHasMore(loaded.length === NOTE_PAGE_SIZE);
       void saveNotesCache(profile.mid, scope, loaded);
     } catch (e) {
       setError(errText(e));
       setNotes([]);
     }
   }, [backend, profile.mid, scope.kind, scope.chatMid]);
+
+  const loadMore = useCallback(async () => {
+    if (loadingMoreRef.current || !hasMore || !notes?.length) return;
+    const last = notes[notes.length - 1];
+    const gen = listGenRef.current;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    setMoreError("");
+    try {
+      const page = await backend.listNotes(scope, {
+        postId: last.postId,
+        updatedAt: last.updatedAt,
+      });
+      if (gen !== listGenRef.current) return;
+      const seen = new Set(notes.map((n) => n.postId));
+      const fresh = page.filter((n) => !seen.has(n.postId));
+      if (fresh.length) setNotes([...notes, ...fresh]);
+      // End of list: a short page, or a page with nothing new
+      // (cursor not advancing server-side) — stop either way.
+      setHasMore(page.length === NOTE_PAGE_SIZE && fresh.length > 0);
+    } catch (e) {
+      if (gen !== listGenRef.current) return;
+      // Keep the loaded list; surface the failure with a retry.
+      setMoreError(`ノートを追加取得できませんでした: ${errText(e)}`);
+    } finally {
+      if (gen === listGenRef.current) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [backend, scope.kind, scope.chatMid, hasMore, notes]);
+
+  const onListScroll = (e: Event) => {
+    const el = e.currentTarget as HTMLDivElement;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 240) void loadMore();
+  };
+
+  // A full page that does not overflow the viewport never scrolls;
+  // fetch the next page until it does (or the list ends).
+  useEffect(() => {
+    if (view !== "list" || !hasMore || loadingMore || moreError) return;
+    const el = listBodyRef.current;
+    if (el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight < 240) {
+      void loadMore();
+    }
+  }, [view, hasMore, loadingMore, moreError, notes, loadMore]);
 
   const loadDetail = useCallback(async () => {
     if (!postId) return;
@@ -375,7 +446,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
   return (
     <section class="notes-page" aria-label={tt("talk.menu.notes", "ノート")}>
       {header("トークに戻る", onBack)}
-      <div class="notes-body">
+      <div class="notes-body" ref={listBodyRef} onScroll={onListScroll}>
         {error && <ErrorBox message={error} onRetry={() => void loadList()} />}
         {notes === null && !error && <Spinner />}
         {notes !== null && notes.length === 0 && !error && (
@@ -401,6 +472,20 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
             );
           })}
         </div>
+        {loadingMore && <div class="muted note-list-more">読み込み中...</div>}
+        {moreError && (
+          <div class="error-box" role="alert">
+            {moreError}{" "}
+            <button
+              type="button"
+              class="btn btn-outline btn-small"
+              disabled={loadingMore}
+              onClick={() => void loadMore()}
+            >
+              再試行
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );
