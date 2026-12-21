@@ -38,6 +38,10 @@ import {
 import { GroupAdminDialog } from "./GroupAdmin";
 import { openPollLiff } from "./poll-liff";
 import { UrlPreviewList } from "./UrlPreview";
+import {
+  downloadTextFile, exportFileName, fetchAllMessagesForExport,
+  formatTalkTxt, formatThriftJson,
+} from "./talk-export";
 
 export interface IncomingEvent { seq: number; event: BackendEvent }
 
@@ -651,6 +655,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const announceSeqRef = useRef(0);
   const [memberList, setMemberList] = useState<UserDto[] | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
+  // History download (txt / thrift JSON) in progress.
+  const [exporting, setExporting] = useState<"txt" | "json" | null>(null);
   const [squareCoverOpen, setSquareCoverOpen] = useState(false);
   const [groupCoverOpen, setGroupCoverOpen] = useState(false);
   const [mediaId, setMediaId] = useState<string | null>(null);
@@ -876,6 +882,54 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     try {
       setMemberList(backend.listChatMembers ? await backend.listChatMembers(chatMid) : []);
     } catch { setMemberList([]); }
+  };
+
+  // History download from the header … menu: walk the whole
+  // history (talk-export.ts), then save as txt or thrift JSON
+  // (chunks removed). Sender names resolve through the member
+  // list, fetched first for talk chats when not already loaded.
+  const exportHistory = async (format: "txt" | "json") => {
+    if (exporting) return;
+    setHeaderMenu(false);
+    setExporting(format);
+    try {
+      let names = memberList;
+      if (format === "txt" && kind === "talk" && !names?.length && backend.listChatMembers) {
+        try {
+          names = await backend.listChatMembers(chatMid);
+          setMemberList(names);
+        } catch { /* fall back to known names / mids */ }
+      }
+      const nameMap = new Map((names ?? []).map((u) => [u.mid, u.displayName]));
+      const { messages: exported, rawMissing } = await fetchAllMessagesForExport(
+        backend, chatMid, kind === "square",
+        {
+          withRaw: format === "json",
+          onProgress: (n) => setNotice(`履歴を取得中… ${n}件`),
+        },
+      );
+      if (format === "txt") {
+        downloadTextFile(
+          exportFileName(title, "txt"),
+          formatTalkTxt(exported.map((m) => m.dto), (mid) => nameMap.get(mid) ?? nameOf(mid)),
+          "text/plain;charset=utf-8",
+        );
+        setNotice(`トーク履歴をダウンロードしました（${exported.length}件）`);
+      } else {
+        downloadTextFile(
+          exportFileName(title, "json"),
+          formatThriftJson(exported),
+          "application/json;charset=utf-8",
+        );
+        setNotice(rawMissing
+          ? `thrift JSONをダウンロードしました（${exported.length - rawMissing}件、raw取得不可${rawMissing}件を除く）`
+          : `thrift JSONをダウンロードしました（${exported.length}件）`);
+      }
+    } catch (e) {
+      setNotice(`履歴の取得に失敗しました: ${errText(e)}`);
+    } finally {
+      setExporting(null);
+    }
   };
 
   const markReadThroughHooks = useCallback((messageId: string) => {
@@ -1996,6 +2050,14 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                 投票
               </button>
             )}
+            <button type="button" role="menuitem" disabled={exporting !== null}
+              onClick={() => void exportHistory("txt")}>
+              {exporting === "txt" ? "履歴を取得中…" : "トーク履歴をtxtでダウンロード"}
+            </button>
+            <button type="button" role="menuitem" disabled={exporting !== null}
+              onClick={() => void exportHistory("json")}>
+              {exporting === "json" ? "履歴を取得中…" : "トーク履歴をthrift JSONでダウンロード"}
+            </button>
             <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); toggleMuted(); }}>
               {muted ? "通知をオンにする（この端末内のみ）" : "通知をオフにする（この端末内のみ）"}
             </button>

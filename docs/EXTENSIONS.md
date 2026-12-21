@@ -280,6 +280,7 @@ lineext.network.fetch(url, { method, headers, body })
   // -> { status, ok, headers, bodyText }（2MB上限）
 lineext.network.fetch(url, { responseType: "base64" })
   // -> { status, ok, headers, bodyBase64 }（バイナリ用、8MB上限）
+  // https必須（httpは localhost と dl.shop.line.naver.jp のみ許可）
 lineext.notifications.show(title, body)
 lineext.assets.getDataUrl(path)             // 自パッケージ内ファイル（スコープ不要）
 
