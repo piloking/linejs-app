@@ -365,8 +365,11 @@ $("poll-create").addEventListener("click", () => {
 });
 
 // ---------------------------------------------------------------- search --
-// square-api.line.me/smw/ 配下の検索APIは個別パス未特定。推測パスを
-// 既定にせず、ユーザーが入力したパスだけを liff.fetch する。
+// 検索API（ユーザー提供 2026-12-22）:
+// GET https://square-api.line.me/smw/api/v2p/sm/search?query=<q>&limit=20
+// 追加取得は &ct=<取得済み件数>（ct=20 で21件目から）。
+const SEARCH_LIMIT = 20;
+const searchState = { query: null, ct: 0, total: 0, hasMore: false, loading: false };
 function findArrays(value, out, depth) {
   if (depth > 6 || value === null || typeof value !== "object") return out;
   if (Array.isArray(value)) {
@@ -388,16 +391,18 @@ function pickField(obj, keys) {
   return undefined;
 }
 
-function renderSearchResult(data) {
+function renderSearchResult(data, append) {
   const box = $("search-result");
-  box.textContent = "";
+  if (!append) box.textContent = "";
   const arrays = findArrays(data, [], 0)
     .sort((a, b) => b.length - a.length);
   const items = arrays.find((arr) => arr.some((item) => pickField(item, [
     "name", "squareName", "displayName", "title",
   ]) !== undefined)) || arrays[0] || [];
   if (!items.length) {
-    box.textContent = "一覧として表示できる配列が結果にありませんでした（生JSONを確認してください）。";
+    if (!append) {
+      box.textContent = "一覧として表示できる配列が結果にありませんでした（生JSONを確認してください）。";
+    }
     return 0;
   }
   for (const item of items) {
@@ -430,32 +435,59 @@ function renderSearchResult(data) {
   return items.length;
 }
 
-async function runSearch() {
-  const keyword = $("search-keyword").value.trim();
-  let path = $("search-path").value.trim();
-  if (!path) {
-    throw new Error("検索APIパスが未特定のため、パス（/smw/... 形式）を入力してください");
+async function runSearch(append) {
+  if (searchState.loading) return;
+  const query = append ? searchState.query : $("search-keyword").value.trim();
+  if (!append) {
+    searchState.query = query;
+    searchState.ct = 0;
+    searchState.total = 0;
+    searchState.hasMore = false;
+    $("search-more").hidden = true;
   }
-  if (!path.startsWith("/smw/")) {
-    throw new Error("パスは /smw/ で始まる形式で入力してください");
+  const ct = searchState.ct;
+  let path = `/smw/api/v2p/sm/search?query=${encodeURIComponent(query)}&limit=${SEARCH_LIMIT}`;
+  if (ct > 0) path += `&ct=${ct}`;
+  searchState.loading = true;
+  $("search-more").disabled = true;
+  setStatus("search-status", append ? "追加取得中..." : "検索中...");
+  try {
+    const { raw, data } = await liffFetch(SQUARE_LIFF_ID, undefined, SQUARE_BASE + path, {
+      method: "GET",
+      headers: { "Content-Type": "application/json" },
+    });
+    const count = renderSearchResult(data, append);
+    searchState.ct = ct + count;
+    searchState.total += count;
+    // limit件返れば続きがあるとみなす。未満なら終端。
+    searchState.hasMore = count >= SEARCH_LIMIT;
+    $("search-more").hidden = !searchState.hasMore;
+    $("search-raw").textContent = typeof raw === "string"
+      ? raw : JSON.stringify(raw, null, 2);
+    $("search-raw-wrap").hidden = false;
+    setStatus("search-status", searchState.total
+      ? `${searchState.total}件を表示しました${searchState.hasMore ? "（続きあり）" : ""}`
+      : "結果を取得しました");
+  } finally {
+    searchState.loading = false;
+    $("search-more").disabled = false;
   }
-  if (path.includes("{keyword}")) {
-    path = path.split("{keyword}").join(encodeURIComponent(keyword));
-  } else if (keyword && !/[?&]keyword=/.test(path)) {
-    path += `${path.includes("?") ? "&" : "?"}keyword=${encodeURIComponent(keyword)}`;
-  }
-  setStatus("search-status", "検索中...");
-  const { raw, data } = await liffFetch(SQUARE_LIFF_ID, undefined, SQUARE_BASE + path, {
-    method: "GET",
-    headers: { "Content-Type": "application/json" },
-  });
-  const count = renderSearchResult(data);
-  $("search-raw").textContent = typeof raw === "string"
-    ? raw : JSON.stringify(raw, null, 2);
-  $("search-raw-wrap").hidden = false;
-  setStatus("search-status", count ? `${count}件を表示しました` : "結果を取得しました");
 }
 
 $("search-run").addEventListener("click", () => {
-  runSearch().catch((e) => setStatus("search-status", `検索できませんでした: ${e.message}`, true));
+  runSearch(false).catch((e) => setStatus("search-status", `検索できませんでした: ${e.message}`, true));
 });
+$("search-more").addEventListener("click", () => {
+  runSearch(true).catch((e) => setStatus("search-status", `追加取得できませんでした: ${e.message}`, true));
+});
+$("search-keyword").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("search-run").click();
+});
+// スクロール行き止まり近傍で追加取得する。
+window.addEventListener("scroll", () => {
+  if ($("pane-search").hidden || !searchState.hasMore || searchState.loading) return;
+  const doc = document.documentElement;
+  if (doc.scrollHeight - (window.scrollY + window.innerHeight) < 240) {
+    runSearch(true).catch((e) => setStatus("search-status", `追加取得できませんでした: ${e.message}`, true));
+  }
+}, { passive: true });

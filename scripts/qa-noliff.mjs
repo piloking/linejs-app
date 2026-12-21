@@ -5,9 +5,9 @@
 //
 // Checks: noliff appears in 設定 > 拡張機能 > 同梱拡張, installs through
 // the approval UI, guest-ready, custom tab opens the panel, 投票 /
-// オープンチャット検索 tabs switch, search path input defaults to empty
-// (個別パス未特定; placeholder shows the /smw/... form) and empty-path
-// search errors without any network call. Poll list / search fetch go
+// オープンチャット検索 tabs switch, search uses the fixed path
+// /smw/api/v2p/sm/search?query=…&limit=20 (ct= for continuation, no
+// path input). Poll list / search fetch go
 // through lineext.liff.fetch; their outcome depends on the host-side
 // implementation + approval, so only "status settles" is asserted.
 // The beforeOpenUri hook is probed via window.__lineextHost when the
@@ -231,28 +231,27 @@ try {
       return "panel visible";
     });
 
-    await attempt("オープンチャット検索タブ: パス既定空・未特定明記", async () => {
+    await attempt("オープンチャット検索タブ: 固定パス明記・パス入力なし", async () => {
       const frame = panelFrame();
       await frame.locator("#tab-search").click();
       await sleep(200);
       const text = await panelText();
-      assert(text.includes("未特定"), "未特定 note missing");
-      assert((await frame.locator("#search-path").inputValue()) === "",
-        "search path default is not empty (推測パス禁止)");
-      const placeholder = await frame.locator("#search-path")
-        .getAttribute("placeholder");
-      assert(placeholder && placeholder.includes("/smw/"),
-        `placeholder lacks /smw/... form: ${placeholder}`);
-      return `placeholder=${placeholder}`;
+      assert(text.includes("/smw/api/v2p/sm/search"), "fixed search path note missing");
+      assert(text.includes("limit=20"), "limit=20 note missing");
+      assert((await frame.locator("#search-path").count()) === 0,
+        "search path input still present");
+      assert(await frame.locator("#search-more").isHidden(),
+        "search-more should be hidden before search");
+      return "fixed path";
     });
 
-    await attempt("検索: パス空はエラー（通信なし）", async () => {
+    await attempt("検索: 固定パスで実行し status が確定する", async () => {
       const frame = panelFrame();
       await frame.locator("#search-keyword").fill("テスト");
       await frame.locator("#search-run").click();
       const status = await waitStatusSettled("search-status", /検索中/, 8000);
-      assert(/未特定|入力/.test(status), `status: ${status}`);
-      return status;
+      assert(/件を表示|結果を取得|検索できませんでした/.test(status), `status: ${status}`);
+      return status.slice(0, 160);
     });
 
     await attempt("投票一覧取得: liff.fetch 経由で status が確定する", async () => {

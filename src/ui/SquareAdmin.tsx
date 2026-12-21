@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { LineBackend, ProfileDto, UserDto } from "../backend/types";
 import { Avatar, PopupShell, Spinner } from "./components";
 import { VirtualRows } from "./virtual-rows";
-import { OPEN_LIFF_EVENT, type LiffLaunch } from "./links";
+import { isLineProvidedLiffId, OPEN_LIFF_EVENT, type LiffLaunch } from "./links";
 import {
   ActionMessages,
   AdminSection,
@@ -161,7 +161,7 @@ function openLeftMembers(scheme: string): void {
   const match = scheme.match(
     /(?:line:\/\/app\/|liff\.line\.me\/)([A-Za-z0-9_-]+)(\?[^#]*)?/,
   );
-  const launch: LiffLaunch | null = match
+  const raw: LiffLaunch | null = match
     ? {
         liffId: match[1],
         query: match[2] ? match[2].slice(1) : "to=leftSquareMember",
@@ -169,6 +169,10 @@ function openLeftMembers(scheme: string): void {
     : /^[A-Za-z0-9][A-Za-z0-9_-]{2,}$/.test(scheme)
       ? { liffId: scheme, query: "to=leftSquareMember" }
       : null;
+  // Config-delivered scheme; known LINE channels open confirm-free.
+  const launch: LiffLaunch | null = raw && isLineProvidedLiffId(raw.liffId)
+    ? { ...raw, trusted: true }
+    : raw;
   if (launch) {
     window.dispatchEvent(new CustomEvent(OPEN_LIFF_EVENT, { detail: launch }));
   } else {

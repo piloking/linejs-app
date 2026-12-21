@@ -5,8 +5,8 @@
 // chatappId / url channel is 1477715170, and its launch url carries
 // the current liffId. Only when that lookup fails (API error or no
 // matching entry) do we fall back to the last known hardcoded
-// liffId; that fallback is NOT API-resolved, so the caller opens it
-// with the usual confirm popup (trusted=false).
+// liffId. That fallback is a known LINE-provided liffId, so it
+// also opens without the confirm popup (trusted=true).
 import type { ChatappDto, LineBackend } from "../backend/types";
 import { OPEN_LIFF_EVENT, type LiffLaunch } from "./links";
 import { currentRouteContext, type RouteContext } from "./router";
@@ -42,7 +42,7 @@ let cached: Promise<string | null> | null = null;
 /**
  * Resolve the poll liffId via the API (cached per session).
  * Returns null when the API lookup fails / finds nothing; the
- * caller then uses POLL_FALLBACK_LIFF_ID with confirm.
+ * caller then uses POLL_FALLBACK_LIFF_ID (also trusted).
  */
 export function resolvePollLiffId(backend: LineBackend): Promise<string | null> {
   cached ??= backend.getChatapps()
@@ -57,9 +57,9 @@ export function resetPollLiffCache(): void {
 }
 
 /**
- * Open the poll LIFF in the overlay. API-resolved launches are
- * LINE-provided, so they open without the confirm popup
- * (trusted=true); the hardcoded fallback keeps the confirm.
+ * Open the poll LIFF in the overlay. Both the API-resolved id and
+ * the hardcoded fallback are LINE-provided, so they open without
+ * the confirm popup (trusted=true).
  * Context is inferred from the route at click time
  * (#/chats/c... / #/squares/s.../m...), or passed explicitly by
  * the room menu; it is fixed before the async liffId lookup so a
@@ -71,9 +71,11 @@ export async function openPollLiff(
 ): Promise<void> {
   const fixedContext = context ?? currentRouteContext();
   const liffId = await resolvePollLiffId(backend);
-  const launch: LiffLaunch = liffId
-    ? { liffId, trusted: true, context: fixedContext }
-    : { liffId: POLL_FALLBACK_LIFF_ID, context: fixedContext };
+  const launch: LiffLaunch = {
+    liffId: liffId ?? POLL_FALLBACK_LIFF_ID,
+    trusted: true,
+    context: fixedContext,
+  };
   window.dispatchEvent(
     new CustomEvent<LiffLaunch>(OPEN_LIFF_EVENT, { detail: launch }),
   );

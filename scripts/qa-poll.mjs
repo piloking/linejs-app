@@ -1,6 +1,8 @@
 // Poll LIFF button QA: group / open-chat 3-dot menu has 「投票」,
 // which resolves the liffId via getChatapps (MockBackend) and opens
 // the LIFF overlay with NO confirm popup (LINE-provided LIFF).
+// Also: a Flex-style poll permanent link executed via paste (the
+// noliff-disabled path) opens with NO confirm popup.
 // Usage: npm run build && node scripts/qa-poll.mjs
 import { createServer } from "node:http";
 import { existsSync } from "node:fs";
@@ -112,6 +114,22 @@ try {
       }
     }
   }
+  // Flex-embedded poll URI via paste execution (noliff disabled).
+  await page.evaluate(() => { location.hash = "#/addFriend"; });
+  await page.waitForSelector('input[aria-label="リンクを貼り付けて実行"]', { timeout: 10000 });
+  await page.locator('input[aria-label="リンクを貼り付けて実行"]')
+    .fill("https://liff.line.me/1477715170-Pl2JnXpR/view/123?chatId=abc");
+  await page.locator("button", { hasText: "実行" }).first().click();
+  await page.waitForSelector(".liff-overlay", { timeout: 10000 });
+  await sleep(1500);
+  const linkText = await page.locator(".liff-overlay").innerText();
+  check("poll link: no confirm popup", !linkText.includes("トークンを発行する")
+    && !linkText.includes("表示する"), linkText.slice(0, 120));
+  check("poll link: poll liffId shown", linkText.includes("1477715170-Pl2JnXpR"),
+    linkText.slice(0, 120));
+  await page.locator(".liff-overlay button", { hasText: "閉じる" }).first().click();
+  await sleep(500);
+
   check("no page errors", pageErrors.length === 0, pageErrors.join("; ").slice(0, 200));
 } finally {
   await browser.close();

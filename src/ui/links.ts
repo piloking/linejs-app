@@ -22,9 +22,9 @@ export interface LiffLaunch {
   path?: string;
   /** Query string (without "?") to carry to the endpoint, if any. */
   query?: string;
-  /** LINE-provided LIFF resolved via API (getMyChatapps etc.):
-   * opens without the confirm popup. Sender-supplied links never
-   * set this. */
+  /** LINE-provided LIFF: resolved via API (getMyChatapps etc.) or a
+   * known LINE channel (see isLineProvidedLiffId). Opens without
+   * the confirm popup, including from a Flex/message link. */
   trusted?: boolean;
   /** Room context inferred from the route at click time. Present
    * (possibly empty) when the launcher fixed it; the app shell
@@ -58,6 +58,44 @@ export const OPEN_LIFF_EVENT = "linejs-app:open-liff";
 export const OPEN_INVITE_EVENT = "linejs-app:open-invite";
 
 const LIFF_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{2,}$/;
+
+/**
+ * Channels of LINE-provided LIFF apps (poll / Square main /
+ * schedule / amidakuji from getMyChatapps; Square bot / app
+ * permission / statistics / group event / sticker shop from
+ * ServiceConfiguration). A liffId is "<channelId>-<suffix>", and
+ * only LINE can publish apps under its own channels, so a
+ * sender-supplied Flex/message link carrying one of these ids is
+ * still the LINE-provided app and opens without the confirm
+ * popup. Unknown channels keep the confirm.
+ */
+const LINE_LIFF_CHANNELS = new Set([
+  "1477715170", // poll
+  "1573545970", // Square main / cover / recently-left / AI summary
+  "1655112642", // schedule
+  "1505962409", // amidakuji
+  "1555378934", // Square bot settings
+  "1552858468", // app permission
+  "1657909707", // open-chat statistics
+  "1506931000", // group event
+  "1359301715", // sticker / theme shop
+]);
+
+/** True for a known LINE-provided LIFF (by channel prefix). */
+export function isLineProvidedLiffId(liffId: string): boolean {
+  const channel = liffId.split("-", 1)[0];
+  return LINE_LIFF_CHANNELS.has(channel);
+}
+
+/** LiffLaunch, marked trusted when LINE-provided. */
+function liffLaunch(
+  liffId: string, path?: string, query?: string,
+): LiffLaunch {
+  return {
+    liffId, path, query,
+    ...(isLineProvidedLiffId(liffId) ? { trusted: true } : {}),
+  };
+}
 
 const MID_RE = /^[ucr][0-9a-f]{32}$/i;
 const SQUARE_CHAT_MID_RE = /^m[0-9a-f]{32}$/i;
@@ -135,13 +173,13 @@ function resolveLineUri(url: URL): LinkAction {
         const targetUri = param("target_uri");
         return {
           kind: "liff",
-          launch: {
-            liffId: a,
-            path: segments.length > 1 ? `/${segments.slice(1).join("/")}` : undefined,
-            query: targetUri
+          launch: liffLaunch(
+            a,
+            segments.length > 1 ? `/${segments.slice(1).join("/")}` : undefined,
+            targetUri
               ? new URLSearchParams({ "liff.state": targetUri }).toString()
               : url.search.replace(/^\?/, "") || undefined,
-          },
+          ),
         };
       }
       return unsupported("LIFFアプリ");
@@ -432,11 +470,11 @@ function resolveLiffUri(url: URL): LinkAction {
   if (a && LIFF_ID_RE.test(a)) {
     return {
       kind: "liff",
-      launch: {
-        liffId: a,
-        path: segments.length > 1 ? `/${segments.slice(1).join("/")}` : undefined,
-        query: url.search.replace(/^\?/, "") || undefined,
-      },
+      launch: liffLaunch(
+        a,
+        segments.length > 1 ? `/${segments.slice(1).join("/")}` : undefined,
+        url.search.replace(/^\?/, "") || undefined,
+      ),
     };
   }
   return unsupported("LIFFアプリ");
@@ -504,11 +542,11 @@ export function resolveLink(raw: string): LinkAction {
     if (segments[0] && LIFF_ID_RE.test(segments[0])) {
       return {
         kind: "liff",
-        launch: {
-          liffId: segments[0],
-          path: segments.length > 1 ? `/${segments.slice(1).join("/")}` : undefined,
-          query: url.search.replace(/^\?/, "") || undefined,
-        },
+        launch: liffLaunch(
+          segments[0],
+          segments.length > 1 ? `/${segments.slice(1).join("/")}` : undefined,
+          url.search.replace(/^\?/, "") || undefined,
+        ),
       };
     }
   }

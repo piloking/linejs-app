@@ -230,6 +230,31 @@ describe("LIFF links", () => {
     });
   });
 
+  it("known LINE-provided LIFF links are trusted (no confirm), unknown keep confirm", () => {
+    // Flex-embedded poll permanent link (noliff disabled path).
+    expect(resolveLink(
+      "https://liff.line.me/1477715170-Pl2JnXpR/view/123?chatId=abc",
+    )).toEqual({
+      kind: "liff",
+      launch: {
+        liffId: "1477715170-Pl2JnXpR",
+        path: "/view/123", query: "chatId=abc", trusted: true,
+      },
+    });
+    for (const raw of [
+      "line://app/1573545970-LlNdaE20?to=squareCover",
+      "liff://app/1655112642-8v0aXBwM/event/chat/create",
+      "https://miniapp.line.me/1505962409-q8wjRbnd",
+    ]) {
+      const action = resolveLink(raw);
+      expect(action.kind, raw).toBe("liff");
+      if (action.kind === "liff") expect(action.launch.trusted, raw).toBe(true);
+    }
+    const unknown = resolveLink("https://liff.line.me/1234567890-abcdefgh");
+    expect(unknown.kind).toBe("liff");
+    if (unknown.kind === "liff") expect(unknown.launch.trusted).toBeUndefined();
+  });
+
   it("liff:// other than app/<valid liffId> is a notice, never opened", () => {
     for (const raw of [
       "liff://other/1234567890-abcdefgh",
