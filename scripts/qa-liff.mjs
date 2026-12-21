@@ -119,6 +119,18 @@ try {
   check("bridge features exposed", Array.isArray(features) && features.includes("closeWindow"),
     JSON.stringify(features));
 
+  // Bridge UA spoof (iPad + " Line/<version> LIFF") must also flip
+  // UA-based detection in LIFF apps: poll's desktop check and the
+  // LIFF SDK's getOS() equivalent.
+  const ua = await page.evaluate(() => navigator.userAgent);
+  check("bridge UA carries iPad + Line LIFF tokens",
+    /\biPad\b/.test(ua) && / Line\/[\d.]+ LIFF\b/.test(ua), ua);
+  const desktop = !/\b(ios|iphone|ipad|ipod|android)\b/i.test(ua);
+  check("poll desktop detection is false for bridge UA", desktop === false,
+    `desktop=${desktop}`);
+  const liffOs = /iphone|ipad|ipod/.test(ua.toLowerCase()) ? "ios" : "web";
+  check("LIFF getOS equivalent resolves to ios", liffOs === "ios", `os=${liffOs}`);
+
   await page.locator("#btn-send").click();
   await page.waitForFunction(
     () => document.getElementById("result")?.textContent?.includes("sendMessages status=200"),

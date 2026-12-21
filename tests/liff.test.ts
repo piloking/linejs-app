@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildLiffIframeUrl } from "../src/ui/Liff";
+import { buildLiffIframeUrl, liffUaOsFile } from "../src/ui/Liff";
 import { MockBackend } from "../src/backend/mock";
-import { DEFAULT_SETTINGS } from "../src/backend/types";
+import { DEFAULT_SETTINGS, type DeviceKind } from "../src/backend/types";
 
 describe("LIFF", () => {
   it("iframe URL carries tokens in hash and launch path/query", () => {
@@ -25,6 +26,42 @@ describe("LIFF", () => {
     expect(hash.get("access_token")).toBe("at");
     expect(hash.get("context_token")).toBe("ct");
     expect(hash.get("feature_token")).toBe("ft");
+  });
+
+  it("UA OS-token file per device drives poll desktop / getOS判定", () => {
+    // w.line.me poll: desktop = no mobile OS token in UA; desktop
+    // takes the dtLogin/token path. LIFF SDK getOS: ios/android/web
+    // by UA substring. Mobile devices must be non-desktop; desktop
+    // devices stay desktop by design (device alignment).
+    const chromeUa =
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+      "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+    const cases: [DeviceKind, boolean, string][] = [
+      ["IOSIPAD", false, "ios"],
+      ["ANDROIDSECONDARY", false, "android"],
+      ["DESKTOPWIN", true, "web"],
+      ["DESKTOPMAC", true, "web"],
+    ];
+    for (const [device, desktop, os] of cases) {
+      const file = liffUaOsFile(device);
+      const code = readFileSync(
+        new URL(`../extension/${file}`, import.meta.url),
+        "utf8",
+      );
+      const token = code.match(/__linejsAppLiffUaOs = "([^"]+)"/)?.[1];
+      expect(token, file).toBeTruthy();
+      const ua = `${chromeUa} (${token}) Line/26.20.0 LIFF`;
+      expect(!/\b(ios|iphone|ipad|ipod|android)\b/i.test(ua), device)
+        .toBe(desktop);
+      const lower = ua.toLowerCase();
+      const getOS = /iphone|ipad|ipod/.test(lower)
+        ? "ios"
+        : /android/.test(lower)
+          ? "android"
+          : "web";
+      expect(getOS, device).toBe(os);
+      expect(/Line\/\d+\.\d+\.\d+ LIFF/.test(ua), device).toBe(true);
+    }
   });
 
   it("MockBackend issues a mock LIFF view on the mock endpoint", async () => {

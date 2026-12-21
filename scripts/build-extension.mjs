@@ -147,6 +147,13 @@ for (const file of referenced) {
 if (!existsSync(join(outDir, "liff-bridge.js"))) {
   errors.push("liff-bridge.js (LIFF bridge content script) missing in output");
 }
+// UA OS-token files registered before the bridge, one per device
+// setting (src/ui/Liff.tsx liffUaOsFile).
+for (const device of ["iosipad", "androidsecondary", "desktopwin", "desktopmac"]) {
+  if (!existsSync(join(outDir, `liff-ua-${device}.js`))) {
+    errors.push(`liff-ua-${device}.js (LIFF UA OS token) missing in output`);
+  }
+}
 if (!existsSync(join(outDir, "index.html"))) {
   errors.push("index.html (app page) missing in output");
 }

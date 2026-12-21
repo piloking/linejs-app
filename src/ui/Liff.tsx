@@ -40,16 +40,38 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import {
   LiffConsentRequiredError,
+  type DeviceKind,
   type LiffViewDto,
   type LineBackend,
 } from "../backend/types";
 import { isExtensionRuntime } from "../state/runtime";
+import { loadSettings } from "../state/settings";
 import { resolveLink, type LiffLaunch } from "./links";
 import { PopupShell, Spinner } from "./components";
 import { errText, tt } from "./format";
 
 const BRIDGE_SCRIPT_ID = "linejs-app-liff-bridge";
 const DNR_RULE_ID = 9101;
+
+/**
+ * UA OS-token file registered just before liff-bridge.js, aligned
+ * with the connection device setting. The bridge appends the token
+ * plus " Line/<version> LIFF" to navigator.userAgent. A mobile
+ * token (IOSIPAD/ANDROIDSECONDARY) is required for LIFF apps that
+ * branch on UA: w.line.me poll treats a UA without
+ * ios/iphone/ipad/ipod/android as desktop and takes its
+ * dtLogin/token code-exchange path (chatId from query) instead of
+ * the in-client path, and getOS() stays "web" (real-device
+ * symptom: poll fetched /poll/dtLogin/token and showed "Only
+ * members of the group..." despite a valid hash-token launch).
+ * Side effect: with a mobile token the page is treated as
+ * mobile (iOS/Android) for layout/feature branching. Desktop
+ * devices keep a desktop UA, so such apps stay on their desktop
+ * path (poll then needs a launch code this launch does not carry).
+ */
+export function liffUaOsFile(device: DeviceKind): string {
+  return `liff-ua-${device.toLowerCase()}.js`;
+}
 
 interface ChromeLiffLike {
   permissions?: {
@@ -292,7 +314,9 @@ export function LiffOverlay({
       await chrome?.scripting?.registerContentScripts?.([{
         id: BRIDGE_SCRIPT_ID,
         matches: [pattern],
-        js: ["liff-bridge.js"],
+        // OS-token file first (sets the global the bridge reads),
+        // then the bridge itself; both MAIN world document_start.
+        js: [liffUaOsFile(loadSettings().device), "liff-bridge.js"],
         runAt: "document_start",
         world: "MAIN",
         allFrames: true,

@@ -1,10 +1,21 @@
 // LIFF native bridge injected into the LIFF endpoint iframe (MAIN world,
-// document_start) by the extension build only. Also appends
-// " Line/26.20.0 LIFF" to navigator.userAgent before the SDK loads:
-// isInClient/getLineVersion are UA判定 (LIFF-SDK.md §7) and stay
-// false/null on a plain Chrome UA even with hash tokens. Spoofing
-// the UA makes the _liff bridge mandatory (SDK init waits for the
-// ready event, no timeout), which this script provides below.
+// document_start) by the extension build only. Also appends an OS
+// token plus " Line/26.20.0 LIFF" to navigator.userAgent before the
+// SDK loads: isInClient/getLineVersion are UA判定 (LIFF-SDK.md §7)
+// and stay false/null on a plain Chrome UA even with hash tokens.
+// The OS token comes from the liff-ua-<device>.js file registered
+// just before this script (device setting alignment, see
+// src/ui/Liff.tsx); it matters because LIFF apps branch on it:
+// w.line.me poll treats a UA without ios/iphone/ipad/ipod/android
+// as desktop and takes the dtLogin/token code-exchange path
+// (chatId from query) instead of the in-client path, and getOS()
+// stays "web" — observed on a real device as poll fetching
+// /poll/dtLogin/token and showing "Only members of the group..."
+// despite a valid hash-token launch. With a mobile OS token the
+// page is conversely treated as mobile (iOS/Android) for layout
+// and feature branching. Spoofing the UA makes the _liff bridge
+// mandatory (SDK init waits for the ready event, no timeout),
+// which this script provides below.
 // Reproduces the window._liff surface the LIFF SDK expects
 // (LIFF-SDK.md survey):
 //   window._liff.postMessage(apiName, featureToken, callbackId, paramsJSON)
@@ -23,9 +34,22 @@
   if (window._liff && window._liff.__linejsAppBridge) return;
   try {
     const ua = navigator.userAgent;
+    // OS token set by liff-ua-<device>.js (registered before this
+    // script). Read once and delete so the page cannot observe the
+    // hand-off global. Unset (bridge evaluated standalone, e.g.
+    // mock QA) defaults to the IOSIPAD token, matching the app's
+    // default device.
+    let osToken = window.__linejsAppLiffUaOs;
+    try { delete window.__linejsAppLiffUaOs; } catch { /* ignore */ }
+    if (typeof osToken !== "string" || !osToken) {
+      osToken = "iPad; CPU OS 17_0 like Mac OS X";
+    }
     if (!/Line\/\d+\.\d+\.\d+ LIFF/.test(ua)) {
+      const spoofed = ua.includes(osToken)
+        ? `${ua} Line/26.20.0 LIFF`
+        : `${ua} (${osToken}) Line/26.20.0 LIFF`;
       Object.defineProperty(navigator, "userAgent", {
-        get: () => `${ua} Line/26.20.0 LIFF`,
+        get: () => spoofed,
         configurable: true,
       });
     }
