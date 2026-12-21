@@ -4,8 +4,8 @@
 // (line-apk-census/square-main-liff-ui/cover.dom.html / cover.css,
 // html font-size 10px so 1rem = 10px there; converted to px here):
 // cover image, centered title 21px/700, member/note counts 13px/700,
-// description 13px collapsed to 64px with expand chevron, fraud
-// caution, sticky bottom join button 51px radius 5px with the
+// description 13px collapsed to 64px with expand chevron,
+// sticky bottom join button 51px radius 5px with the
 // 172deg #08ccca -> #07b53b gradient. LiveTalk banner is only
 // rendered when live-talk data exists (thrift preview has none, so
 // it does not appear; no fabricated participants).
@@ -226,9 +226,6 @@ function SquareCoverBody({ preview, footer, children }: {
             )}
           </div>
         </section>
-        <p class="square-cover-fraud">
-          LINEを悪用した詐欺にご注意ください。
-        </p>
       </div>
       <div class="square-cover-button-box">{footer}</div>
       {children}
