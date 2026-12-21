@@ -53,6 +53,8 @@ const ALLOWED_HOST_SUFFIXES = [
   // liff.fetch proxy destinations (poll / square search APIs).
   "w.line.me",
   "square-api.line.me",
+  // theme store download (theme extension network.fetch).
+  "dl.shop.line.naver.jp",
 ];
 
 function fail(errors) {
