@@ -2025,30 +2025,52 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             <ul class="announce-list">
               {announcements.map((a) => (
                 <li key={a.seq} class="announce-item">
-                  <div class="announce-item-body">
-                    <p class="announce-item-text">
-                      <LinkifiedText text={a.text} onNotice={setNotice} />
-                    </p>
-                    {a.link && (
-                      <button
-                        type="button"
-                        class="announce-item-link"
-                        onClick={() => handleLink(a.link!, setNotice)}
-                      >
-                        {a.link}
-                      </button>
-                    )}
-                    {(a.creatorMid || a.createdAt) && (
-                      <div class="announce-item-meta">
-                        {a.creatorMid && <span>{nameOf(a.creatorMid)}</span>}
-                        {a.createdAt && (
-                          <time dateTime={new Date(a.createdAt).toISOString()}>
-                            {formatDateLabel(a.createdAt)} {formatTime(a.createdAt)}
-                          </time>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  {kind === "talk" && a.link ? (
+                    /* Talk: the URI itself is not shown; tapping the
+                       announcement fires it. */
+                    <button
+                      type="button"
+                      class="announce-item-body announce-item-tap"
+                      onClick={() => handleLink(a.link!, setNotice)}
+                    >
+                      <span class="announce-item-text">{a.text}</span>
+                      {(a.creatorMid || a.createdAt) && (
+                        <span class="announce-item-meta">
+                          {a.creatorMid && <span>{nameOf(a.creatorMid)}</span>}
+                          {a.createdAt && (
+                            <time dateTime={new Date(a.createdAt).toISOString()}>
+                              {formatDateLabel(a.createdAt)} {formatTime(a.createdAt)}
+                            </time>
+                          )}
+                        </span>
+                      )}
+                    </button>
+                  ) : (
+                    <div class="announce-item-body">
+                      <p class="announce-item-text">
+                        <LinkifiedText text={a.text} onNotice={setNotice} />
+                      </p>
+                      {a.link && (
+                        <button
+                          type="button"
+                          class="announce-item-link"
+                          onClick={() => handleLink(a.link!, setNotice)}
+                        >
+                          {a.link}
+                        </button>
+                      )}
+                      {(a.creatorMid || a.createdAt) && (
+                        <div class="announce-item-meta">
+                          {a.creatorMid && <span>{nameOf(a.creatorMid)}</span>}
+                          {a.createdAt && (
+                            <time dateTime={new Date(a.createdAt).toISOString()}>
+                              {formatDateLabel(a.createdAt)} {formatTime(a.createdAt)}
+                            </time>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <button
                     type="button"
                     class="btn btn-danger-outline btn-small announce-item-delete"

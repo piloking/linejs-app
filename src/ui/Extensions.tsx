@@ -104,6 +104,16 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
         zip形式（.lineext.zip）またはURL（.htmlページ）の拡張をインストールできます。拡張は隔離環境（sandbox iframe / Worker / URLページのiframe）で動作し、
         承認したスコープの範囲でのみLINE操作ができます。トークンやE2EE鍵にはアクセスできません。
       </p>
+      <p>
+        拡張機能の作成方法:{" "}
+        <a href="https://github.com/piloking/linejs-app/blob/main/docs/EXTENSIONS.md" target="_blank" rel="noopener noreferrer">
+          docs/EXTENSIONS.md
+        </a>
+        {" / "}
+        <a href="https://github.com/piloking/linejs-app/blob/main/docs/WEB-EXTENSIONS.md" target="_blank" rel="noopener noreferrer">
+          docs/WEB-EXTENSIONS.md
+        </a>
+      </p>
 
       {error && <div class="error-box" role="alert">{error}</div>}
       {notice && <div class="notice-box" role="status">{notice}</div>}
