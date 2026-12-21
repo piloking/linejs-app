@@ -32,6 +32,8 @@ import {
   HOOK_SCOPES,
   ScopeError,
   type BeforeMarkReadResult,
+  type BeforeOpenUriKind,
+  type BeforeOpenUriResult,
   type BeforeSendResult,
   type ButtonContext,
   type DisplayNameResult,
@@ -44,6 +46,8 @@ import {
   type InstalledExtension,
   type RenderMessageResult,
   type Scope,
+  THEME_ICON_SLOTS,
+  type ThemeIconSet,
 } from "./types";
 import { parseWebExtensionUrl } from "./web";
 import { readZip } from "./zip";
@@ -65,8 +69,9 @@ export interface LiffApprovalInput {
   includeContextToken: boolean;
   runtimeLabel: string;
   /** "token": hand tokens to the extension. "open": host overlay
-   * display only; tokens never reach the extension. */
-  purpose: "token" | "open";
+   * display only. "api": host-side API proxy (liff.fetch); for both
+   * "open" and "api" tokens never reach the extension. */
+  purpose: "token" | "open" | "api";
 }
 
 export interface HostUi {
@@ -88,6 +93,7 @@ export interface HostUi {
    * （デフォルト＜着せ替え＜拡張 ui.setTheme）。null で解除。
    */
   applyThemePackage?(extId: string, pkg: ThemePackage | null): void;
+  applyIcons(extId: string, icons: ThemeIconSet | null): void;
   applyTabsVisibility(extId: string, visibility: Record<string, boolean>): void;
   clipboardWriteText(text: string): Promise<void>;
   clipboardWriteImage(mime: string, dataBase64: string): Promise<void>;
@@ -190,6 +196,8 @@ const METHOD_SCOPES: Record<string, Scope | null> = {
   "ui.applyThemeZip": "ui.themeImages",
   "ui.setThemeImages": "ui.themeImages",
   "ui.clearThemeImages": "ui.themeImages",
+  "ui.setIcons": "ui.theme",
+  "ui.clearIcons": "ui.theme",
   "ui.setTabsVisibility": "ui.tabs",
   "clipboard.writeText": "clipboard.write",
   "clipboard.writeImage": "clipboard.write",
@@ -199,6 +207,7 @@ const METHOD_SCOPES: Record<string, Scope | null> = {
   "debug.getLogs": "debug.logs",
   "liff.requestToken": "liff.token",
   "liff.open": "liff.token",
+  "liff.fetch": "liff.token",
   "ui.addTab": "ui.customTab",
   "ui.removeTab": "ui.customTab",
   "ui.setTabBadge": "ui.customTab",
@@ -209,6 +218,48 @@ const str = (v: unknown, name: string): string => {
   if (typeof v !== "string" || !v) throw new Error(`parameter ${name} (string) is required`);
   return v;
 };
+
+// ------------------------------------------------------------ liff.fetch --
+
+/**
+ * Strict destination allowlist for the liff.fetch API proxy. The host
+ * attaches the LIFF accessToken, so the extension may only reach the
+ * two LINE API surfaces that accept it, on their known path prefixes:
+ *   poll:   https://w.line.me/poll/ajax/*
+ *   square: https://square-api.line.me/{smw,sm/api,smsm}/*
+ * Anything else (other host/path, non-https, explicit port, userinfo,
+ * encoded dot/slash/backslash that could escape the prefix after
+ * server-side decoding) is rejected before approval/token issuance.
+ */
+function liffFetchTarget(url: URL): "poll" | "square" {
+  const reject = (): never => {
+    throw new Error(
+      `liff.fetch destination not allowed: ${url.protocol}//${url.host}${url.pathname} ` +
+      "(allowed: https://w.line.me/poll/ajax/*, " +
+      "https://square-api.line.me/smw/*, /sm/api/*, /smsm/*)",
+    );
+  };
+  if (url.protocol !== "https:" || url.port || url.username || url.password) reject();
+  if (/%2[ef]|%5c/i.test(url.pathname)) reject();
+  if (url.hostname === "w.line.me" && url.pathname.startsWith("/poll/ajax/")) return "poll";
+  if (url.hostname === "square-api.line.me" &&
+    ["/smw/", "/sm/api/", "/smsm/"].some((prefix) => url.pathname.startsWith(prefix))) {
+    return "square";
+  }
+  return reject();
+}
+
+/**
+ * Extension-supplied headers that never reach the wire: credential
+ * headers (the host injects its own token; an extension must not
+ * smuggle another one or cookies) and every host-managed header name,
+ * so a differently-cased duplicate cannot merge with the host value
+ * when fetch builds the Headers object.
+ */
+const LIFF_FETCH_STRIPPED_HEADERS = new Set([
+  "authorization", "x-liff-token", "x-line-channeltoken", "cookie",
+  "x-line-chat-id", "x-line-square-id", "region", "x-line-accept-language",
+]);
 
 export class ExtensionHost {
   #backend: LineBackend;
@@ -450,6 +501,7 @@ export class ExtensionHost {
       this.#ui.applyTheme(id, null);
       this.#themePackages.delete(id);
       this.#ui.applyThemePackage?.(id, null);
+    this.#ui.applyIcons(id, null);
       this.#ui.applyTabsVisibility(id, {});
       if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
     }
@@ -471,6 +523,7 @@ export class ExtensionHost {
     this.#ui.applyTheme(id, null);
     this.#themePackages.delete(id);
     this.#ui.applyThemePackage?.(id, null);
+    this.#ui.applyIcons(id, null);
     this.#ui.applyTabsVisibility(id, {});
     if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
     this.#records.delete(id);
@@ -952,6 +1005,15 @@ export class ExtensionHost {
         await this.#store.kvDelete(extId, "__themePackage");
         this.#themePackages.delete(extId);
         this.#ui.applyThemePackage?.(extId, null);
+      case "ui.setIcons": {
+        const icons = validateThemeIcons(p.icons);
+        await this.#store.kvSet(extId, "__icons", icons);
+        this.#ui.applyIcons(extId, icons);
+        return null;
+      }
+      case "ui.clearIcons":
+        await this.#store.kvDelete(extId, "__icons");
+        this.#ui.applyIcons(extId, null);
         return null;
       case "ui.setTabsVisibility": {
         const visibility = validateTabsVisibility(p.visibility);
@@ -1003,6 +1065,7 @@ export class ExtensionHost {
       }
       case "liff.requestToken": return this.#requestLiffToken(record, p);
       case "liff.open": return this.#openLiff(record, p);
+      case "liff.fetch": return this.#liffFetch(record, p);
       default: throw new Error(`unknown method: ${method}`);
     }
   }
@@ -1060,17 +1123,18 @@ export class ExtensionHost {
   /**
    * Validate a LIFF request against the manifest declaration and run
    * the per-id runtime approval (remembered grants skip the dialog).
-   * Shared by liff.requestToken (tokens to the extension) and
-   * liff.open (host overlay display; tokens stay in the host).
+   * Shared by liff.requestToken (tokens to the extension), liff.open
+   * (host overlay display) and liff.fetch (host API proxy); for the
+   * latter two tokens stay in the host.
    */
   async #approveLiff(
     record: InstalledExtension,
     p: Record<string, unknown>,
-    purpose: "token" | "open",
+    purpose: "token" | "open" | "api",
   ): Promise<{
     liffId: string;
     requestedScopes: string[];
-    contextReq: LiffContextRequest;
+    contextReq: LiffContextRequest & { squareMid?: string };
     contextMid?: string;
     includeContextToken: boolean;
   }> {
@@ -1100,18 +1164,28 @@ export class ExtensionHost {
         throw new Error(`liff scope not declared in manifest: ${scope}`);
       }
     }
-    const contextReq = (p.context ?? {}) as LiffContextRequest;
+    const contextReq = (p.context ?? {}) as LiffContextRequest & { squareMid?: string };
     const contextMid = contextReq.squareChatMid ?? contextReq.chatMid;
     if (contextMid !== undefined && !/^[ucrmt][A-Za-z0-9_-]{2,127}$/.test(contextMid)) {
       throw new Error(`invalid context mid: ${contextMid}`);
     }
-    const includeContextToken = purpose === "open" || p.includeContextToken === true;
+    if (contextReq.squareMid !== undefined &&
+      !/^s[A-Za-z0-9_-]{2,127}$/.test(contextReq.squareMid)) {
+      throw new Error(`invalid context squareMid: ${contextReq.squareMid}`);
+    }
+    const includeContextToken = purpose === "open" ||
+      (purpose === "token" && p.includeContextToken === true);
     const contextKind = !contextMid ? undefined
       : contextMid.startsWith("u") ? "1:1トーク"
       : contextMid.startsWith("c") ? "グループ"
       : contextMid.startsWith("r") ? "複数人トーク"
       : "オープンチャット";
-    const remembered = hasLiffGrant(record.id, liffId, requestedScopes, contextMid ?? "");
+    // Remembered "api" approvals are namespaced apart from token
+    // grants: approving the proxy (token never handed over) must not
+    // silently authorize a later liff.requestToken for the same
+    // liffId/scopes/context, and vice versa.
+    const grantContextMid = purpose === "api" ? `${contextMid ?? ""}#api` : (contextMid ?? "");
+    const remembered = hasLiffGrant(record.id, liffId, requestedScopes, grantContextMid);
     if (!remembered) {
       const input: LiffApprovalInput = {
         extName: record.manifest.name,
@@ -1130,17 +1204,21 @@ export class ExtensionHost {
       } else {
         approved = await this.#ui.confirm(
           {
-            title: purpose === "open" ? "LIFFページの表示" : "LIFFトークンの要求",
+            title: purpose === "open" ? "LIFFページの表示"
+              : purpose === "api" ? "LIFF APIプロキシの利用"
+              : "LIFFトークンの要求",
             body: [
               purpose === "open"
                 ? `拡張機能「${record.manifest.name}」がLIFFページの表示を要求しています。表示は本体側オーバーレイで行い、トークンは拡張機能に渡しません。`
+                : purpose === "api"
+                ? `拡張機能「${record.manifest.name}」がLIFF APIプロキシの利用を要求しています。本体がトークンを付けてLINEのAPI（許可された宛先のみ）へ中継し、トークンは拡張機能に渡しません。`
                 : `拡張機能「${record.manifest.name}」がLIFFトークンを要求しています。`,
               `liffId: ${liffId}`,
               `スコープ: ${requestedScopes.map((sc) => `${sc}（${LIFF_SCOPE_DESCRIPTIONS[sc] ?? sc}）`).join(", ")}`,
               contextMid ? `文脈: ${contextKind} ${contextMid}` : "文脈: なし",
-              ...(purpose === "open" ? [] : [
+              ...(purpose === "token" ? [
                 `渡す情報: accessToken${requestedScopes.includes("openid") ? "、idToken" : ""}、context JSON（type/userId/トークID等）${includeContextToken ? "、contextToken生文字列" : ""}`,
-              ]),
+              ] : []),
               `実行形態: ${this.#runtimeLabel}`,
             ].join("\n"),
           },
@@ -1153,7 +1231,7 @@ export class ExtensionHost {
           extId: record.id,
           liffId: liffId,
           scopes: requestedScopes,
-          contextMid: contextMid ?? "",
+          contextMid: grantContextMid,
           grantedAt: Date.now(),
         });
       }
@@ -1187,29 +1265,7 @@ export class ExtensionHost {
   ): Promise<unknown> {
     const { liffId, requestedScopes, contextReq, contextMid, includeContextToken } =
       await this.#approveLiff(record, p, "token");
-    let view;
-    try {
-      view = await this.#backend.issueLiffView(liffId, contextMid);
-    } catch (e) {
-      if (e instanceof LiffConsentRequiredError) {
-        // Never consent silently: ask, open the consent page, and let
-        // the extension retry after the user completes consent.
-        if (e.consentUrl && this.#ui.openExternal) {
-          const open = await this.#ui.confirm(
-            {
-              title: "LIFFアプリの同意が必要です",
-              body: `「${record.manifest.name}」のLIFFアプリ（${liffId}）はLINE側の同意が必要です。同意ページを開きますか？同意後に拡張が再要求します。`,
-            },
-            record.manifest.name,
-          );
-          if (open) this.#ui.openExternal(e.consentUrl);
-        }
-        throw new Error(
-          `CONSENT_REQUIRED: LIFFアプリの同意が必要です${e.channelId ? ` (channelId: ${e.channelId})` : ""}${e.consentUrl ? ` consentUrl: ${e.consentUrl}` : ""}`,
-        );
-      }
-      throw e;
-    }
+    const view = await this.#issueLiffView(record, liffId, contextMid);
     const ownMid = await this.#backend.getProfile().then((pr) => pr.mid).catch(() => undefined);
     const context = buildLiffContext({ view, requested: contextReq, ownMid });
     logEvent("info", "liff",
@@ -1230,6 +1286,120 @@ export class ExtensionHost {
       channelId: view.channelId,
       accessTokenExpiresIn: view.accessTokenExpiresIn,
     };
+  }
+
+  /**
+   * Issue a LIFF view, translating CONSENT_REQUIRED into the
+   * ask-then-open-consent-page flow. Never consent silently; the
+   * extension retries after the user completes consent.
+   */
+  async #issueLiffView(record: InstalledExtension, liffId: string, contextMid?: string) {
+    try {
+      return await this.#backend.issueLiffView(liffId, contextMid);
+    } catch (e) {
+      if (e instanceof LiffConsentRequiredError) {
+        if (e.consentUrl && this.#ui.openExternal) {
+          const open = await this.#ui.confirm(
+            {
+              title: "LIFFアプリの同意が必要です",
+              body: `「${record.manifest.name}」のLIFFアプリ（${liffId}）はLINE側の同意が必要です。同意ページを開きますか？同意後に拡張が再要求します。`,
+            },
+            record.manifest.name,
+          );
+          if (open) this.#ui.openExternal(e.consentUrl);
+        }
+        throw new Error(
+          `CONSENT_REQUIRED: LIFFアプリの同意が必要です${e.channelId ? ` (channelId: ${e.channelId})` : ""}${e.consentUrl ? ` consentUrl: ${e.consentUrl}` : ""}`,
+        );
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * liff.fetch: host-side API proxy. The accessToken is issued and
+   * attached inside the host and never returned to the extension;
+   * destinations are restricted to liffFetchTarget's allowlist.
+   * params: {liffId?, scopes?, context?: {chatMid?, squareChatMid?,
+   * squareMid?}, url, method?, headers?, body?}
+   * Resolves {status, ok, headers, bodyText} like network.fetch.
+   */
+  async #liffFetch(
+    record: InstalledExtension,
+    p: Record<string, unknown>,
+  ): Promise<unknown> {
+    // Validate everything extension-controlled before approval and
+    // token issuance, so a disallowed request never prompts the user
+    // or mints a token.
+    let url: URL;
+    try {
+      url = new URL(str(p.url, "url"));
+    } catch {
+      throw new Error(`invalid url: ${String(p.url)}`);
+    }
+    const target = liffFetchTarget(url);
+    if (p.method !== undefined && typeof p.method !== "string") {
+      throw new Error("parameter method (string) is invalid");
+    }
+    const method = (p.method ?? "GET").toUpperCase();
+    if (!["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].includes(method)) {
+      throw new Error(`method not allowed: ${method}`);
+    }
+    if (p.body !== undefined && typeof p.body !== "string") {
+      throw new Error("parameter body (string) is invalid");
+    }
+    const body = p.body as string | undefined;
+    if (body !== undefined && body.length > 2 * 1024 * 1024) {
+      throw new Error("liff.fetch request body too large (>2MB)");
+    }
+    const headers: Record<string, string> = {};
+    if (p.headers !== undefined) {
+      if (!p.headers || typeof p.headers !== "object" || Array.isArray(p.headers)) {
+        throw new Error("parameter headers (object) is invalid");
+      }
+      for (const [name, value] of Object.entries(p.headers as Record<string, unknown>)) {
+        if (typeof value !== "string") {
+          throw new Error(`header value must be a string: ${name}`);
+        }
+        if (LIFF_FETCH_STRIPPED_HEADERS.has(name.toLowerCase())) continue;
+        headers[name] = value;
+      }
+    }
+
+    const { liffId, contextReq, contextMid } = await this.#approveLiff(record, p, "api");
+    const view = await this.#issueLiffView(record, liffId, contextMid);
+    const accessToken = view.accessToken;
+
+    if (target === "poll") {
+      headers["X-Liff-Token"] = `Bearer ${accessToken}`;
+      const chatId = contextReq.chatMid ?? contextReq.squareChatMid;
+      if (chatId) headers["X-LINE-Chat-ID"] = chatId;
+      if (contextReq.squareMid) headers["X-LINE-Square-ID"] = contextReq.squareMid;
+      headers["Region"] = "JP";
+      headers["X-LINE-Accept-Language"] = "ja";
+    } else {
+      headers["x-line-channeltoken"] = accessToken;
+    }
+
+    const res = await this.#fetchFn(url.toString(), {
+      method,
+      headers,
+      body: method === "GET" || method === "HEAD" ? undefined : body,
+      credentials: "omit",
+      // A redirect must not carry the token headers to another
+      // origin (fetch only strips Authorization cross-origin).
+      redirect: "error",
+    });
+    const text = await res.text();
+    if (text.length > 2 * 1024 * 1024) throw new Error("liff.fetch response too large (>2MB)");
+    // The token must not reach the extension even if the API echoes
+    // it back in a header or body.
+    const scrub = (s: string) => accessToken ? s.split(accessToken).join("[redacted]") : s;
+    const responseHeaders: Record<string, string> = {};
+    res.headers.forEach((v, k) => { responseHeaders[k] = scrub(v); });
+    logEvent("info", "liff",
+      `${record.id} liff fetch ${method} ${url.hostname}${url.pathname} -> ${res.status}`);
+    return { status: res.status, ok: res.ok, headers: responseHeaders, bodyText: scrub(text) };
   }
 
   async #stickerImage(stickerId: string, animated: boolean): Promise<{ mime: string; dataBase64: string; animated: boolean }> {
@@ -1571,6 +1741,41 @@ export class ExtensionHost {
     return true;
   }
 
+  hasUriHooks(): boolean { return this.#hookRunners("beforeOpenUri").length > 0; }
+
+  /**
+   * Run beforeOpenUri hooks (uri.hook scope) in install order for a
+   * line:// / liff:// / https://line.me/R/... /
+   * https://liff.line.me/<liffId>... link about to open.
+   * "pass" — including undefined, timeout, handler error and unknown
+   * actions — continues to the next hook; "block" and "panel"
+   * short-circuit. "panel" also opens that extension's panel (block
+   * only when it declares none). Handlers may call host APIs (e.g.
+   * lineext.ui.openPanel()) while the hook is pending: guest calls
+   * are processed independently of hook waiters.
+   */
+  async beforeOpenUri(
+    uri: string, kind: BeforeOpenUriKind,
+  ): Promise<"pass" | "block" | "panel"> {
+    for (const running of this.#hookRunners("beforeOpenUri")) {
+      const result = await this.#invokeHook<BeforeOpenUriResult>(
+        running, "beforeOpenUri", { uri, kind },
+      );
+      if (result?.action === "block") return "block";
+      if (result?.action === "panel") {
+        const extId = running.record.id;
+        if (running.record.manifest.ui?.panel) {
+          this.openPanelId = extId;
+          this.#ui.openPanel(extId);
+          this.#sendEvent(extId, "panel.opened", {});
+          this.#changed();
+        }
+        return "panel";
+      }
+    }
+    return "pass";
+  }
+
   hasRenderHooks(): boolean { return this.#hookRunners("renderMessage").length > 0; }
   hasDisplayNameHooks(): boolean { return this.#hookRunners("displayName").length > 0; }
 
@@ -1633,6 +1838,10 @@ export class ExtensionHost {
       const theme = await this.#store.kvGet(record.id, "__theme");
       if (theme && typeof theme === "object") this.#ui.applyTheme(record.id, theme as Record<string, string>);
       await this.#restoreThemePackage(record);
+      const icons = await this.#store.kvGet(record.id, "__icons");
+      if (icons && typeof icons === "object") {
+        try { this.#ui.applyIcons(record.id, validateThemeIcons(icons)); } catch { /* stale */ }
+      }
       const tabs = await this.#store.kvGet(record.id, "__tabs");
       if (tabs && typeof tabs === "object") this.#ui.applyTabsVisibility(record.id, tabs as Record<string, boolean>);
     } catch (e) {
@@ -1771,6 +1980,36 @@ export function sanitizeThemePackageVariables(value: unknown): Record<string, st
     if (/url\s*\(|expression\s*\(|[;{}<>\\]/.test(raw)) continue;
     out[key] = raw;
   }
+  return out;
+}
+
+const ICON_DATA_URL_RE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+export function validateThemeIcons(value: unknown): ThemeIconSet {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("icons must be an object");
+  }
+  const out: ThemeIconSet = {};
+  let total = 0;
+  for (const [slot, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!(THEME_ICON_SLOTS as readonly string[]).includes(slot)) {
+      throw new Error(`unknown icon slot: ${slot}`);
+    }
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw new Error(`icon ${slot} must be {off, on?}`);
+    }
+    const { off, on } = raw as Record<string, unknown>;
+    for (const [k, v] of [["off", off], ["on", on]] as const) {
+      if (v === undefined && k === "on") continue;
+      if (typeof v !== "string" || !ICON_DATA_URL_RE.test(v)) {
+        throw new Error(`icon ${slot}.${k} must be a data:image/(png|jpeg|gif|webp);base64 URL`);
+      }
+      if (v.length > 512 * 1024) throw new Error(`icon ${slot}.${k} too large (>512KB)`);
+      total += v.length;
+    }
+    out[slot as keyof ThemeIconSet] = on ? { off: off as string, on: on as string } : { off: off as string };
+  }
+  if (!Object.keys(out).length) throw new Error("icons is empty");
+  if (total > 2 * 1024 * 1024) throw new Error("icons total too large (>2MB)");
   return out;
 }
 

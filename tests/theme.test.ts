@@ -257,6 +257,7 @@ function fakeUi(): HostUi & { packages: (ThemePackage | null)[] } {
     openPanel: vi.fn(),
     closePanel: vi.fn(),
     applyTheme: vi.fn(),
+    applyIcons: vi.fn(),
     applyThemePackage: (_id: string, pkg: ThemePackage | null) => {
       ui.packages.push(pkg);
     },

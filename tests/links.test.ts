@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { normalizePastedLineLink, resolveLink, tokenizeLinks } from "../src/ui/links";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  handleLink, normalizePastedLineLink, resolveLink, setUriHookRunner,
+  tokenizeLinks, uriHookKind, type UriHookRunner,
+} from "../src/ui/links";
 
 describe("tokenizeLinks", () => {
   it("splits http/line links and trims Japanese punctuation", () => {
@@ -256,5 +259,117 @@ describe("normalizePastedLineLink (paste / QR scan)", () => {
   it("normalized naver forms resolve through the line:// handler", () => {
     const normalized = normalizePastedLineLink("https://qr.line.naver.jp/R/nv/chat");
     expect(resolveLink(normalized!)).toEqual({ kind: "route", path: "#/chats" });
+  });
+});
+
+describe("uriHookKind (beforeOpenUri hook target)", () => {
+  it("hooks line://, lineb://, liff://, line.me/R/ and liff.line.me links only", () => {
+    expect(uriHookKind("line://nv/chat")).toBe("line");
+    expect(uriHookKind("lineb://nv/chat")).toBe("line");
+    expect(uriHookKind("LINE://nv/chat")).toBe("line");
+    expect(uriHookKind("liff://app/1234567890-abcdefgh?x=1")).toBe("liff");
+    expect(uriHookKind("https://line.me/R/ti/g/invite-token")).toBe("lineMe");
+    expect(uriHookKind("https://line.me/R/app/1234567890-abcdefgh")).toBe("lineMe");
+    expect(uriHookKind("  https://line.me/R/nv/chat  ")).toBe("lineMe");
+    expect(uriHookKind("https://liff.line.me/1234567890-abcdefgh")).toBe("liff");
+    expect(uriHookKind(
+      "https://liff.line.me/1234567890-abcdefgh/view/123?chatId=abc",
+    )).toBe("liff");
+    expect(uriHookKind("https://miniapp.line.me/1234567890-abcdefgh")).toBe("liff");
+  });
+
+  it("never hooks ordinary http(s) or other schemes", () => {
+    for (const raw of [
+      "https://example.com/",
+      "https://liff.line.me/",
+      "https://liff.line.me/x", // too short for a liffId
+      "https://line.me/ti/p/someid", // no /R/ prefix
+      "https://line.me/R", // nothing after /R
+      "https://line.me/R/",
+      "https://www.line.me/R/nv/chat",
+      "https://qr.line.naver.jp/R/nv/chat",
+      "tel:09012345678",
+      "javascript:alert(1)",
+      "not a url",
+      "",
+    ]) {
+      expect(uriHookKind(raw), raw).toBeNull();
+    }
+  });
+});
+
+describe("handleLink with a beforeOpenUri runner", () => {
+  afterEach(() => {
+    setUriHookRunner(null);
+    vi.unstubAllGlobals();
+  });
+
+  const runner = (
+    verdict: "pass" | "block" | "panel", hasHooks = true,
+  ): UriHookRunner & { calls: [string, string][] } => {
+    const calls: [string, string][] = [];
+    return {
+      calls,
+      hasUriHooks: () => hasHooks,
+      beforeOpenUri: async (uri, kind) => { calls.push([uri, kind]); return verdict; },
+    };
+  };
+
+  it("no runner: synchronous default handling, returns undefined", () => {
+    const notices: string[] = [];
+    const result = handleLink("line://pay/transfer", (t) => notices.push(t));
+    expect(result).toBeUndefined();
+    expect(notices).toHaveLength(1); // already delivered synchronously
+  });
+
+  it("runner without hooks: synchronous default handling, hook not called", () => {
+    const r = runner("block", false);
+    setUriHookRunner(r);
+    const notices: string[] = [];
+    const result = handleLink("line://pay/transfer", (t) => notices.push(t));
+    expect(result).toBeUndefined();
+    expect(notices).toHaveLength(1);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("pass: hook sees {uri, kind}, then default handling runs", async () => {
+    const r = runner("pass");
+    setUriHookRunner(r);
+    const notices: string[] = [];
+    await handleLink("line://pay/transfer", (t) => notices.push(t));
+    expect(r.calls).toEqual([["line://pay/transfer", "line"]]);
+    expect(notices).toHaveLength(1);
+  });
+
+  it("block and panel: default handling is short-circuited", async () => {
+    for (const verdict of ["block", "panel"] as const) {
+      const r = runner(verdict);
+      setUriHookRunner(r);
+      const notices: string[] = [];
+      await handleLink("https://line.me/R/pay/transfer", (t) => notices.push(t));
+      expect(r.calls).toEqual([["https://line.me/R/pay/transfer", "lineMe"]]);
+      expect(notices).toHaveLength(0);
+    }
+  });
+
+  it("non-hookable URI bypasses the hook synchronously", () => {
+    const open = vi.fn();
+    vi.stubGlobal("window", { open });
+    const r = runner("block");
+    setUriHookRunner(r);
+    const result = handleLink("https://example.com/");
+    expect(result).toBeUndefined();
+    expect(r.calls).toHaveLength(0);
+    expect(open).toHaveBeenCalledWith("https://example.com/", "_blank", "noopener,noreferrer");
+  });
+
+  it("a throwing runner falls through to default handling (pass)", async () => {
+    setUriHookRunner({
+      hasUriHooks: () => true,
+      beforeOpenUri: async () => { throw new Error("boom"); },
+    });
+    const notices: string[] = [];
+    await handleLink("liff://other/x", (t) => notices.push(t));
+    expect(notices).toHaveLength(1);
   });
 });

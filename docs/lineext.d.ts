@@ -27,7 +27,7 @@ declare namespace LineExt {
   type Scope =
     | "profile.read" | "friends.read"
     | "talk.read" | "talk.write" | "talk.events"
-    | "talk.hook.send" | "talk.hook.read"
+    | "talk.hook.send" | "talk.hook.read" | "uri.hook"
     | "square.read" | "square.write" | "square.events"
     | "note.read" | "note.write"
     | "storage"
@@ -279,6 +279,34 @@ declare namespace LineExt {
     scopes?: string[];
     context?: LiffContextRequest;
   }
+  interface LiffFetchOptions {
+    /** Must be declared in manifest liff.apps (or covered by "*"). */
+    liffId: string;
+    /** Subset of the declared scopes. */
+    scopes?: string[];
+    context?: {
+      /** Talk context (chat). */
+      chatMid?: string;
+      /** Open-chat context (squareChat). */
+      squareChatMid?: string;
+      /** Open-chat (Square) context. */
+      squareMid?: string;
+    };
+    /**
+     * Destination URL. Only w.line.me/poll/ajax/* and
+     * square-api.line.me (/smw/*, /sm/api/*, /smsm/*) are allowed.
+     */
+    url: string;
+    method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
+    headers?: Record<string, string>;
+    body?: string;
+  }
+  interface LiffFetchResult {
+    status: number;
+    ok: boolean;
+    headers: Record<string, string>;
+    bodyText: string;
+  }
 
   // ------------------------------------------------------------ events --
   interface ButtonContext {
@@ -344,6 +372,11 @@ declare namespace LineExt {
   // beforeSend / beforeMarkRead only intercept sends/read-marks
   // made from the host UI;
   // extension API calls bypass hooks (see docs/EXTENSIONS.md).
+  // beforeOpenUri needs the uri.hook scope and only intercepts
+  // line:// (incl. lineb://), liff://, https://line.me/R/... and
+  // LIFF permanent links https://liff.line.me/<liffId>...
+  // (incl. miniapp.line.me, kind "liff") link clicks; ordinary
+  // http(s) links are never hooked.
   interface HookMap {
     beforeSend: {
       payload: { chatMid: string; text: string; memberCount?: number; square?: boolean };
@@ -363,6 +396,25 @@ declare namespace LineExt {
     displayName: {
       payload: { kind: "user" | "chat" | "squareMember"; mid: string; name: string };
       result: { name?: string };
+    };
+    beforeOpenUri: {
+      payload: {
+        /** The URI as clicked (trimmed), before normalization. */
+        uri: string;
+        kind: "line" | "liff" | "lineMe";
+      };
+      result: {
+        /**
+         * "pass" (also undefined / timeout / throw / unknown
+         * action): next hook, then default handling. "block":
+         * do not open. "panel": do not open, show this
+         * extension's panel instead (block only when no panel
+         * is declared). block/panel short-circuit later hooks.
+         * The handler may call host APIs (e.g.
+         * lineext.ui.openPanel()) while deciding.
+         */
+        action: "pass" | "block" | "panel";
+      };
     };
   }
   type HookName = keyof HookMap;
@@ -502,6 +554,9 @@ declare namespace LineExt {
       /** ui.theme; CSS variables applied to the app root. Not on the web. */
       setTheme(variables: Record<string, string>): Promise<null>;
       clearTheme(): Promise<null>;
+      /** ui.theme; replace nav icons. Values are data:image/(png|jpeg|gif|webp);base64 URLs (<=512KB each, <=2MB total). `on` is the active-tab image (defaults to `off`). Persisted; cleared on disable/uninstall. */
+      setIcons(icons: Partial<Record<"friends" | "chats" | "squares" | "addFriend" | "settings", { off: string; on?: string }>>): Promise<null>;
+      clearIcons(): Promise<null>;
       /** ui.tabs scope. */
       setTabsVisibility(
         visibility: Record<string, boolean>,
@@ -555,6 +610,16 @@ declare namespace LineExt {
        * Tokens are not returned.
        */
       open(options?: LiffOpenOptions): Promise<{ liffId: string; opened: true }>;
+      /**
+       * liff.token (shared scope; manifest liff.apps declaration
+       * required; runtime approval applies). The host issues a
+       * LIFF token for liffId/scopes/context, injects the auth
+       * header itself and performs the request; the token is
+       * never handed to the extension.
+       * Allowed destinations only: w.line.me/poll/ajax/* and
+       * square-api.line.me (/smw/*, /sm/api/*, /smsm/*).
+       */
+      fetch(options: LiffFetchOptions): Promise<LiffFetchResult>;
     };
   }
 }

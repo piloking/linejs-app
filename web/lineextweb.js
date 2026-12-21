@@ -364,6 +364,12 @@
     liff: {
       requestToken: (options) => call("liff.requestToken", options || {}),
       open: (options) => call("liff.open", options || {}),
+      // Host-side API proxy: token stays in the host, destinations
+      // allowlisted (w.line.me/poll/ajax/*, square-api.line.me
+      // /smw/*, /sm/api/*, /smsm/*). options: {liffId?, scopes?,
+      // context?: {chatMid?, squareChatMid?, squareMid?}, url,
+      // method?, headers?, body?} -> {status, ok, headers, bodyText}
+      fetch: (options) => call("liff.fetch", options || {}),
     },
   };
   Object.defineProperty(api, "__webClient", { value: true });

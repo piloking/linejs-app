@@ -25,7 +25,7 @@ import { AlbumsPage } from "./ui/Albums";
 import { Settings } from "./ui/Settings";
 import { ProfileEditDialog } from "./ui/ProfileEdit";
 import { LiffOverlay } from "./ui/Liff";
-import { OPEN_INVITE_EVENT, OPEN_LIFF_EVENT, type InviteLaunch, type LiffLaunch } from "./ui/links";
+import { OPEN_INVITE_EVENT, OPEN_LIFF_EVENT, setUriHookRunner, type InviteLaunch, type LiffLaunch } from "./ui/links";
 import { GroupJoinByTicketDialog } from "./ui/GroupAdmin";
 import { JoinSquareByTicketDialog } from "./ui/SquareAdmin";
 import {
@@ -45,6 +45,7 @@ import {
   slotCssVars,
   type ThemeImageSlot,
 } from "./theme/convert";
+import type { ThemeIconSet, ThemeIconSlot } from "./extensions/types";
 import { LIFF_SCOPE_DESCRIPTIONS } from "./extensions/liff";
 import { isExtensionRuntime } from "./state/runtime";
 import { logEvent } from "./debug/log";
@@ -52,6 +53,14 @@ import { createExtensionStore } from "./extensions/store";
 import { createBrowserTransportFactory, setPanelVisible } from "./extensions/runtime";
 import { BUNDLED_EXTENSIONS } from "./extensions/bundled";
 import { badgeUnreadTotal, notificationTitle, unreadSourceOf, unreadTitle } from "./ui/unread";
+
+/** Nav icon: extension-supplied image (ui.setIcons) or the builtin SVG. */
+function NavIcon({ icon, custom, active }: { icon: IconName; custom?: { off: string; on?: string }; active: boolean }) {
+  const [broken, setBroken] = useState(false);
+  const src = custom ? (active && custom.on ? custom.on : custom.off) : undefined;
+  if (!src || broken) return <Icon name={icon} size={24} />;
+  return <img class="rail-icon-img" src={src} alt="" width={24} height={24} onError={() => setBroken(true)} />;
+}
 
 function CustomTabIcon({ iconUrl, label }: { iconUrl?: string; label: string }) {
   const [broken, setBroken] = useState(false);
@@ -94,7 +103,9 @@ export function App({ backend }: { backend: LineBackend }) {
   } | null>(null);
   const [liffRemember, setLiffRemember] = useState(false);
   const [hiddenTabs, setHiddenTabs] = useState<Set<string>>(new Set());
+  const [themeIcons, setThemeIcons] = useState<ThemeIconSet>({});
   const [ownProfileOpen, setOwnProfileOpen] = useState(false);
+  const [customTabsOpen, setCustomTabsOpen] = useState(false);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [liffLaunch, setLiffLaunch] = useState<{ launch: LiffLaunch; chatMid?: string; seq: number; autoIssue?: boolean } | null>(null);
   const [inviteLaunch, setInviteLaunch] = useState<{ launch: InviteLaunch; seq: number } | null>(null);
@@ -107,6 +118,7 @@ export function App({ backend }: { backend: LineBackend }) {
     new Map<ThemeImageSlot, { blob: Blob; url: string }>(),
   );
   const tabsByExtRef = useRef(new Map<string, Record<string, boolean>>());
+  const iconsByExtRef = useRef(new Map<string, ThemeIconSet>());
   const appliedThemeKeysRef = useRef(new Set<string>());
   const toastSeqRef = useRef(0);
   const seqRef = useRef(0);
@@ -169,6 +181,8 @@ export function App({ backend }: { backend: LineBackend }) {
         launch,
         chatMid: routeRef.current.chatMid ?? routeRef.current.squareChatMid,
         seq: Date.now(),
+        // LINE-provided LIFF (API-resolved): no confirm popup.
+        autoIssue: launch.trusted === true,
       });
     };
     window.addEventListener(OPEN_LIFF_EVENT, onOpenLiff);
@@ -350,6 +364,13 @@ export function App({ backend }: { backend: LineBackend }) {
           else themePackageByExtRef.current.delete(extId);
           applyTheme();
         },
+        applyIcons: (extId, icons) => {
+          if (icons) iconsByExtRef.current.set(extId, icons);
+          else iconsByExtRef.current.delete(extId);
+          const merged: ThemeIconSet = {};
+          for (const set of iconsByExtRef.current.values()) Object.assign(merged, set);
+          setThemeIcons(merged);
+        },
         applyTabsVisibility: (extId, visibility) => {
           if (Object.keys(visibility).length) tabsByExtRef.current.set(extId, visibility);
           else tabsByExtRef.current.delete(extId);
@@ -407,6 +428,9 @@ export function App({ backend }: { backend: LineBackend }) {
       },
     });
     setExtHost(host);
+    // beforeOpenUri hooks (uri.hook) intercept line:// / liff:// /
+    // line.me/R/ / liff.line.me link clicks in handleLink.
+    setUriHookRunner(host);
     (window as unknown as { __lineextHost?: ExtensionHost }).__lineextHost = host;
     const unsubscribe = host.subscribe(() => setExtTick((v) => v + 1));
     // Each step is isolated: a bundled-update failure must not skip
@@ -436,6 +460,7 @@ export function App({ backend }: { backend: LineBackend }) {
     })();
     return () => {
       unsubscribe();
+      setUriHookRunner(null);
       host.dispose();
       // テーマ変数・画像blob URL・data属性を残さない。
       const rootEl = document.documentElement;
@@ -837,7 +862,9 @@ export function App({ backend }: { backend: LineBackend }) {
       )}
       {liffReq && (
         <PopupShell
-          title={liffReq.input.purpose === "open" ? "LIFFページの表示" : "LIFFトークンの要求"}
+          title={liffReq.input.purpose === "open" ? "LIFFページの表示"
+            : liffReq.input.purpose === "api" ? "LIFF APIプロキシの利用"
+            : "LIFFトークンの要求"}
           onClose={() => { liffReq.resolve({ approved: false, remember: false }); setLiffReq(null); }}
           footer={(
             <>
@@ -848,12 +875,14 @@ export function App({ backend }: { backend: LineBackend }) {
               </button>
               <button type="button" class="btn btn-primary ext-touch-btn button-confirm"
                 onClick={() => { liffReq.resolve({ approved: true, remember: liffRemember }); setLiffReq(null); }}>
-                {liffReq.input.purpose === "open" ? "承認して表示" : "承認して渡す"}
+                {liffReq.input.purpose === "open" ? "承認して表示"
+                  : liffReq.input.purpose === "api" ? "承認して利用"
+                  : "承認して渡す"}
               </button>
             </>
           )}
         >
-          <p>拡張機能「<strong>{liffReq.input.extName}</strong>」が{liffReq.input.purpose === "open" ? "LIFFページの表示" : "LIFFトークン"}を要求しています（{liffReq.input.runtimeLabel}）。</p>
+          <p>拡張機能「<strong>{liffReq.input.extName}</strong>」が{liffReq.input.purpose === "open" ? "LIFFページの表示" : liffReq.input.purpose === "api" ? "LIFF APIプロキシの利用" : "LIFFトークン"}を要求しています（{liffReq.input.runtimeLabel}）。</p>
           <dl class="profile-meta">
             <dt>liffId</dt><dd class="mono">{liffReq.input.liffId}</dd>
             <dt>スコープ</dt>
@@ -866,6 +895,14 @@ export function App({ backend }: { backend: LineBackend }) {
                 <dd>
                   本体側オーバーレイで表示します。トークンは拡張機能に渡しません。
                   トークンは保存・ログ記録されません。
+                </dd>
+              </>
+            ) : liffReq.input.purpose === "api" ? (
+              <>
+                <dt>利用方法</dt>
+                <dd>
+                  本体がトークンを付けてLINEのAPI（許可された宛先のみ）へ中継します。
+                  トークンは拡張機能に渡しません。トークンは保存・ログ記録されません。
                 </dd>
               </>
             ) : (
@@ -1000,6 +1037,8 @@ export function App({ backend }: { backend: LineBackend }) {
   ];
   // Extension tab-manager: settings can never be hidden.
   const tabs = allTabs.filter((t) => t.id === "settings" || !hiddenTabs.has(t.id));
+  const customTabs = extHost?.customTabs() ?? [];
+  const customTabsBadge = customTabs.reduce((sum, t) => sum + (t.badge || 0), 0);
 
   return (
     <div class={`app-shell ${roomOpen ? "room-open" : ""}`} data-theme={ui.theme} data-locale-tick={localeTick}>
@@ -1015,16 +1054,16 @@ export function App({ backend }: { backend: LineBackend }) {
                 aria-current={activeTab === t.id ? "page" : undefined}
                 onClick={() => navigate(`#/${t.id}`)}
               >
-                <span class="rail-icon icon" aria-hidden="true"><Icon name={t.icon} size={24} /></span>
+                <span class="rail-icon icon" aria-hidden="true"><NavIcon icon={t.icon} custom={themeIcons[t.id as ThemeIconSlot]} active={activeTab === t.id} /></span>
                 <span class="rail-label">{t.label}</span>
                 {t.badge ? <UnreadBadge count={t.badge} /> : null}
               </button>
             </li>
           ))}
         </ul>
-        {(extHost?.customTabs() ?? []).length > 0 && (
+        {customTabs.length > 0 && (
           <ul class="nav-list nav-custom-list" aria-label="拡張タブ">
-            {(extHost?.customTabs() ?? []).map((t) => (
+            {customTabs.map((t) => (
               <li key={`${t.extId}:${t.tabId}`} class="nav-list-item">
                 <button
                   type="button"
@@ -1043,6 +1082,24 @@ export function App({ backend }: { backend: LineBackend }) {
             ))}
           </ul>
         )}
+        {customTabs.length > 0 && (
+          <ul class="nav-list nav-more-list">
+            <li class="nav-list-item">
+              <button
+                type="button"
+                class={`rail-tab rail-more-tab button-action ${customTabsOpen ? "active" : ""}`}
+                aria-label={customTabsBadge ? `拡張タブ（未読${customTabsBadge}件）` : "拡張タブ"}
+                aria-haspopup="menu"
+                aria-expanded={customTabsOpen}
+                onClick={() => setCustomTabsOpen((open) => !open)}
+              >
+                <span class="rail-icon icon" aria-hidden="true"><Icon name="more" size={24} /></span>
+                <span class="rail-label">拡張</span>
+                {customTabsBadge ? <UnreadBadge count={customTabsBadge} /> : null}
+              </button>
+            </li>
+          </ul>
+        )}
         <div class="rail-spacer" />
         <ul class="nav-bottom-list">
           {tabs.filter((t) => t.id === "settings").map((t) => (
@@ -1055,7 +1112,7 @@ export function App({ backend }: { backend: LineBackend }) {
                 aria-current={activeTab === t.id ? "page" : undefined}
                 onClick={() => navigate(`#/${t.id}`)}
               >
-                <span class="rail-icon icon" aria-hidden="true"><Icon name={t.icon} size={24} /></span>
+                <span class="rail-icon icon" aria-hidden="true"><NavIcon icon={t.icon} custom={themeIcons[t.id as ThemeIconSlot]} active={activeTab === t.id} /></span>
                 <span class="rail-label">{t.label}</span>
               </button>
             </li>
@@ -1077,6 +1134,33 @@ export function App({ backend }: { backend: LineBackend }) {
           </li>
         </ul>
       </nav>
+      {customTabsOpen && customTabs.length > 0 && (
+        <>
+          <div class="menu-backdrop nav-custom-backdrop" onClick={() => setCustomTabsOpen(false)} />
+          <ul class="nav-custom-menu" role="menu" aria-label="拡張タブ">
+            {customTabs.map((t) => (
+              <li key={`${t.extId}:${t.tabId}`}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="nav-custom-menu-item button-action"
+                  aria-label={`${t.label}（拡張機能 ${t.extName}）${t.badge ? `、未読${t.badge}件` : ""}`}
+                  onClick={() => {
+                    setCustomTabsOpen(false);
+                    extHost?.clickTab(t.extId, t.tabId);
+                  }}
+                >
+                  <span class="rail-icon icon" aria-hidden="true">
+                    <CustomTabIcon iconUrl={t.iconUrl} label={t.label} />
+                  </span>
+                  <span class="nav-custom-menu-label">{t.label}</span>
+                  {t.badge ? <UnreadBadge count={t.badge} /> : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {ownProfileOpen && (
         <ProfileModal
           user={{ ...profile, isSelf: true }}

@@ -14,6 +14,7 @@ export const SCOPES = [
   "talk.events",
   "talk.hook.send",
   "talk.hook.read",
+  "uri.hook",
   "square.read",
   "square.write",
   "square.events",
@@ -47,6 +48,7 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "talk.events": "新着・既読・取り消し等のトークイベントを受け取る",
   "talk.hook.send": "送信前に割り込み、変更・キャンセルできる",
   "talk.hook.read": "既読送信前に割り込み、抑止できる",
+  "uri.hook": "line://・liff://・line.me/R/・liff.line.me リンクを開く前に割り込み、抑止・自パネル表示に切り替えできる",
   "square.read": "オープンチャット一覧・履歴・メンバーを取得する",
   "square.write": "オープンチャットへ送信・既読・リアクション・送信取り消し",
   "square.events": "オープンチャットのイベントを受け取る",
@@ -57,7 +59,7 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "ui.panel": "独自パネルを表示する",
   "ui.toast": "トースト通知を表示する",
   "ui.confirm": "確認ダイアログを表示する",
-  "ui.theme": "テーマ（色）を変更する",
+  "ui.theme": "テーマ（色・アイコン画像）を変更する",
   "ui.themeImages": "テーマ画像・着せ替えZIPを適用する（背景・吹き出し・アイコン等の画像差し替え）",
   "ui.tabs": "タブの表示/非表示を変更する",
   "ui.render": "メッセージ描画・表示名を装飾する",
@@ -77,6 +79,7 @@ export const DANGEROUS_SCOPES: ReadonlySet<Scope> = new Set([
   "note.write",
   "talk.hook.send",
   "talk.hook.read",
+  "uri.hook",
   "network",
   "clipboard.write",
   "debug.raw",
@@ -112,6 +115,13 @@ export const BUTTON_LOCATION_DESCRIPTIONS: Record<ButtonLocation, string> = {
   squareMenu: "オープンチャット一覧の右クリックメニュー",
   squareChatMenu: "オープンチャットのチャット一覧の右クリックメニュー／オープンチャットのトークのメニュー",
 };
+
+/** Nav icon slots an extension may replace via ui.setIcons (ui.theme). */
+export const THEME_ICON_SLOTS = ["friends", "chats", "squares", "addFriend", "settings"] as const;
+export type ThemeIconSlot = (typeof THEME_ICON_SLOTS)[number];
+/** data:image/...;base64 URLs. `on` = active tab; falls back to `off`. */
+export interface ThemeIcon { off: string; on?: string }
+export type ThemeIconSet = Partial<Record<ThemeIconSlot, ThemeIcon>>;
 
 export interface ExtButton {
   id: string;
@@ -190,13 +200,16 @@ export interface InstalledExtension {
   web?: { url: string; origin: string };
 }
 
-export type HookName = "beforeSend" | "beforeMarkRead" | "renderMessage" | "displayName";
+export type HookName =
+  | "beforeSend" | "beforeMarkRead" | "renderMessage" | "displayName"
+  | "beforeOpenUri";
 
 export const HOOK_SCOPES: Record<HookName, Scope> = {
   beforeSend: "talk.hook.send",
   beforeMarkRead: "talk.hook.read",
   renderMessage: "ui.render",
   displayName: "ui.render",
+  beforeOpenUri: "uri.hook",
 };
 
 export interface BeforeSendResult {
@@ -214,6 +227,31 @@ export interface RenderMessageResult {
 }
 export interface DisplayNameResult {
   name?: string;
+}
+
+/**
+ * Form of a URI handed to the beforeOpenUri hook (uri.hook scope).
+ * Only line:// (incl. lineb://), liff://, https://line.me/R/...
+ * and https://liff.line.me/<liffId>... (incl. miniapp.line.me,
+ * kind "liff") links are hooked; ordinary http(s) links never
+ * reach the hook.
+ */
+export type BeforeOpenUriKind = "line" | "liff" | "lineMe";
+export interface BeforeOpenUriPayload {
+  /** The URI as clicked (trimmed), before any normalization. */
+  uri: string;
+  kind: BeforeOpenUriKind;
+}
+export interface BeforeOpenUriResult {
+  /**
+   * "pass" (also undefined / timeout / error / unknown action):
+   * continue to the next hook, then the default handling.
+   * "block": do not open the link. "panel": do not open the link
+   * and show this extension's panel instead (block only when the
+   * extension declares no panel). block/panel short-circuit the
+   * remaining hooks.
+   */
+  action: "pass" | "block" | "panel";
 }
 
 /** Normalized events delivered to extensions (envelope is original format). */

@@ -13,6 +13,7 @@ const THEMES = [
 async function apply(theme) {
   if (!theme.vars) {
     await lineext.ui.clearTheme();
+    await lineext.ui.clearIcons();
   } else {
     await lineext.ui.setTheme(theme.vars);
   }
@@ -91,4 +92,124 @@ lineext.ready().then(async () => {
     const candidates = THEMES.filter((t) => t.vars);
     await apply(candidates[Math.floor(Math.random() * candidates.length)]);
   }
+});
+
+// ---- 着せ替えZIPのアイコン適用 ----
+// ZIP内の画像をナビアイコンに割り当てる。対応付け:
+//   chats: i_03/a_03 (OFF) i_04/a_04 (ON)   [トーク]
+//   friends: i_29/a_29, i_30/a_30 [ホーム] / 旧仕様 i_01,i_02
+//   汎用: friends|chats|squares|addFriend|settings(.png等) と *_on
+const ICON_SLOTS = ["friends", "chats", "squares", "addFriend", "settings"];
+const LINE_ICON_MAP = {
+  "i_03": ["chats", "off"], "a_03": ["chats", "off"],
+  "i_04": ["chats", "on"], "a_04": ["chats", "on"],
+  "i_29": ["friends", "off"], "a_29": ["friends", "off"],
+  "i_30": ["friends", "on"], "a_30": ["friends", "on"],
+  "i_01": ["friends", "off"], "a_01": ["friends", "off"],
+  "i_02": ["friends", "on"], "a_02": ["friends", "on"],
+};
+const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+
+async function readZipEntries(buf) {
+  const view = new DataView(buf);
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 22 - 65536); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("ZIPファイルではありません");
+  const count = view.getUint16(eocd + 10, true);
+  if (count > 1024) throw new Error("ファイル数が多すぎます");
+  let pos = view.getUint32(eocd + 16, true);
+  const decoder = new TextDecoder();
+  const entries = [];
+  for (let i = 0; i < count; i++) {
+    if (pos + 46 > buf.byteLength || view.getUint32(pos, true) !== 0x02014b50) throw new Error("ZIPが壊れています");
+    const method = view.getUint16(pos + 10, true);
+    const compressedSize = view.getUint32(pos + 20, true);
+    const size = view.getUint32(pos + 24, true);
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    const localOffset = view.getUint32(pos + 42, true);
+    const name = decoder.decode(new Uint8Array(buf, pos + 46, nameLen));
+    pos += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith("/")) continue;
+    entries.push({ name, method, compressedSize, size, localOffset });
+  }
+  const extract = async (e) => {
+    if (e.size > 1024 * 1024) throw new Error(e.name + " が大きすぎます");
+    const localNameLen = view.getUint16(e.localOffset + 26, true);
+    const localExtraLen = view.getUint16(e.localOffset + 28, true);
+    const start = e.localOffset + 30 + localNameLen + localExtraLen;
+    const compressed = new Uint8Array(buf, start, e.compressedSize);
+    if (e.method === 0) return new Uint8Array(compressed);
+    if (e.method === 8) {
+      const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    throw new Error("未対応の圧縮形式です: " + e.name);
+  };
+  return { entries, extract };
+}
+
+function iconTarget(base) {
+  const stem = base.replace(/\.[^.]+$/, "");
+  const generic = stem.match(/^(friends|chats|squares|addFriend|settings)(?:[_-](on|off))?$/);
+  if (generic) return [generic[1], generic[2] || "off"];
+  // _g (iOS26用 80x56) は通常版が無い場合のみ使うため優先度を下げる
+  const line = stem.match(/^([ia]_\d\d)(_g)?$/);
+  if (line && LINE_ICON_MAP[line[1]]) return [...LINE_ICON_MAP[line[1]], line[2] ? 2 : stem.startsWith("i_") ? 0 : 1];
+  return null;
+}
+
+async function applyZipIcons(file) {
+  const status = document.getElementById("icon-zip-status");
+  try {
+    if (file.size > 10 * 1024 * 1024) throw new Error("ZIPが大きすぎます（10MBまで）");
+    const { entries, extract } = await readZipEntries(await file.arrayBuffer());
+    const picked = new Map(); // slot:state -> {entry, priority, depth}
+    for (const entry of entries) {
+      const base = entry.name.split("/").pop();
+      const ext = (base.split(".").pop() || "").toLowerCase();
+      if (!MIME[ext]) continue;
+      const target = iconTarget(base);
+      if (!target) continue;
+      const [slot, state, priority = -1] = target;
+      const key = slot + ":" + state;
+      const depth = entry.name.split("/").length;
+      const prev = picked.get(key);
+      if (!prev || priority < prev.priority || (priority === prev.priority && depth < prev.depth)) {
+        picked.set(key, { entry, priority, depth, slot, state, ext });
+      }
+    }
+    if (!picked.size) throw new Error("対応するアイコン画像が見つかりません（i_03.png等）");
+    const icons = {};
+    for (const { entry, slot, state, ext } of picked.values()) {
+      const bytes = await extract(entry);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      icons[slot] = icons[slot] || {};
+      icons[slot][state] = "data:" + MIME[ext] + ";base64," + btoa(binary);
+    }
+    for (const slot of Object.keys(icons)) {
+      if (!icons[slot].off && icons[slot].on) icons[slot].off = icons[slot].on;
+    }
+    await lineext.ui.setIcons(icons);
+    status.textContent = "アイコンを適用しました: " + Object.keys(icons).join(", ");
+    await lineext.ui.toast("着せ替えZIPのアイコンを適用しました");
+  } catch (e) {
+    status.textContent = "失敗: " + (e && e.message ? e.message : String(e));
+  }
+}
+
+document.getElementById("zip-file").addEventListener("change", (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (file) applyZipIcons(file);
+  ev.target.value = "";
+});
+document.getElementById("icon-zip-clear").addEventListener("click", async () => {
+  await lineext.ui.clearIcons();
+  document.getElementById("icon-zip-status").textContent = "アイコンをデフォルトに戻しました";
 });

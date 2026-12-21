@@ -22,6 +22,10 @@ export interface LiffLaunch {
   path?: string;
   /** Query string (without "?") to carry to the endpoint, if any. */
   query?: string;
+  /** LINE-provided LIFF resolved via API (getMyChatapps etc.):
+   * opens without the confirm popup. Sender-supplied links never
+   * set this. */
+  trusted?: boolean;
 }
 
 export interface InviteLaunch {
@@ -391,8 +395,90 @@ export function normalizePastedLineLink(raw: string): string | null {
   return null;
 }
 
-/** Execute a resolved link action. */
-export function handleLink(raw: string, onNotice?: (text: string) => void): void {
+/**
+ * Form of a URI subject to the beforeOpenUri extension hook
+ * (uri.hook scope): line:// (incl. lineb://), liff://,
+ * https://line.me/R/... app links and LIFF permanent links
+ * https://liff.line.me/<liffId>... (incl. miniapp.line.me, kind
+ * "liff"). Ordinary http(s) links and every other scheme are
+ * never hooked.
+ */
+export type UriHookKind = "line" | "liff" | "lineMe";
+
+/** Hook kind for a raw URI, or null when the URI is not hookable. */
+export function uriHookKind(raw: string): UriHookKind | null {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  const protocol = url.protocol.toLowerCase();
+  if (protocol === "line:" || protocol === "lineb:") return "line";
+  if (protocol === "liff:") return "liff";
+  if (protocol === "https:" || protocol === "http:") {
+    const host = url.hostname.toLowerCase();
+    const segments = url.pathname.split("/").filter(Boolean);
+    if (host === "line.me"
+      && segments[0] === "R" && segments.length > 1) return "lineMe";
+    if ((host === "liff.line.me" || host === "miniapp.line.me")
+      && segments[0] && LIFF_ID_RE.test(segments[0])) return "liff";
+  }
+  return null;
+}
+
+/**
+ * Extension beforeOpenUri hook runner, registered by the app shell
+ * (the ExtensionHost). "pass" continues to the default handling;
+ * "block" / "panel" short-circuit it (panel opening is host-side).
+ */
+export interface UriHookRunner {
+  hasUriHooks(): boolean;
+  beforeOpenUri(
+    uri: string, kind: UriHookKind,
+  ): Promise<"pass" | "block" | "panel">;
+}
+
+let uriHookRunner: UriHookRunner | null = null;
+
+export function setUriHookRunner(runner: UriHookRunner | null): void {
+  uriHookRunner = runner;
+}
+
+/**
+ * Open a clicked URI. Hookable URIs (see uriHookKind) first go
+ * through the registered beforeOpenUri hooks when any extension
+ * has one; otherwise — and for every non-hookable URI — the
+ * default handling runs synchronously as before. Callers do not
+ * need to await the returned promise.
+ */
+export function handleLink(
+  raw: string, onNotice?: (text: string) => void,
+): void | Promise<void> {
+  const kind = uriHookKind(raw);
+  const runner = uriHookRunner;
+  let hooked = false;
+  if (kind && runner) {
+    try { hooked = runner.hasUriHooks(); } catch { hooked = false; }
+  }
+  if (!kind || !runner || !hooked) {
+    executeLink(raw, onNotice);
+    return;
+  }
+  return (async () => {
+    let verdict: "pass" | "block" | "panel" = "pass";
+    try {
+      verdict = await runner.beforeOpenUri(raw.trim(), kind);
+    } catch {
+      verdict = "pass"; // a broken runner must not swallow the link
+    }
+    if (verdict === "block" || verdict === "panel") return;
+    executeLink(raw, onNotice);
+  })();
+}
+
+/** Execute a resolved link action (default handling). */
+function executeLink(raw: string, onNotice?: (text: string) => void): void {
   const action = resolveLink(raw);
   switch (action.kind) {
     case "external": {

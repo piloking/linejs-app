@@ -93,8 +93,8 @@ try {
   const installed = page.locator(".ext-installed", { hasText: "着せ替え（ローカルテーマ）" }).first();
   await installed.locator("button", { hasText: "パネルを開く" }).first().click();
   const frame = page.frameLocator('.ext-panel[data-ext-id="theme"] iframe');
-  await frame.locator('input[type="file"]').waitFor({ timeout: 10000 });
-  await frame.locator('input[type="file"]').setInputFiles(zipPath);
+  await frame.locator('#zip').waitFor({ timeout: 10000 });
+  await frame.locator('#zip').setInputFiles(zipPath);
   await page.waitForFunction(
     () => (document.documentElement.getAttribute("data-theme-images") ?? "").includes("bubble-own"),
     null, { timeout: 15000 });

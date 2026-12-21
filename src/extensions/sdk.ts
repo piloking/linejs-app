@@ -178,6 +178,9 @@ export const SDK_SOURCE = `
       applyThemeZip: (blob) => call("ui.applyThemeZip", { blob }),
       setThemeImages: (images) => call("ui.setThemeImages", { images }),
       clearThemeImages: () => call("ui.clearThemeImages"),
+      // Nav icon replacement (ui.theme): {friends|chats|squares|addFriend|settings: {off, on?}} data URLs.
+      setIcons: (icons) => call("ui.setIcons", { icons }),
+      clearIcons: () => call("ui.clearIcons"),
       setTabsVisibility: (visibility) => call("ui.setTabsVisibility", { visibility }),
       // Custom tab (ui.customTab scope): {id, label, iconUrl?(https)}.
       // Clicks arrive as "tab.clicked" events; a declared panel opens too.
@@ -224,6 +227,17 @@ export const SDK_SOURCE = `
       // options: {liffId?, scopes?, context?: {chatMid?, squareChatMid?}}
       // Resolves {liffId, opened: true}.
       open: (options) => call("liff.open", options || {}),
+      // Host-side API proxy (liff.token scope, same declaration +
+      // per-id approval): the host issues the token, attaches it,
+      // and relays to an allowlisted LINE API destination only
+      // (https://w.line.me/poll/ajax/*,
+      // https://square-api.line.me/smw/*, /sm/api/*, /smsm/*).
+      // The token is never returned. Credential headers in
+      // options.headers are stripped by the host.
+      // options: {liffId?, scopes?, context?: {chatMid?,
+      // squareChatMid?, squareMid?}, url, method?, headers?, body?}
+      // Resolves {status, ok, headers, bodyText}.
+      fetch: (options) => call("liff.fetch", options || {}),
     },
   };
 })();
