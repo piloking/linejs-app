@@ -23,10 +23,18 @@ import {
 import { notesPath, navigate, squareChatPath, squarePath, squaresPath } from "./router";
 import { Icon } from "./icons";
 import { TalkRoom, type IncomingEvent } from "./TalkRoom";
+import {
+  JoinSquareByTicketDialog,
+  SquareAdminDialog,
+  SquareProfileEditDialog,
+} from "./SquareAdmin";
 import type { ExtensionHost } from "../extensions/host";
 import { toLineSquare, toLineSquareChat } from "../extensions/normalize";
 
 interface SquaresListProps {
+  /** For v0.9.7 admin / join-by-link entries (optional). */
+  backend?: LineBackend;
+  profile?: ProfileDto;
   squares: SquareDto[] | null;
   squareChats: SquareChatDto[] | null;
   error: string;
@@ -44,8 +52,11 @@ interface SquaresListProps {
   extHost?: ExtensionHost | null;
 }
 
-export function SquaresList({ squares, squareChats, error, squareMid, activeChatMid, onRetry, onMarkReadChat, onTogglePinChat, localMutedMids, onToggleLocalMute, extHost }: SquaresListProps) {
+export function SquaresList({ backend, profile, squares, squareChats, error, squareMid, activeChatMid, onRetry, onMarkReadChat, onTogglePinChat, localMutedMids, onToggleLocalMute, extHost }: SquaresListProps) {
   const [query, setQuery] = useState("");
+  const [joinOpen, setJoinOpen] = useState(false);
+  const [adminSquare, setAdminSquare] = useState<SquareDto | null>(null);
+  const [profileSquare, setProfileSquare] = useState<SquareDto | null>(null);
   const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [notice, setNotice] = useState("");
   const openSquareMenu = (e: MouseEvent, square: SquareDto) => {
@@ -55,6 +66,10 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
       title: square.name, x: e.clientX, y: e.clientY,
       items: [
         { label: tt("keep.label.open", "開く"), onClick: () => navigate(squarePath(square.mid)) },
+        ...(backend ? [
+          { label: "このオープンチャットでのプロフィール", onClick: () => setProfileSquare(square) } as ContextMenuItem,
+          { label: "オープンチャット管理", onClick: () => setAdminSquare(square) } as ContextMenuItem,
+        ] : []),
         ...(extButtons.length ? [
           { separator: true } as ContextMenuItem,
           ...extButtons.map((b): ContextMenuItem => ({
@@ -171,7 +186,14 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
             {selected?.memberCount != null && <div class="list-row-sub">{tt("group.title.members", "メンバー")} {selected.memberCount}人</div>}
           </>
         ) : (
-          <h1>{tt("menu.menubar.view.openchat", "オープンチャット")}</h1>
+          <>
+            <h1>{tt("menu.menubar.view.openchat", "オープンチャット")}</h1>
+            {backend && profile && (
+              <button type="button" class="btn btn-outline btn-small" onClick={() => setJoinOpen(true)}>
+                リンクから参加
+              </button>
+            )}
+          </>
         )}
       </header>
       <SearchBox
@@ -256,6 +278,30 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
           ))}
       </div>
       {menu && <RowContextMenu {...menu} onClose={() => setMenu(null)} />}
+      {joinOpen && backend && profile && (
+        <JoinSquareByTicketDialog
+          backend={backend}
+          profile={profile}
+          onClose={() => setJoinOpen(false)}
+          onJoined={onRetry}
+        />
+      )}
+      {adminSquare && backend && (
+        <SquareAdminDialog
+          backend={backend}
+          squareMid={adminSquare.mid}
+          squareName={adminSquare.name}
+          onClose={() => setAdminSquare(null)}
+        />
+      )}
+      {profileSquare && backend && (
+        <SquareProfileEditDialog
+          backend={backend}
+          squareMid={profileSquare.mid}
+          squareName={profileSquare.name}
+          onClose={() => setProfileSquare(null)}
+        />
+      )}
     </section>
   );
 }

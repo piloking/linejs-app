@@ -293,6 +293,18 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
       ...(metadata.STKOPT === "A" ? { animationUrl: stickerAnimationUrl(metadata.STKID) } : {}),
     };
   }
+  if (kind === "sticker" && !dto.sticker && metadata.CSSTKID) {
+    // Combination sticker (スタンプアレンジ): contentType=STICKER
+    // with contentMetadata {CSSTKID: created id} only -- no
+    // STKID/STKPKGID/STKVER. No display-image URL form is known
+    // for the created id, so imageUrl stays "" (unverified).
+    dto.sticker = {
+      packageId: "",
+      stickerId: "",
+      imageUrl: "",
+      combinationId: metadata.CSSTKID,
+    };
+  }
   if (kind === "image" || kind === "video" || kind === "audio" || kind === "file") {
     const size = metadata.FILE_SIZE ? Number(metadata.FILE_SIZE) : undefined;
     const durationMs = metadata.DURATION ? Number(metadata.DURATION) : undefined;
@@ -405,12 +417,71 @@ export function squareChatToDto(
   };
 }
 
+const SQUARE_ROLE_BY_NUMBER: Record<number, string> = {
+  1: "ADMIN",
+  2: "CO_ADMIN",
+  10: "MEMBER",
+};
+
+const SQUARE_MEMBERSHIP_STATE_BY_NUMBER: Record<number, string> = {
+  1: "JOIN_REQUESTED",
+  2: "JOINED",
+  3: "REJECTED",
+  4: "LEFT",
+  5: "KICK_OUT",
+  6: "BANNED",
+  7: "DELETED",
+  8: "JOIN_REQUEST_WITHDREW",
+  9: "JOIN_RESERVED",
+  10: "JOIN_RESERVATION_EXPIRED",
+};
+
+/** SquareMemberRole (name or numeric thrift form) -> name, if known. */
+export function squareRoleName(role: unknown): string | undefined {
+  if (typeof role === "string" && role) return role;
+  if (typeof role === "number") return SQUARE_ROLE_BY_NUMBER[role];
+  return undefined;
+}
+
+/** SquareMembershipState (name or numeric thrift form) -> name, if known. */
+export function squareMembershipStateName(state: unknown): string | undefined {
+  if (typeof state === "string" && state) return state;
+  if (typeof state === "number") return SQUARE_MEMBERSHIP_STATE_BY_NUMBER[state];
+  return undefined;
+}
+
 export function squareMemberToUserDto(raw: LINETypes.SquareMember): UserDto {
   return {
     mid: raw.squareMemberMid,
     displayName: raw.displayName ?? "",
     pictureUrl: obsHashUrl(raw.profileImageObsHash),
     isFriend: false,
+    role: squareRoleName(raw.role),
+    membershipState: squareMembershipStateName(raw.membershipState),
+  };
+}
+
+/**
+ * Talk Chat (getChats / findChatByTicket) -> ChatDto, including the
+ * groupExtra invitation fields (inviteeMids / invitationTicket)
+ * when the server returned them.
+ */
+export function chatToDto(raw: LINETypes.Chat, unreadCount = 0): ChatDto {
+  const groupExtra = raw.extra?.groupExtra;
+  return {
+    mid: raw.chatMid,
+    type: chatTypeOf(raw.chatMid),
+    name: raw.chatName ?? "",
+    pictureUrl: pictureUrl(raw.picturePath),
+    memberCount: groupExtra?.memberMids
+      ? Object.keys(groupExtra.memberMids).length
+      : undefined,
+    unreadCount,
+    muted: raw.notificationDisabled || undefined,
+    inviteeMids: groupExtra?.inviteeMids
+      ? Object.keys(groupExtra.inviteeMids)
+      : undefined,
+    invitationTicket: groupExtra?.invitationTicket || undefined,
   };
 }
 

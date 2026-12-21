@@ -6,6 +6,7 @@ import { isExtensionRuntime, requestHostPermissionsFor } from "../state/runtime"
 import type { SettingsTab } from "./router";
 import { chatPath, navigate } from "./router";
 import { Avatar } from "./components";
+import { ProfileEditDialog } from "./ProfileEdit";
 import { ExtensionsPage } from "./Extensions";
 import { DebugLogPage } from "./DebugLog";
 import { StorageTransferPage } from "./StorageTransfer";
@@ -23,6 +24,7 @@ interface Props {
   onConnChange: (conn: ConnectionSettings) => void;
   onLogout: () => void;
   extHost: ExtensionHost | null;
+  onProfileUpdated?: (profile: ProfileDto) => void;
 }
 
 const NAV: { id: SettingsTab; label: () => string }[] = [
@@ -46,7 +48,8 @@ function hostOf(value: string): string {
   try { return new URL(v.includes("://") ? v : `https://${v}`).host; } catch { return v; }
 }
 
-export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnChange, onLogout, extHost }: Props) {
+export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnChange, onLogout, extHost, onProfileUpdated }: Props) {
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [draft, setDraft] = useState<ConnectionSettings>(conn);
   const [savedMsg, setSavedMsg] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -141,6 +144,13 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
                   {profile.statusMessage && <div class="muted">{profile.statusMessage}</div>}
                   <div class="muted mono">{profile.mid}</div>
                 </div>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-small"
+                  onClick={() => setProfileEditOpen(true)}
+                >
+                  プロフィール編集
+                </button>
                 <button
                   type="button"
                   class="btn btn-outline btn-small"
@@ -358,6 +368,14 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
           </div>
         )}
       </div>
+      {profileEditOpen && profile && (
+        <ProfileEditDialog
+          backend={backend}
+          profile={profile}
+          onClose={() => setProfileEditOpen(false)}
+          onUpdated={onProfileUpdated}
+        />
+      )}
     </section>
   );
 }

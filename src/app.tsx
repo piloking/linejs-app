@@ -23,6 +23,7 @@ import { SquareRoom, SquaresList } from "./ui/Square";
 import { NotesPage } from "./ui/Notes";
 import { AlbumsPage } from "./ui/Albums";
 import { Settings } from "./ui/Settings";
+import { ProfileEditDialog } from "./ui/ProfileEdit";
 import { LiffOverlay } from "./ui/Liff";
 import { OPEN_LIFF_EVENT, type LiffLaunch } from "./ui/links";
 import {
@@ -86,6 +87,7 @@ export function App({ backend }: { backend: LineBackend }) {
   const [liffRemember, setLiffRemember] = useState(false);
   const [hiddenTabs, setHiddenTabs] = useState<Set<string>>(new Set());
   const [ownProfileOpen, setOwnProfileOpen] = useState(false);
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [liffLaunch, setLiffLaunch] = useState<{ launch: LiffLaunch; chatMid?: string; seq: number } | null>(null);
   const [nameOverrides, setNameOverrides] = useState<Map<string, string>>(new Map());
   const panelContainerRef = useRef<HTMLDivElement>(null);
@@ -796,6 +798,9 @@ export function App({ backend }: { backend: LineBackend }) {
       onConnChange={setConn}
       onLogout={() => void onLogout()}
       extHost={extHost}
+      onProfileUpdated={(next) =>
+        setSession((prev) =>
+          prev?.status === "ready" ? { status: "ready", profile: next } : prev)}
     />
   );
 
@@ -962,6 +967,17 @@ export function App({ backend }: { backend: LineBackend }) {
           user={{ ...profile, isSelf: true }}
           onClose={() => setOwnProfileOpen(false)}
           extHost={extHost}
+          onEditProfile={() => setProfileEditOpen(true)}
+        />
+      )}
+      {profileEditOpen && (
+        <ProfileEditDialog
+          backend={backend}
+          profile={profile}
+          onClose={() => setProfileEditOpen(false)}
+          onUpdated={(next) =>
+            setSession((prev) =>
+              prev?.status === "ready" ? { status: "ready", profile: next } : prev)}
         />
       )}
 
@@ -1018,6 +1034,8 @@ export function App({ backend }: { backend: LineBackend }) {
             )}
             {route.tab === "squares" && (
               <SquaresList
+                backend={backend}
+                profile={profile}
                 squares={squares}
                 squareChats={squareChats}
                 error={squaresError}
@@ -1034,7 +1052,12 @@ export function App({ backend }: { backend: LineBackend }) {
                 extHost={extHost}
               />
             )}
-            {route.tab === "addFriend" && <AddFriend />}
+            {route.tab === "addFriend" && (
+              <AddFriend
+                backend={backend}
+                onJoinedGroup={(chatMid) => navigate(chatPath("chats", chatMid))}
+              />
+            )}
             {route.tab === "squares" && route.squareChatMid ? (
               activeSquareChat ? (
                 <SquareRoom

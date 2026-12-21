@@ -52,11 +52,13 @@ import type {
 } from "../types";
 import {
   buildDecorationMetadata,
+  chatToDto,
   chatTypeOf,
   contactToUserDto,
   contactV3ToUserDto,
   EMOJI_REACTION,
   messageToDto,
+  obsHashUrl,
   REACTION_EMOJI,
   pictureUrl,
   profileToDto,
@@ -597,6 +599,90 @@ export class LinejsBackend implements LineBackend {
     return profileToDto(base.profile!);
   }
 
+  /**
+   * Re-fetch own profile (talk.getProfile) and fold it into
+   * base.profile / session state / DB meta + own contact record.
+   * Falls back to the locally patched profile when the fetch fails
+   * (the update itself already succeeded server-side).
+   */
+  async #refreshOwnProfile(
+    patch?: Partial<LINETypes.Profile>,
+  ): Promise<ProfileDto> {
+    const base = this.#requireReady();
+    let profile = base.profile;
+    try {
+      const fetched = await base.talk.getProfile({ syncReason: "INTERNAL" });
+      if (fetched?.mid) profile = fetched;
+    } catch { /* keep local copy below */ }
+    if (!profile) throw new Error("プロフィールを取得できませんでした");
+    if (patch) profile = { ...profile, ...patch };
+    base.profile = profile;
+    const dto = profileToDto(profile);
+    if (this.#session.status === "ready") {
+      this.#setSession({ status: "ready", profile: dto });
+    }
+    try {
+      const db = await this.#cacheDb();
+      await db.setMeta("profile", profile);
+      await db.putContact({ ...dto, isFriend: false, updatedAt: Date.now() });
+    } catch { /* cache write failure must not fail the update */ }
+    return dto;
+  }
+
+  /**
+   * Own profile text update (PROFILE-SQUARE-ADMIN.md §1):
+   * talk.updateProfileAttributes with a partial map
+   * (DISPLAY_NAME=2 / STATUS_MESSAGE=16). The high-level
+   * client.updateMyProfile helper lives on linejs' Client wrapper,
+   * which this backend deliberately does not bundle (see header),
+   * so the low-level talk wrapper is used directly.
+   */
+  async updateProfile(update: {
+    displayName?: string;
+    statusMessage?: string;
+  }): Promise<ProfileDto> {
+    const base = this.#requireReady();
+    const profileAttributes: Record<number, { value: string; meta: Record<string, string> }> = {};
+    if (update.displayName !== undefined) {
+      profileAttributes[2] = { value: update.displayName, meta: {} };
+    }
+    if (update.statusMessage !== undefined) {
+      profileAttributes[16] = { value: update.statusMessage, meta: {} };
+    }
+    if (!Object.keys(profileAttributes).length) return this.getProfile();
+    await base.talk.updateProfileAttributes({
+      reqSeq: await base.getReqseq(),
+      request: { profileAttributes },
+    });
+    return this.#refreshOwnProfile({
+      ...(update.displayName !== undefined
+        ? { displayName: update.displayName } : {}),
+      ...(update.statusMessage !== undefined
+        ? { statusMessage: update.statusMessage } : {}),
+    });
+  }
+
+  /**
+   * Own profile image (§1.5): OBS POST talk/p/<mid> only -- the
+   * upload itself commits, no follow-up RPC. The official app
+   * sends JPEG quality 80 named profile_<millis>.jpg; conversion
+   * is the caller's job, the name form is mirrored here.
+   */
+  async uploadProfileImage(file: Blob): Promise<ProfileDto> {
+    const base = this.#requireReady();
+    if (!base.profile) await base.loginProcess.ready();
+    const mid = base.profile?.mid;
+    if (!mid) throw new Error("プロフィールを取得できませんでした");
+    if (!file.size) throw new Error("空のファイルは送信できません");
+    await base.obs.uploadObjectForService({
+      data: file,
+      oType: "image",
+      obsPath: `talk/p/${mid}`,
+      filename: `profile_${Date.now()}.jpg`,
+    });
+    return this.#refreshOwnProfile();
+  }
+
   // -------------------------------------------------------- DTO conversion ---
 
   #cacheRaw(chatMid: string, raw: LINETypes.Message, dto?: MessageDto): void {
@@ -803,6 +889,13 @@ export class LinejsBackend implements LineBackend {
           unreadCount: toNumber(box?.unreadCount) ?? 0,
           pinned: (toNumber(raw.favoriteTimestamp) ?? 0) > 0 || undefined,
           muted: raw.notificationDisabled || undefined,
+          // Bootstrap fetches withInvitees:false; keep whatever
+          // invitation fields groupExtra still carries.
+          inviteeMids: raw.extra?.groupExtra?.inviteeMids
+            ? Object.keys(raw.extra.groupExtra.inviteeMids)
+            : undefined,
+          invitationTicket:
+            raw.extra?.groupExtra?.invitationTicket || undefined,
           ...summary,
           lastDeliveredMessageId: box?.lastDeliveredMessageId
             ? {
@@ -1113,6 +1206,12 @@ export class LinejsBackend implements LineBackend {
         memberCount: memberMids?.length ?? baseRecord.memberCount,
         pinned: (toNumber(raw.favoriteTimestamp) ?? 0) > 0 || undefined,
         muted: raw.notificationDisabled || undefined,
+        // Invitation state from groupExtra (withInvitees fetch):
+        // invitee list + current ticket id ride on the record so
+        // ChatDto carries them without another RPC.
+        inviteeMids: inviteeMids?.length ? inviteeMids : undefined,
+        invitationTicket:
+          raw.extra?.groupExtra?.invitationTicket || undefined,
         updatedAt: now,
         detailFetchedAt: jitteredDetailFetchedAt(
           chatMid,
@@ -1691,6 +1790,256 @@ export class LinejsBackend implements LineBackend {
       dto.sticker = { packageId, stickerId, imageUrl: stickerImageUrl(stickerId) };
     }
     return dto;
+  }
+
+  /**
+   * Combination sticker send (APK form): contentType=STICKER,
+   * contentMetadata={CSSTKID: created id} only -- no
+   * STKID/STKPKGID/STKVER (that normal-sticker form is wrong for
+   * arranged stickers).
+   */
+  async sendCombinationSticker(
+    chatMid: string,
+    combinationId: string,
+    options?: { replyToId?: string; imageUrl?: string },
+  ): Promise<MessageDto> {
+    const base = this.#requireReady();
+    if (!combinationId) throw new Error("複合スタンプIDが空です");
+    const contentMetadata = { CSSTKID: combinationId };
+    let raw: LINETypes.Message;
+    if (isSquareChatMid(chatMid)) {
+      const res = await base.square.sendMessage({
+        squareChatMid: chatMid,
+        contentType: "STICKER",
+        contentMetadata,
+        relatedMessageId: options?.replyToId,
+      });
+      const created = res.createdSquareMessage?.message;
+      if (!created) throw new Error("スタンプ送信の応答にメッセージが含まれていません");
+      raw = created;
+    } else {
+      raw = await base.talk.sendMessage({
+        to: chatMid,
+        contentType: "STICKER",
+        contentMetadata,
+        relatedMessageId: options?.replyToId,
+      });
+    }
+    // The server echo may drop contentMetadata; keep CSSTKID so
+    // the DTO (and its DB copy) stays a combination sticker.
+    const dto = await this.#sentToDto(
+      chatMid,
+      { ...raw, contentMetadata: { CSSTKID: combinationId, ...raw.contentMetadata } },
+      { replyToId: options?.replyToId },
+    );
+    dto.sticker = {
+      packageId: "",
+      stickerId: "",
+      imageUrl: options?.imageUrl ?? dto.sticker?.imageUrl ?? "",
+      combinationId,
+    };
+    const db = await this.#cacheDb();
+    await db.updateMessage(dto).catch(() => {});
+    return dto;
+  }
+
+  // ------------------------------------------- talk invitation / leaving --
+  // PROFILE-SQUARE-ADMIN.md §7. c… groups use the Chat RPCs, r…
+  // rooms the legacy Room RPCs (inviteIntoRoom / leaveRoom); the
+  // mid prefix decides. reqSeq is always attached (the linejs
+  // inviteIntoChat wrapper omits it, so it is set here via the
+  // same wrapper shape -- see inviteIntoChat below).
+
+  async inviteIntoChat(chatMid: string, mids: string[]): Promise<void> {
+    const base = this.#requireReady();
+    if (!mids.length) return;
+    if (chatMid.startsWith("r")) {
+      await base.talk.inviteIntoRoom({
+        reqSeq: await base.getReqseq(),
+        roomId: chatMid,
+        contactIds: mids,
+      });
+    } else {
+      // linejs' inviteIntoChat wrapper builds the request without
+      // reqSeq (InviteIntoChatRequest fid1) and drops unknown
+      // options, so reqSeq currently does not reach the wire;
+      // it is passed anyway so a wrapper that forwards it picks
+      // it up without an app change. Server acceptance of the
+      // missing reqSeq is unverified (§7.6).
+      await base.talk.inviteIntoChat({
+        chatMid,
+        targetUserMids: mids,
+        reqSeq: await base.getReqseq(),
+      } as { chatMid: string; targetUserMids: string[] });
+    }
+    const db = await this.#ensureDbReady();
+    await db.addInvitees(chatMid, mids);
+    await this.#syncChatInvitees(db, chatMid);
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
+  async cancelChatInvitation(chatMid: string, mids: string[]): Promise<void> {
+    const base = this.#requireReady();
+    if (!mids.length) return;
+    await base.talk.cancelChatInvitation({
+      request: { reqSeq: await base.getReqseq(), chatMid, targetUserMids: mids },
+    });
+    const db = await this.#ensureDbReady();
+    await db.removeMembers(chatMid, mids);
+    await this.#syncChatInvitees(db, chatMid);
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
+  async acceptChatInvitation(chatMid: string): Promise<void> {
+    const base = this.#requireReady();
+    await base.talk.acceptChatInvitation({
+      request: { reqSeq: await base.getReqseq(), chatMid },
+    });
+    const db = await this.#ensureDbReady();
+    const selfMid = base.profile?.mid;
+    if (selfMid) {
+      await db.addMember(chatMid, selfMid);
+      await this.#syncChatInvitees(db, chatMid);
+    }
+    // Name/picture/memberCount of the joined chat arrive via the
+    // detail refresh (the record may not exist locally yet).
+    this.#scheduleChatDetailRefresh([chatMid], { force: true });
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
+  async rejectChatInvitation(chatMid: string): Promise<void> {
+    const base = this.#requireReady();
+    await base.talk.rejectChatInvitation({
+      request: { reqSeq: await base.getReqseq(), chatMid },
+    });
+    const db = await this.#ensureDbReady();
+    await db.deleteChatAndMembers(chatMid);
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
+  async deleteSelfFromChat(chatMid: string): Promise<void> {
+    const base = this.#requireReady();
+    if (chatMid.startsWith("r")) {
+      await base.talk.leaveRoom({
+        reqSeq: await base.getReqseq(),
+        roomId: chatMid,
+      });
+    } else {
+      // lastSeen/lastMessage fields (fid 3-6) are read-position
+      // hand-off; omitted (server acceptance unverified, §7.2).
+      await base.talk.deleteSelfFromChat({
+        request: { reqSeq: await base.getReqseq(), chatMid },
+      });
+    }
+    const db = await this.#ensureDbReady();
+    await db.deleteChatAndMembers(chatMid);
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
+  async deleteOtherFromChat(chatMid: string, mids: string[]): Promise<void> {
+    const base = this.#requireReady();
+    if (!mids.length) return;
+    await base.talk.deleteOtherFromChat({
+      request: { reqSeq: await base.getReqseq(), chatMid, targetUserMids: mids },
+    });
+    const db = await this.#ensureDbReady();
+    let removed = 0;
+    for (const mid of mids) {
+      if (await db.hasMember(chatMid, mid)) removed++;
+    }
+    await db.removeMembers(chatMid, mids);
+    if (removed) await this.#adjustMemberCount(db, chatMid, -removed);
+    await this.#syncChatInvitees(db, chatMid);
+    for (const mid of mids) {
+      this.#emit({ type: "member", chatMid, mid, joined: false });
+    }
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
+  /**
+   * Current invitation ticket: no dedicated RPC (§7.2) -- read
+   * from the chat's groupExtra.invitationTicket, DB copy first,
+   * then one getChats(withInvitees) fetch.
+   */
+  async getChatInvitationTicket(chatMid: string): Promise<string | null> {
+    const base = this.#requireReady();
+    const db = await this.#ensureDbReady();
+    const stored = await db.getChat(chatMid);
+    if (stored?.invitationTicket) return stored.invitationTicket;
+    const { chats } = await base.talk.getChats({
+      chatMids: [chatMid],
+      withInvitees: true,
+      withMembers: true,
+    });
+    const raw = chats?.[0];
+    if (!raw) return null;
+    const dto = chatToDto(raw);
+    if (dto.inviteeMids) await db.putInvitees(chatMid, dto.inviteeMids);
+    await db.updateChat(chatMid, (chat) => ({
+      ...chat,
+      inviteeMids: dto.inviteeMids ?? chat.inviteeMids,
+      invitationTicket: dto.invitationTicket,
+      updatedAt: Date.now(),
+    }));
+    return dto.invitationTicket ?? null;
+  }
+
+  async reissueChatTicket(chatMid: string): Promise<string> {
+    const base = this.#requireReady();
+    const res = await base.talk.reissueChatTicket({
+      request: { reqSeq: await base.getReqseq(), groupMid: chatMid },
+    });
+    const ticketId = res.ticketId;
+    if (!ticketId) throw new Error("招待チケットの再発行に失敗しました");
+    const db = await this.#ensureDbReady();
+    await db.updateChat(chatMid, (chat) => ({
+      ...chat,
+      invitationTicket: ticketId,
+      updatedAt: Date.now(),
+    }));
+    this.#emit({ type: "chat-updated", chatMid });
+    return ticketId;
+  }
+
+  async findChatByTicket(ticket: string): Promise<ChatDto | null> {
+    const base = this.#requireReady();
+    if (!ticket) return null;
+    try {
+      const res = await base.talk.findChatByTicket({
+        request: { ticketId: ticket },
+      });
+      if (!res.chat?.chatMid) return null;
+      return chatToDto(res.chat);
+    } catch {
+      // Invalid/expired ticket surfaces as a TalkException; the
+      // contract shape for that is null.
+      return null;
+    }
+  }
+
+  async acceptChatInvitationByTicket(
+    chatMid: string,
+    ticket: string,
+  ): Promise<void> {
+    const base = this.#requireReady();
+    await base.talk.acceptChatInvitationByTicket({
+      request: { reqSeq: await base.getReqseq(), chatMid, ticketId: ticket },
+    });
+    const db = await this.#ensureDbReady();
+    const selfMid = base.profile?.mid;
+    if (selfMid) await db.addMember(chatMid, selfMid);
+    this.#scheduleChatDetailRefresh([chatMid], { force: true });
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
+  /** Mirror the members-store invitee rows onto the chat record. */
+  async #syncChatInvitees(db: CacheDb, chatMid: string): Promise<void> {
+    const inviteeMids = await db.getInvitees(chatMid);
+    await db.updateChat(chatMid, (chat) => ({
+      ...chat,
+      inviteeMids: inviteeMids.length ? inviteeMids : undefined,
+      updatedAt: Date.now(),
+    }));
   }
 
   async #sentToDto(
@@ -2539,6 +2888,402 @@ export class LinejsBackend implements LineBackend {
       : undefined;
     if (!selfMid) return list;
     return list.map((m) => (m.mid === selfMid ? { ...m, isSelf: true } : m));
+  }
+
+  // ------------------------------------- square profile / administration --
+  // PROFILE-SQUARE-ADMIN.md §2-§6, §8, §9. Member state/role are
+  // Square-wide; every mutation folds the returned SquareMember
+  // into the contacts store and emits chat-updated for the
+  // Square's chats so member lists reload.
+
+  /** SquareChat mids currently joined under one Square. */
+  #squareChatMidsOf(squareMid: string): string[] {
+    return [...this.#squareSync.chats.values()]
+      .filter((chat) => chat.squareMid === squareMid)
+      .map((chat) => chat.mid);
+  }
+
+  #emitSquareUpdated(squareMid: string): void {
+    const mids = this.#squareChatMidsOf(squareMid);
+    if (!mids.length) {
+      this.#emit({ type: "chat-updated", chatMid: squareMid });
+      return;
+    }
+    for (const chatMid of mids) {
+      this.#emit({ type: "chat-updated", chatMid });
+    }
+  }
+
+  /** Persist one SquareMember as a contact record; returns its DTO. */
+  async #persistSquareMember(raw: LINETypes.SquareMember): Promise<UserDto> {
+    const dto = squareMemberToUserDto(raw);
+    const db = await this.#cacheDb();
+    const prev = await db.getContact(dto.mid);
+    await db.putContact({
+      ...prev,
+      ...dto,
+      pictureUrl: dto.pictureUrl ?? prev?.pictureUrl,
+      updatedAt: Date.now(),
+    });
+    return dto;
+  }
+
+  /** Own squareMemberMid for a Square (sync state, else getSquare). */
+  async #ownSquareMemberMid(squareMid: string): Promise<string> {
+    const known = this.#squareSync.selfMember.get(squareMid);
+    if (known) return known;
+    const base = this.#requireReady();
+    const res = await base.square.getSquare({ squareMid });
+    const mid = res.myMembership?.squareMemberMid;
+    if (!mid) throw new Error("このオープンチャットのメンバーではありません");
+    this.#squareSync.selfMember.set(squareMid, mid);
+    void this.#persistSquareSync().catch(() => {});
+    return mid;
+  }
+
+  /**
+   * updateSquareMember in the official form: fetch the current
+   * member, copy it whole, patch the changed fields, send with
+   * updatedAttrs + empty updatedPreferenceAttrs (§2/§3/§6/§9).
+   */
+  async #patchSquareMember(
+    squareMemberMid: string,
+    updatedAttrs: string[],
+    patch: Partial<LINETypes.SquareMember>,
+  ): Promise<LINETypes.SquareMember> {
+    const base = this.#requireReady();
+    const current = await base.square.getSquareMember({ squareMemberMid });
+    const member = current.squareMember;
+    if (!member) throw new Error("メンバーが見つかりません");
+    const res = await base.square.updateSquareMember({
+      request: {
+        updatedAttrs: updatedAttrs as never,
+        updatedPreferenceAttrs: [],
+        squareMember: { ...member, ...patch },
+      },
+    });
+    return res.squareMember ?? { ...member, ...patch };
+  }
+
+  async updateSquareProfile(
+    squareMid: string,
+    update: { displayName?: string; image?: Blob },
+  ): Promise<UserDto> {
+    const base = this.#requireReady();
+    const selfMid = await this.#ownSquareMemberMid(squareMid);
+    let dto: UserDto | undefined;
+    if (update.displayName !== undefined) {
+      const member = await this.#patchSquareMember(
+        selfMid,
+        ["DISPLAY_NAME"],
+        { displayName: update.displayName },
+      );
+      dto = await this.#persistSquareMember(member);
+    }
+    if (update.image) {
+      if (!update.image.size) throw new Error("空のファイルは送信できません");
+      if (!dto) {
+        // Name/role/state for the returned DTO (image-only update).
+        const res = await base.square.getSquareMember({
+          squareMemberMid: selfMid,
+        });
+        if (res.squareMember) {
+          dto = await this.#persistSquareMember(res.squareMember);
+        }
+      }
+      // §2: icon change is OBS-only (g2/member/<squareMemberMid>);
+      // no PROFILE_IMAGE RPC in the official path. The returned
+      // hash is folded into the local contact record.
+      const { objHash } = await base.obs.uploadObjectForService({
+        data: update.image,
+        oType: "image",
+        obsPath: `g2/member/${selfMid}`,
+        filename: `profile_${Date.now()}.jpg`,
+      });
+      const db = await this.#cacheDb();
+      const prev = await db.getContact(selfMid);
+      dto = {
+        mid: selfMid,
+        displayName: dto?.displayName ?? prev?.displayName ?? "",
+        pictureUrl: obsHashUrl(objHash) ?? prev?.pictureUrl,
+        isFriend: false,
+        role: dto?.role ?? prev?.role,
+        membershipState: dto?.membershipState ?? prev?.membershipState,
+        isSelf: true,
+      };
+      await db.putContact({ ...dto, updatedAt: Date.now() });
+    }
+    if (!dto) {
+      const res = await base.square.getSquareMember({
+        squareMemberMid: selfMid,
+      });
+      if (!res.squareMember) throw new Error("メンバーが見つかりません");
+      dto = await this.#persistSquareMember(res.squareMember);
+    }
+    this.#emitSquareUpdated(squareMid);
+    return { ...dto, isSelf: true };
+  }
+
+  async listSquareMembersByState(
+    squareMid: string,
+    state: string,
+    continuationToken?: string,
+  ): Promise<{
+    members: UserDto[];
+    continuationToken?: string;
+    totalCount?: number;
+  }> {
+    const base = this.#requireReady();
+    const res = await base.square.searchSquareMembers({
+      request: {
+        squareMid,
+        searchOption: { membershipState: state as never },
+        continuationToken: continuationToken ?? "",
+        limit: 200,
+      },
+    });
+    const members: UserDto[] = [];
+    for (const raw of res.members ?? []) {
+      members.push(await this.#persistSquareMember(raw));
+    }
+    return {
+      members,
+      continuationToken: res.continuationToken || undefined,
+      totalCount: res.totalCount,
+    };
+  }
+
+  async setSquareMemberState(
+    squareMemberMid: string,
+    state: "BANNED" | "KICK_OUT",
+  ): Promise<void> {
+    const member = await this.#patchSquareMember(
+      squareMemberMid,
+      ["MEMBERSHIP_STATE"],
+      { membershipState: state },
+    );
+    await this.#persistSquareMember(member);
+    // A banned/kicked member leaves every SquareChat member list
+    // of that Square locally (the server state is Square-wide).
+    const db = await this.#ensureDbReady();
+    for (const chatMid of this.#squareChatMidsOf(member.squareMid)) {
+      await db.removeMember(chatMid, squareMemberMid);
+    }
+    this.#emitSquareUpdated(member.squareMid);
+  }
+
+  async approveSquareMembers(
+    squareMid: string,
+    mids: string[],
+  ): Promise<void> {
+    if (!mids.length) return;
+    const base = this.#requireReady();
+    const res = await base.square.approveSquareMembers({
+      request: { squareMid, requestedMemberMids: mids },
+    });
+    for (const raw of res.approvedMembers ?? []) {
+      await this.#persistSquareMember(raw);
+    }
+    this.#emitSquareUpdated(squareMid);
+  }
+
+  async rejectSquareMembers(
+    squareMid: string,
+    mids: string[],
+  ): Promise<void> {
+    if (!mids.length) return;
+    const base = this.#requireReady();
+    const res = await base.square.rejectSquareMembers({
+      request: { squareMid, requestedMemberMids: mids },
+    });
+    for (const raw of res.rejectedMembers ?? []) {
+      await this.#persistSquareMember(raw);
+    }
+    this.#emitSquareUpdated(squareMid);
+  }
+
+  /** Drop one SquareChat from sync state + DB (leave/kick form). */
+  async #removeSquareChatLocal(squareChatMid: string): Promise<void> {
+    this.#squareSync.chats.delete(squareChatMid);
+    this.#squareMembersFetchedAt.delete(squareChatMid);
+    const db = await this.#cacheDb();
+    await db.deleteSquareChat(squareChatMid);
+    await db.deleteMeta(`squareMembersFetchedAt:${squareChatMid}`)
+      .catch(() => {});
+    // Member rows for the chat go too; messages are kept so a
+    // rejoin restores local history (deleteChatAndMembers form).
+    for (const mid of await db.getMembers(squareChatMid, { includeInvited: true })) {
+      await db.removeMember(squareChatMid, mid);
+    }
+    await this.#persistSquareSync().catch(() => {});
+  }
+
+  async leaveSquare(squareMid: string): Promise<void> {
+    const base = this.#requireReady();
+    await base.square.leaveSquare({ request: { squareMid } });
+    const chatMids = this.#squareChatMidsOf(squareMid);
+    this.#squareSync.squares.delete(squareMid);
+    this.#squareSync.selfMember.delete(squareMid);
+    for (const chatMid of chatMids) {
+      await this.#removeSquareChatLocal(chatMid);
+    }
+    const db = await this.#cacheDb();
+    await db.deleteSquare(squareMid);
+    await this.#persistSquareSync().catch(() => {});
+    for (const chatMid of chatMids) {
+      this.#emit({ type: "chat-updated", chatMid });
+    }
+    this.#emit({ type: "chat-updated", chatMid: squareMid });
+  }
+
+  async leaveSquareChat(squareChatMid: string): Promise<void> {
+    const base = this.#requireReady();
+    // squareChatMemberRevision: the app sends the real revision;
+    // linejs' CLI sends 0 (§6.1). No revision is tracked locally,
+    // so 0 is sent (server acceptance unverified).
+    await base.square.leaveSquareChat({
+      request: {
+        squareChatMid,
+        sayGoodbye: false,
+        squareChatMemberRevision: 0,
+      },
+    });
+    await this.#removeSquareChatLocal(squareChatMid);
+    this.#emit({ type: "chat-updated", chatMid: squareChatMid });
+  }
+
+  async setSquareMemberRole(
+    squareMemberMid: string,
+    role: "CO_ADMIN" | "MEMBER",
+  ): Promise<void> {
+    // Single-member form for both directions (official popup /
+    // remove-co-admin path, §9.3).
+    const member = await this.#patchSquareMember(
+      squareMemberMid,
+      ["ROLE"],
+      { role },
+    );
+    await this.#persistSquareMember(member);
+    this.#emitSquareUpdated(member.squareMid);
+  }
+
+  async listSquareCoAdmins(squareMid: string): Promise<UserDto[]> {
+    const base = this.#requireReady();
+    const out: UserDto[] = [];
+    let continuationToken: string | undefined;
+    // JOINED + memberRoles=[CO_ADMIN], limit 200 (§9.5); page
+    // through continuationToken so >200 co-admins still list.
+    for (let page = 0; page < 50; page++) {
+      const res = await base.square.searchSquareMembers({
+        request: {
+          squareMid,
+          searchOption: {
+            membershipState: "JOINED",
+            memberRoles: ["CO_ADMIN"],
+          },
+          continuationToken: continuationToken ?? "",
+          limit: 200,
+        },
+      });
+      for (const raw of res.members ?? []) {
+        out.push(await this.#persistSquareMember(raw));
+      }
+      continuationToken = res.continuationToken || undefined;
+      if (!continuationToken) break;
+    }
+    return out;
+  }
+
+  async getSquareInvitationUrl(squareChatMid: string): Promise<string> {
+    const base = this.#requireReady();
+    // getInvitationTicketUrl's `mid` unit is unconfirmed (§8.2);
+    // SquareChat.invitationUrl existing alongside Square's makes
+    // the SquareChat mid the likely form, which is what the
+    // contract passes. Unverified against the real server.
+    const res = await base.square.getInvitationTicketUrl({
+      request: { mid: squareChatMid },
+    });
+    if (!res.invitationURL) throw new Error("招待リンクを取得できませんでした");
+    return res.invitationURL;
+  }
+
+  async inviteToSquare(
+    squareMid: string,
+    squareChatMid: string,
+    mids: string[],
+  ): Promise<void> {
+    if (!mids.length) return;
+    const base = this.#requireReady();
+    await base.square.inviteToSquare({
+      request: { squareMid, invitees: mids, squareChatMid },
+    });
+    this.#emit({ type: "chat-updated", chatMid: squareChatMid });
+  }
+
+  async joinSquareByTicket(
+    ticket: string,
+    displayName: string,
+  ): Promise<{ squareMid: string; squareChatMid?: string }> {
+    const base = this.#requireReady();
+    if (!ticket) throw new Error("招待チケットが空です");
+    if (!displayName.trim()) throw new Error("表示名を入力してください");
+    const found = await base.square.findSquareByInvitationTicketV2({
+      request: { invitationTicket: ticket },
+    });
+    const squareMid = found.square?.mid;
+    if (!squareMid) throw new Error("招待リンクが無効です");
+    const squareChatMid = found.chat?.squareChatMid;
+    // linejs' joinSquare options have no squareChatMid yet (§8.6);
+    // it is passed through so a wrapper that forwards it joins
+    // the ticket's chat, and dropped harmlessly until then (the
+    // join then lands in the Square's default chat, unverified).
+    const joined = await base.square.joinSquare({
+      squareMid,
+      displayName,
+      squareChatMid,
+    } as { squareMid: string; displayName: string });
+    const joinedChatMid = joined.squareChat?.squareChatMid ?? squareChatMid;
+    if (joined.squareMember?.squareMemberMid) {
+      this.#squareSync.selfMember.set(
+        squareMid,
+        joined.squareMember.squareMemberMid,
+      );
+      await this.#persistSquareMember(joined.squareMember);
+    }
+    // Fold the joined Square/chat into sync state + DB so the
+    // lists show it without waiting for fetchMyEvents.
+    if (joined.square ?? found.square) {
+      applyFetchedSquare(
+        this.#squareSync,
+        (joined.square ?? found.square)!,
+        joined.squareStatus?.memberCount ?? found.squareStatus?.memberCount,
+      );
+    }
+    if (joined.squareChat) {
+      applyFetchedSquareChat(this.#squareSync, joined.squareChat);
+    }
+    await this.#persistSquareSync().catch(() => {});
+    if (joinedChatMid) {
+      this.#emit({ type: "chat-updated", chatMid: joinedChatMid });
+    }
+    this.#emitSquareUpdated(squareMid);
+    return { squareMid, squareChatMid: joinedChatMid };
+  }
+
+  /**
+   * "Recently left members" LIFF scheme (§4): server-delivered
+   * config, not in the APK. Null when the config has no value
+   * (official app then does nothing on tap).
+   */
+  async getLeftMembersScheme(): Promise<string | null> {
+    const base = this.#requireReady();
+    const res = await base.talk.getConfigurations({
+      revision: 0,
+      syncReason: "INTERNAL",
+    });
+    const scheme =
+      res.configMap?.["function.square.left_square_members_webview.scheme"];
+    return scheme ? scheme : null;
   }
 
   /** Register bot senders seen in a history page (membership + profile). */

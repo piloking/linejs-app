@@ -73,6 +73,13 @@ export interface UserDto {
   isSelf?: boolean;
   /** Official account (Contact.type PROMOTION_BOT / V3 userType BOT). */
   isOfficial?: boolean;
+  /** Square member role (ADMIN / CO_ADMIN / MEMBER), Square lists only. */
+  role?: string;
+  /**
+   * Square membership state (JOINED / JOIN_REQUESTED / BANNED /
+   * KICK_OUT / LEFT / REJECTED / ...), Square lists only.
+   */
+  membershipState?: string;
 }
 
 /** Display name for the chat with oneself (i18n Keep.info.from.keepmemo). */
@@ -114,6 +121,10 @@ export interface ChatDto {
   mentioned?: boolean;
   /** 1:1 chat with an official account (公式アカウント category). */
   isOfficial?: boolean;
+  /** Invited-but-not-joined user mids (groupExtra.inviteeMids), when fetched. */
+  inviteeMids?: string[];
+  /** Current invitation ticket id (groupExtra.invitationTicket), when fetched. */
+  invitationTicket?: string;
 }
 
 export type MessageKind =
@@ -137,7 +148,19 @@ export interface MessageDto {
   createdAt: number;
   /** E2EE outcome from linejs: plain / decrypted / failed / no-key. */
   e2eeState: "plain" | "decrypted" | "failed" | "no-key";
-  sticker?: { packageId: string; stickerId: string; imageUrl: string; animationUrl?: string };
+  sticker?: {
+    packageId: string;
+    stickerId: string;
+    imageUrl: string;
+    animationUrl?: string;
+    /**
+     * Combination sticker (スタンプアレンジ) id from CSSTKID
+     * metadata. Such messages carry no STKID/STKPKGID; packageId /
+     * stickerId are "" and imageUrl may be "" when no display image
+     * is known (received form; the sender can pass one).
+     */
+    combinationId?: string;
+  };
   media?: { fileName?: string; size?: number; durationSec?: number; previewUrl?: string };
   reactions?: {
     mid: string;
@@ -583,6 +606,10 @@ export interface LineBackend {
   setSyncEnabled?(enabled: boolean): void;
   readonly syncEnabled?: boolean;
   getProfile(): Promise<ProfileDto>;
+  /** Update own display name / status message (partial update). */
+  updateProfile?(update: { displayName?: string; statusMessage?: string }): Promise<ProfileDto>;
+  /** Upload own profile image (OBS talk/p/<mid>; upload itself is the commit). */
+  uploadProfileImage?(file: Blob): Promise<ProfileDto>;
   listFriends(): Promise<UserDto[]>;
   listChats(): Promise<ChatDto[]>;
   /** Members of a talk chat (incl. self when known). Optional: extension API. */
@@ -598,6 +625,32 @@ export interface LineBackend {
   listMessages(chatMid: string, cursor?: string): Promise<MessagePage>;
   sendText(chatMid: string, text: string, options?: SendOptions): Promise<MessageDto>;
   sendSticker(chatMid: string, packageId: string, stickerId: string, options?: { replyToId?: string }): Promise<MessageDto>;
+  /**
+   * Send a combination sticker (スタンプアレンジ) by its created id:
+   * contentType=STICKER with contentMetadata {CSSTKID: id} only --
+   * never the normal STKID/STKPKGID/STKVER form. `imageUrl` is a
+   * local display hint for the sent DTO (not sent on the wire).
+   */
+  sendCombinationSticker?(
+    chatMid: string,
+    combinationId: string,
+    options?: { replyToId?: string; imageUrl?: string },
+  ): Promise<MessageDto>;
+  // Talk group/room invitation & membership (c… group / r… room).
+  inviteIntoChat?(chatMid: string, mids: string[]): Promise<void>;
+  cancelChatInvitation?(chatMid: string, mids: string[]): Promise<void>;
+  acceptChatInvitation?(chatMid: string): Promise<void>;
+  rejectChatInvitation?(chatMid: string): Promise<void>;
+  /** Leave a group (deleteSelfFromChat) / room (leaveRoom). */
+  deleteSelfFromChat?(chatMid: string): Promise<void>;
+  deleteOtherFromChat?(chatMid: string, mids: string[]): Promise<void>;
+  /** Current invitation ticket id, or null when none is known/issued. */
+  getChatInvitationTicket?(chatMid: string): Promise<string | null>;
+  /** Reissue the invitation ticket (old ticket invalidated); returns the new id. */
+  reissueChatTicket?(chatMid: string): Promise<string>;
+  /** Resolve an invitation ticket to its chat (pre-join preview), null when invalid. */
+  findChatByTicket?(ticket: string): Promise<ChatDto | null>;
+  acceptChatInvitationByTicket?(chatMid: string, ticket: string): Promise<void>;
   markRead(chatMid: string, messageId: string): Promise<void>;
   react(chatMid: string, messageId: string, reaction: ReactionInput): Promise<void>;
   unsend(chatMid: string, messageId: string): Promise<void>;
@@ -606,9 +659,57 @@ export interface LineBackend {
   listSquareMembers(squareChatMid: string): Promise<UserDto[]>;
   listSquareMessages(squareChatMid: string, cursor?: string): Promise<MessagePage>;
   sendSquareText(squareChatMid: string, text: string, options?: SendOptions): Promise<MessageDto>;
+  // Square (OpenChat) profile / member administration / invitation.
+  // Member state and role are Square-wide (squareMemberMid), not
+  // per-SquareChat. See PROFILE-SQUARE-ADMIN.md §2-§9.
+  /** Update own Square profile (display name and/or icon) for one Square. */
+  updateSquareProfile?(
+    squareMid: string,
+    update: { displayName?: string; image?: Blob },
+  ): Promise<UserDto>;
+  /**
+   * Members of a Square filtered by membership state name
+   * (JOIN_REQUESTED = approval queue, BANNED = rejoin-ban list,
+   * JOINED, LEFT, ...), one page via continuationToken.
+   */
+  listSquareMembersByState?(
+    squareMid: string,
+    state: string,
+    continuationToken?: string,
+  ): Promise<{ members: UserDto[]; continuationToken?: string; totalCount?: number }>;
+  /**
+   * Set a member's membership state: BANNED (kick + rejoin ban,
+   * the official app's 強制退会) or KICK_OUT (kick, rejoin allowed;
+   * also the unban transition from BANNED).
+   */
+  setSquareMemberState?(squareMemberMid: string, state: "BANNED" | "KICK_OUT"): Promise<void>;
+  approveSquareMembers?(squareMid: string, mids: string[]): Promise<void>;
+  rejectSquareMembers?(squareMid: string, mids: string[]): Promise<void>;
+  /** Leave a whole Square (all its chats leave the list). */
+  leaveSquare?(squareMid: string): Promise<void>;
+  /** Leave one SquareChat (the Square itself stays joined). */
+  leaveSquareChat?(squareChatMid: string): Promise<void>;
+  /** Grant/revoke co-admin (共同管理者): role CO_ADMIN or MEMBER. */
+  setSquareMemberRole?(squareMemberMid: string, role: "CO_ADMIN" | "MEMBER"): Promise<void>;
+  listSquareCoAdmins?(squareMid: string): Promise<UserDto[]>;
+  /** Invitation link URL for a SquareChat (getInvitationTicketUrl). */
+  getSquareInvitationUrl?(squareChatMid: string): Promise<string>;
+  /** Invite friends (user mids) into a Square + SquareChat. */
+  inviteToSquare?(squareMid: string, squareChatMid: string, mids: string[]): Promise<void>;
+  /** Join a Square via invitation ticket with the given display name. */
+  joinSquareByTicket?(
+    ticket: string,
+    displayName: string,
+  ): Promise<{ squareMid: string; squareChatMid?: string }>;
+  /**
+   * LIFF scheme for the "recently left members" webview
+   * (config function.square.left_square_members_webview.scheme),
+   * or null when the server config does not carry it.
+   */
+  getLeftMembersScheme?(): Promise<string | null>;
   /** Owned sticker/emoji packages (best effort; may be empty). */
   listStickerPackages(): Promise<StickerPackageDto[]>;
-  /** Create a combination sticker; returns its id (send as normal sticker). Talk only. */
+  /** Create a combination sticker; returns its id (send via sendCombinationSticker). Talk only. */
   createCombinationSticker?(layouts: CombinationLayout[]): Promise<{ id: string; packageId?: string }>;
   canCreateCombinationSticker?(packageIds: string[]): Promise<{ canCreate: boolean; usablePackageIds: string[] }>;
   // Notes (group / Square; Square notes are per-Square, see NoteScope).

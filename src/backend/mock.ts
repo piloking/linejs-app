@@ -103,6 +103,12 @@ const stickerUrl = (stickerId: string) =>
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
+/** Display URL for an uploaded mock image (object URL when available). */
+const mockBlobUrl = (file: Blob): string =>
+  typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+    ? URL.createObjectURL(file)
+    : IMAGE_PLACEHOLDER;
+
 interface SeedMessage {
   fromMid: string;
   kind?: MessageDto["kind"];
@@ -186,6 +192,19 @@ export class MockBackend implements LineBackend {
   private combinations = new Map<string, CombinationLayout[]>();
   /** Uploaded media kept locally so download/display round-trips (mock). */
   private localMedia = new Map<string, Blob>();
+  /** Own profile (instance copy; SELF stays the seed template). */
+  private profile: ProfileDto = clone(SELF);
+  /**
+   * Square-wide member registry (role / membershipState), keyed by
+   * squareMid. Chat member lists (squareMembers) use the same mids
+   * for joined members so admin actions line up with the room list;
+   * approval-queue / banned / left entries exist only here.
+   */
+  private squareRegistry = new Map<string, UserDto[]>();
+  /** Friends invited to a Square but not yet joined, by squareMid. */
+  private squareInvitees = new Map<string, string[]>();
+  /** Talk group invitees by chatMid (mirrored onto ChatDto.inviteeMids). */
+  private chatInvitees = new Map<string, string[]>();
 
   constructor(settings: ConnectionSettings = DEFAULT_SETTINGS, options: MockBackendOptions = {}) {
     this.settings = { ...settings };
@@ -208,8 +227,10 @@ export class MockBackend implements LineBackend {
       { mid: SELF.mid, type: "user", name: SELF.displayName, unreadCount: 0 },
       { mid: "c-ken", type: "user", name: "鈴木 健", unreadCount: 0 },
       { mid: "c-misaki", type: "user", name: "高橋 美咲", unreadCount: 1 },
-      { mid: "c-group-dev", type: "group", name: "開発チーム", memberCount: 5, unreadCount: 3, muted: true },
-      { mid: "c-group-family", type: "group", name: "家族", memberCount: 4, unreadCount: 0 },
+      { mid: "c-group-dev", type: "group", name: "開発チーム", memberCount: 5, unreadCount: 3, muted: true,
+        inviteeMids: ["u-yuma"], invitationTicket: "mock-ticket-group-dev" },
+      { mid: "c-group-family", type: "group", name: "家族", memberCount: 4, unreadCount: 0,
+        invitationTicket: "mock-ticket-group-family" },
       { mid: "c-room-lunch", type: "room", name: "ランチ調整", memberCount: 3, unreadCount: 0 },
       { mid: "u-official", type: "user", name: "公式アカウント（モック）", unreadCount: 1, isOfficial: true },
     ];
@@ -450,6 +471,36 @@ export class MockBackend implements LineBackend {
     this.squareMembers.set("m-hobby-talk", [selfUser, byMid("u-aoi"), byMid("u-sho"), byMid("u-yui"), botUser]);
     this.squareMembers.set("m-hobby-photo", [selfUser, byMid("u-misaki"), byMid("u-rin")]);
     this.squareMembers.set("t-dev-qa", [selfUser, byMid("u-ken"), byMid("u-daisuke"), byMid("u-yuma")]);
+    this.chatInvitees.set("c-group-dev", ["u-yuma"]);
+    // Square-wide registry seed: co-admin, approval queue, banned
+    // and left entries for the admin UI (v0.9.7). Joined entries
+    // reuse the chat-list mids (see squareRegistry note).
+    const reg = (
+      mid: string,
+      displayName: string,
+      role: string,
+      membershipState: string,
+      extra?: Partial<UserDto>,
+    ): UserDto => ({ mid, displayName, isFriend: false, role, membershipState, ...extra });
+    this.squareRegistry.set("s-hobby", [
+      reg(SELF.mid, SELF.displayName, "ADMIN", "JOINED", { isSelf: true }),
+      reg("u-aoi", byMid("u-aoi").displayName, "CO_ADMIN", "JOINED"),
+      reg("u-sho", byMid("u-sho").displayName, "MEMBER", "JOINED"),
+      reg("u-yui", byMid("u-yui").displayName, "MEMBER", "JOINED"),
+      reg("u-misaki", byMid("u-misaki").displayName, "MEMBER", "JOINED"),
+      reg("u-rin", byMid("u-rin").displayName, "MEMBER", "JOINED"),
+      reg("p-pending-1", "申請中（モック）1", "MEMBER", "JOIN_REQUESTED"),
+      reg("p-pending-2", "申請中（モック）2", "MEMBER", "JOIN_REQUESTED"),
+      reg("p-banned-1", "禁止中（モック）", "MEMBER", "BANNED"),
+      reg("p-left-1", "退会済み（モック）", "MEMBER", "LEFT"),
+    ]);
+    this.squareRegistry.set("s-dev", [
+      reg(SELF.mid, SELF.displayName, "MEMBER", "JOINED", { isSelf: true }),
+      reg("u-ken", byMid("u-ken").displayName, "CO_ADMIN", "JOINED"),
+      reg("u-daisuke", byMid("u-daisuke").displayName, "MEMBER", "JOINED"),
+      reg("u-yuma", byMid("u-yuma").displayName, "MEMBER", "JOINED"),
+      reg("p-pending-dev", "申請中（モック）dev", "MEMBER", "JOIN_REQUESTED"),
+    ]);
     const seedSquare = (chatMid: string, list: SeedMessage[]) => {
       this.squareMessages.set(chatMid, this.makeSeedList(chatMid, list, now));
       this.refreshSquareSummary(chatMid);
@@ -694,7 +745,35 @@ export class MockBackend implements LineBackend {
 
   async getProfile(): Promise<ProfileDto> {
     this.requireReady();
-    return clone(SELF);
+    return clone(this.profile);
+  }
+
+  async updateProfile(update: {
+    displayName?: string;
+    statusMessage?: string;
+  }): Promise<ProfileDto> {
+    this.requireReady();
+    if (update.displayName !== undefined) {
+      if (!update.displayName.trim()) {
+        throw new Error("表示名を入力してください (mock)");
+      }
+      this.profile.displayName = update.displayName;
+    }
+    if (update.statusMessage !== undefined) {
+      this.profile.statusMessage = update.statusMessage || undefined;
+    }
+    this.session = { status: "ready", profile: clone(this.profile) };
+    this.emit({ type: "session", state: clone(this.session) });
+    return clone(this.profile);
+  }
+
+  async uploadProfileImage(file: Blob): Promise<ProfileDto> {
+    this.requireReady();
+    if (!file.size) throw new Error("空のファイルは送信できません (mock)");
+    this.profile.pictureUrl = mockBlobUrl(file);
+    this.session = { status: "ready", profile: clone(this.profile) };
+    this.emit({ type: "session", state: clone(this.session) });
+    return clone(this.profile);
   }
 
   // ---- friends / chats / messages ----------------------------------------
@@ -818,6 +897,206 @@ export class MockBackend implements LineBackend {
     this.appendMessage(chatMid, message);
     this.scheduleReply(chatMid, message.id);
     return clone(message);
+  }
+
+  /**
+   * Combination sticker: CSSTKID form only (no package/sticker
+   * id); the display image comes from the created layout (or the
+   * caller's imageUrl hint), mirroring the real backend DTO.
+   */
+  async sendCombinationSticker(
+    chatMid: string,
+    combinationId: string,
+    options?: { replyToId?: string; imageUrl?: string },
+  ): Promise<MessageDto> {
+    this.requireReady();
+    if (!combinationId) throw new Error("複合スタンプIDが空です (mock)");
+    const sticker = {
+      packageId: "",
+      stickerId: "",
+      imageUrl:
+        options?.imageUrl ??
+        this.combinations.get(combinationId)?.[0]?.imageUrl ??
+        "",
+      combinationId,
+    };
+    if (this.squareMessages.has(chatMid)) {
+      const message: MessageDto = {
+        id: this.nextId("m"),
+        chatMid,
+        fromMid: SELF.mid,
+        kind: "sticker",
+        createdAt: this.nowFn(),
+        e2eeState: "plain",
+        sticker,
+        readByCount: 0,
+        ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
+      };
+      this.appendSquareMessage(chatMid, message);
+      this.scheduleSquareReply(chatMid, message.id);
+      return clone(message);
+    }
+    const chat = this.ensureUserChat(chatMid);
+    const message: MessageDto = {
+      id: this.nextId("m"),
+      chatMid,
+      fromMid: SELF.mid,
+      kind: "sticker",
+      createdAt: this.nowFn(),
+      e2eeState: chat.type === "user" ? "decrypted" : "plain",
+      sticker,
+      readByCount: 0,
+      ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
+    };
+    this.appendMessage(chatMid, message);
+    this.scheduleReply(chatMid, message.id);
+    return clone(message);
+  }
+
+  // ---- Talk group/room invitation & membership ---------------------------
+
+  private requireGroupChat(chatMid: string): ChatDto {
+    const chat = this.requireChat(chatMid);
+    if (chat.type === "user") {
+      throw new Error(`group chat not found: ${chatMid} (mock)`);
+    }
+    return chat;
+  }
+
+  private syncChatInvitees(chatMid: string): void {
+    const chat = this.chats.find((c) => c.mid === chatMid);
+    const invitees = this.chatInvitees.get(chatMid) ?? [];
+    if (chat) chat.inviteeMids = invitees.length ? [...invitees] : undefined;
+  }
+
+  private removeChatLocal(chatMid: string): void {
+    this.chats = this.chats.filter((c) => c.mid !== chatMid);
+    this.messages.delete(chatMid);
+    this.chatPeers.delete(chatMid);
+    this.chatInvitees.delete(chatMid);
+    this.emit({ type: "chat-updated", chatMid });
+  }
+
+  async inviteIntoChat(chatMid: string, mids: string[]): Promise<void> {
+    this.requireReady();
+    this.requireGroupChat(chatMid);
+    const peers = this.chatPeers.get(chatMid) ?? [];
+    const invitees = this.chatInvitees.get(chatMid) ?? [];
+    for (const mid of mids) {
+      if (mid !== SELF.mid && !peers.includes(mid) && !invitees.includes(mid)) {
+        invitees.push(mid);
+      }
+    }
+    this.chatInvitees.set(chatMid, invitees);
+    this.syncChatInvitees(chatMid);
+    this.emit({ type: "chat-updated", chatMid });
+  }
+
+  async cancelChatInvitation(chatMid: string, mids: string[]): Promise<void> {
+    this.requireReady();
+    this.requireGroupChat(chatMid);
+    const removing = new Set(mids);
+    this.chatInvitees.set(
+      chatMid,
+      (this.chatInvitees.get(chatMid) ?? []).filter((m) => !removing.has(m)),
+    );
+    this.syncChatInvitees(chatMid);
+    this.emit({ type: "chat-updated", chatMid });
+  }
+
+  async acceptChatInvitation(chatMid: string): Promise<void> {
+    this.requireReady();
+    this.requireGroupChat(chatMid);
+    this.chatInvitees.set(
+      chatMid,
+      (this.chatInvitees.get(chatMid) ?? []).filter((m) => m !== SELF.mid),
+    );
+    this.syncChatInvitees(chatMid);
+    this.emit({ type: "chat-updated", chatMid });
+  }
+
+  async rejectChatInvitation(chatMid: string): Promise<void> {
+    this.requireReady();
+    this.requireGroupChat(chatMid);
+    this.removeChatLocal(chatMid);
+  }
+
+  async deleteSelfFromChat(chatMid: string): Promise<void> {
+    this.requireReady();
+    this.requireGroupChat(chatMid);
+    this.removeChatLocal(chatMid);
+  }
+
+  async deleteOtherFromChat(chatMid: string, mids: string[]): Promise<void> {
+    this.requireReady();
+    const chat = this.requireGroupChat(chatMid);
+    const removing = new Set(mids);
+    const peers = this.chatPeers.get(chatMid) ?? [];
+    const kept = peers.filter((m) => !removing.has(m));
+    this.chatPeers.set(chatMid, kept);
+    this.chatInvitees.set(
+      chatMid,
+      (this.chatInvitees.get(chatMid) ?? []).filter((m) => !removing.has(m)),
+    );
+    if (chat.memberCount !== undefined) {
+      chat.memberCount = Math.max(0, chat.memberCount - (peers.length - kept.length));
+    }
+    this.syncChatInvitees(chatMid);
+    for (const mid of mids) {
+      this.emit({ type: "member", chatMid, mid, joined: false });
+    }
+    this.emit({ type: "chat-updated", chatMid });
+  }
+
+  async getChatInvitationTicket(chatMid: string): Promise<string | null> {
+    this.requireReady();
+    const chat = this.chats.find((c) => c.mid === chatMid);
+    return chat?.invitationTicket ?? null;
+  }
+
+  async reissueChatTicket(chatMid: string): Promise<string> {
+    this.requireReady();
+    const chat = this.requireGroupChat(chatMid);
+    chat.invitationTicket = `mock-ticket-${chatMid}-${++this.seq}`;
+    this.emit({ type: "chat-updated", chatMid });
+    return chat.invitationTicket;
+  }
+
+  async findChatByTicket(ticket: string): Promise<ChatDto | null> {
+    this.requireReady();
+    if (!ticket) return null;
+    const chat = this.chats.find((c) => c.invitationTicket === ticket);
+    if (chat) return clone(chat);
+    // Joinable group that is not in the chat list yet (mock seed
+    // for the ticket-join flow).
+    if (ticket === "mock-ticket-joinable") {
+      return {
+        mid: "c-joinable",
+        type: "group",
+        name: "招待グループ（モック）",
+        memberCount: 3,
+        unreadCount: 0,
+        invitationTicket: ticket,
+      };
+    }
+    return null;
+  }
+
+  async acceptChatInvitationByTicket(
+    chatMid: string,
+    ticket: string,
+  ): Promise<void> {
+    this.requireReady();
+    const found = await this.findChatByTicket(ticket);
+    if (!found || found.mid !== chatMid) {
+      throw new Error("招待リンクが無効です (mock)");
+    }
+    if (!this.chats.some((c) => c.mid === chatMid)) {
+      this.chats.push({ ...found });
+      this.messages.set(chatMid, []);
+      this.chatPeers.set(chatMid, ["u-aoi", "u-ken"]);
+    }
+    this.emit({ type: "chat-updated", chatMid });
   }
 
   async markRead(chatMid: string, _messageId: string): Promise<void> {
@@ -950,8 +1229,300 @@ export class MockBackend implements LineBackend {
     const members = this.squareMembers.get(squareChatMid);
     if (!members) throw new Error(`square chat not found: ${squareChatMid} (mock)`);
     const selfMid = SELF.mid;
-    return clone(members.map((m) =>
-      m.mid === selfMid ? { ...m, isSelf: true } : m));
+    const squareMid = this.squareChats.find((c) => c.mid === squareChatMid)?.squareMid;
+    const registry = new Map(
+      (squareMid ? this.squareRegistry.get(squareMid) ?? [] : [])
+        .map((m) => [m.mid, m] as const),
+    );
+    return clone(members.map((m) => {
+      const reg = registry.get(m.mid);
+      return {
+        ...m,
+        ...(reg?.role ? { role: reg.role } : {}),
+        ...(reg?.membershipState ? { membershipState: reg.membershipState } : {}),
+        ...(m.mid === selfMid ? { isSelf: true } : {}),
+      };
+    }));
+  }
+
+  // ---- Square profile / administration / invitation ----------------------
+
+  private requireSquare(squareMid: string): SquareDto {
+    const square = this.squares.find((sq) => sq.mid === squareMid);
+    if (!square) throw new Error(`square not found: ${squareMid} (mock)`);
+    return square;
+  }
+
+  private registryOf(squareMid: string): UserDto[] {
+    this.requireSquare(squareMid);
+    let registry = this.squareRegistry.get(squareMid);
+    if (!registry) {
+      registry = [];
+      this.squareRegistry.set(squareMid, registry);
+    }
+    return registry;
+  }
+
+  private findRegistryMember(
+    squareMemberMid: string,
+  ): { squareMid: string; member: UserDto } {
+    for (const [squareMid, registry] of this.squareRegistry) {
+      const member = registry.find((m) => m.mid === squareMemberMid);
+      if (member) return { squareMid, member };
+    }
+    throw new Error(`square member not found: ${squareMemberMid} (mock)`);
+  }
+
+  private emitSquareUpdated(squareMid: string): void {
+    const chats = this.squareChats.filter((c) => c.squareMid === squareMid);
+    if (!chats.length) {
+      this.emit({ type: "chat-updated", chatMid: squareMid });
+      return;
+    }
+    for (const chat of chats) {
+      this.emit({ type: "chat-updated", chatMid: chat.mid });
+    }
+  }
+
+  async updateSquareProfile(
+    squareMid: string,
+    update: { displayName?: string; image?: Blob },
+  ): Promise<UserDto> {
+    this.requireReady();
+    const registry = this.registryOf(squareMid);
+    const self = registry.find((m) => m.isSelf || m.mid === SELF.mid);
+    if (!self) throw new Error("このオープンチャットのメンバーではありません (mock)");
+    if (update.displayName !== undefined) {
+      if (!update.displayName.trim()) {
+        throw new Error("表示名を入力してください (mock)");
+      }
+      self.displayName = update.displayName;
+    }
+    if (update.image) {
+      if (!update.image.size) throw new Error("空のファイルは送信できません (mock)");
+      self.pictureUrl = mockBlobUrl(update.image);
+    }
+    // Mirror onto this Square's chat member lists (self entry).
+    for (const chat of this.squareChats.filter((c) => c.squareMid === squareMid)) {
+      const members = this.squareMembers.get(chat.mid) ?? [];
+      for (const member of members) {
+        if (member.mid === SELF.mid) {
+          member.displayName = self.displayName;
+          member.pictureUrl = self.pictureUrl;
+        }
+      }
+    }
+    this.emitSquareUpdated(squareMid);
+    return clone({ ...self, isSelf: true });
+  }
+
+  async listSquareMembersByState(
+    squareMid: string,
+    state: string,
+    continuationToken?: string,
+  ): Promise<{
+    members: UserDto[];
+    continuationToken?: string;
+    totalCount?: number;
+  }> {
+    this.requireReady();
+    const filtered = this.registryOf(squareMid)
+      .filter((m) => m.membershipState === state);
+    const offset = continuationToken ? Number(continuationToken) : 0;
+    if (!Number.isFinite(offset) || offset < 0) {
+      throw new Error(`invalid continuationToken: ${continuationToken} (mock)`);
+    }
+    const pageSize = 200;
+    const members = filtered.slice(offset, offset + pageSize);
+    const next = offset + pageSize;
+    return {
+      members: clone(members),
+      continuationToken: next < filtered.length ? String(next) : undefined,
+      totalCount: filtered.length,
+    };
+  }
+
+  async setSquareMemberState(
+    squareMemberMid: string,
+    state: "BANNED" | "KICK_OUT",
+  ): Promise<void> {
+    this.requireReady();
+    const { squareMid, member } = this.findRegistryMember(squareMemberMid);
+    member.membershipState = state;
+    for (const chat of this.squareChats.filter((c) => c.squareMid === squareMid)) {
+      const members = this.squareMembers.get(chat.mid);
+      if (members) {
+        this.squareMembers.set(
+          chat.mid,
+          members.filter((m) => m.mid !== squareMemberMid),
+        );
+      }
+    }
+    this.emitSquareUpdated(squareMid);
+  }
+
+  async approveSquareMembers(squareMid: string, mids: string[]): Promise<void> {
+    this.requireReady();
+    const registry = this.registryOf(squareMid);
+    const firstChat = this.squareChats.find((c) => c.squareMid === squareMid);
+    for (const mid of mids) {
+      const member = registry.find((m) => m.mid === mid);
+      if (!member) continue;
+      member.membershipState = "JOINED";
+      if (firstChat) {
+        const members = this.squareMembers.get(firstChat.mid) ?? [];
+        if (!members.some((m) => m.mid === mid)) {
+          members.push({
+            mid: member.mid,
+            displayName: member.displayName,
+            pictureUrl: member.pictureUrl,
+            isFriend: false,
+          });
+          this.squareMembers.set(firstChat.mid, members);
+        }
+      }
+    }
+    this.emitSquareUpdated(squareMid);
+  }
+
+  async rejectSquareMembers(squareMid: string, mids: string[]): Promise<void> {
+    this.requireReady();
+    const registry = this.registryOf(squareMid);
+    for (const mid of mids) {
+      const member = registry.find((m) => m.mid === mid);
+      if (member) member.membershipState = "REJECTED";
+    }
+    this.emitSquareUpdated(squareMid);
+  }
+
+  async leaveSquare(squareMid: string): Promise<void> {
+    this.requireReady();
+    this.requireSquare(squareMid);
+    const chatMids = this.squareChats
+      .filter((c) => c.squareMid === squareMid)
+      .map((c) => c.mid);
+    this.squares = this.squares.filter((sq) => sq.mid !== squareMid);
+    this.squareChats = this.squareChats.filter((c) => c.squareMid !== squareMid);
+    for (const chatMid of chatMids) {
+      this.squareMembers.delete(chatMid);
+      this.squareMessages.delete(chatMid);
+      this.emit({ type: "chat-updated", chatMid });
+    }
+    this.squareRegistry.delete(squareMid);
+    this.squareInvitees.delete(squareMid);
+    this.emit({ type: "chat-updated", chatMid: squareMid });
+  }
+
+  async leaveSquareChat(squareChatMid: string): Promise<void> {
+    this.requireReady();
+    if (!this.squareChats.some((c) => c.mid === squareChatMid)) {
+      throw new Error(`square chat not found: ${squareChatMid} (mock)`);
+    }
+    this.squareChats = this.squareChats.filter((c) => c.mid !== squareChatMid);
+    this.squareMembers.delete(squareChatMid);
+    this.squareMessages.delete(squareChatMid);
+    this.emit({ type: "chat-updated", chatMid: squareChatMid });
+  }
+
+  async setSquareMemberRole(
+    squareMemberMid: string,
+    role: "CO_ADMIN" | "MEMBER",
+  ): Promise<void> {
+    this.requireReady();
+    const { squareMid, member } = this.findRegistryMember(squareMemberMid);
+    member.role = role;
+    this.emitSquareUpdated(squareMid);
+  }
+
+  async listSquareCoAdmins(squareMid: string): Promise<UserDto[]> {
+    this.requireReady();
+    return clone(
+      this.registryOf(squareMid).filter(
+        (m) => m.membershipState === "JOINED" && m.role === "CO_ADMIN",
+      ),
+    );
+  }
+
+  async getSquareInvitationUrl(squareChatMid: string): Promise<string> {
+    this.requireReady();
+    if (!this.squareChats.some((c) => c.mid === squareChatMid)) {
+      throw new Error(`square chat not found: ${squareChatMid} (mock)`);
+    }
+    return `https://line.me/ti/g2/mock-${squareChatMid}`;
+  }
+
+  async inviteToSquare(
+    squareMid: string,
+    squareChatMid: string,
+    mids: string[],
+  ): Promise<void> {
+    this.requireReady();
+    this.requireSquare(squareMid);
+    if (!this.squareChats.some((c) => c.mid === squareChatMid)) {
+      throw new Error(`square chat not found: ${squareChatMid} (mock)`);
+    }
+    const invitees = this.squareInvitees.get(squareMid) ?? [];
+    for (const mid of mids) {
+      if (!invitees.includes(mid)) invitees.push(mid);
+    }
+    this.squareInvitees.set(squareMid, invitees);
+    this.emit({ type: "chat-updated", chatMid: squareChatMid });
+  }
+
+  async joinSquareByTicket(
+    ticket: string,
+    displayName: string,
+  ): Promise<{ squareMid: string; squareChatMid?: string }> {
+    this.requireReady();
+    if (!ticket) throw new Error("招待チケットが空です (mock)");
+    if (!displayName.trim()) throw new Error("表示名を入力してください (mock)");
+    // Ticket from getSquareInvitationUrl: mock-<squareChatMid>.
+    const chatMid = ticket.startsWith("mock-") ? ticket.slice("mock-".length) : "";
+    const existingChat = this.squareChats.find((c) => c.mid === chatMid);
+    if (existingChat) {
+      const registry = this.registryOf(existingChat.squareMid);
+      const self = registry.find((m) => m.isSelf || m.mid === SELF.mid);
+      if (self) {
+        self.displayName = displayName;
+        self.membershipState = "JOINED";
+      }
+      this.emitSquareUpdated(existingChat.squareMid);
+      return { squareMid: existingChat.squareMid, squareChatMid: existingChat.mid };
+    }
+    // Unknown ticket: join a fresh mock Square so the flow is
+    // exercisable end to end.
+    const n = ++this.seq;
+    const squareMid = `s-joined-${n}`;
+    const squareChatMid = `m-joined-${n}`;
+    this.squares.push({ mid: squareMid, name: "招待オープンチャット（モック）", memberCount: 1 });
+    this.squareChats.push({
+      mid: squareChatMid,
+      squareMid,
+      name: "雑談",
+      unreadCount: 0,
+      memberCount: 1,
+    });
+    this.squareMembers.set(squareChatMid, [
+      { mid: SELF.mid, displayName, isFriend: false },
+    ]);
+    this.squareMessages.set(squareChatMid, []);
+    this.squareRegistry.set(squareMid, [
+      {
+        mid: SELF.mid,
+        displayName,
+        isFriend: false,
+        isSelf: true,
+        role: "MEMBER",
+        membershipState: "JOINED",
+      },
+    ]);
+    this.emit({ type: "chat-updated", chatMid: squareChatMid });
+    return { squareMid, squareChatMid };
+  }
+
+  async getLeftMembersScheme(): Promise<string | null> {
+    this.requireReady();
+    return "line://app/mock-left-members";
   }
 
   async listSquareMessages(squareChatMid: string, cursor?: string): Promise<MessagePage> {
@@ -1669,7 +2240,7 @@ export class MockBackend implements LineBackend {
       timers.push(
         this.schedule(() => {
           this.pendingLoginRejects.delete(cancel);
-          this.session = { status: "ready", profile: clone(SELF) };
+          this.session = { status: "ready", profile: clone(this.profile) };
           this.emit({ type: "session", state: clone(this.session) });
           this.emit({ type: "connection", connected: true });
           resolve(clone(this.session));

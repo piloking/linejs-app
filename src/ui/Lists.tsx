@@ -16,6 +16,8 @@ import { toLineChat, toLineContact } from "../extensions/normalize";
 import { Avatar, EmptyState, ErrorBox, ListNotice, ProfileModal, RowContextMenu, SearchBox, Spinner, UnreadBadge, searchPlaceholder, type ContextMenuItem, type ProfileModalUser } from "./components";
 import { formatListTime, tt } from "./format";
 import { handleLink, normalizePastedLineLink, PENDING_LINE_ID_KEY } from "./links";
+import type { LineBackend } from "../backend/types";
+import { GroupJoinByTicket } from "./GroupAdmin";
 
 interface FriendsProps {
   profile: ProfileDto;
@@ -461,7 +463,10 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
   );
 }
 
-export function AddFriend() {
+export function AddFriend({ backend, onJoinedGroup }: {
+  backend?: LineBackend;
+  onJoinedGroup?: (chatMid: string) => void;
+} = {}) {
   // line://ti/p/<LINE ID> hands the ID over via sessionStorage.
   const [lineId, setLineId] = useState(() => {
     try {
@@ -632,7 +637,10 @@ export function AddFriend() {
           </div>
           <div class="add-card">
             <div class="add-card-title">招待リンク</div>
-            <p>招待リンクの発行は未対応です。受け取ったリンクは上の貼り付け欄・QRスキャンで実行できます（グループ招待の自動参加はしません）。</p>
+            <p>受け取ったリンクは上の貼り付け欄・QRスキャンで実行できます（グループ招待の自動参加はしません）。</p>
+            {backend && (
+              <GroupJoinByTicket backend={backend} onJoined={onJoinedGroup} />
+            )}
           </div>
           <div class="add-card">
             <div class="add-card-title">{tt("talk.label.recommended.title", "知り合いかも？")}</div>

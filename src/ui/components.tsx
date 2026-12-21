@@ -275,11 +275,13 @@ export function profileChatTarget(user: ProfileModalUser): "chat" | "keepMemo" |
 /* profileModal-style profile: background_area / info_area (name_box,
    description_box) / action_area / bottom_box. Only fields the DTOs
    actually carry are shown (no cover image / region / birthday). */
-export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
+export function ProfileModal({ user, onClose, onOpenChat, extHost, onEditProfile }: {
   user: ProfileModalUser;
   onClose: () => void;
   onOpenChat?: (mid: string) => void;
   extHost?: ExtensionHost | null;
+  /** Own profile only: opens the profile edit dialog. */
+  onEditProfile?: () => void;
 }) {
   // Profile opened: TTL-expired contact refreshes in the background
   // (list display never fetches); the modal keeps showing DB data.
@@ -345,6 +347,15 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
                 {profileChatTarget(user) === "keepMemo"
                   ? tt("Keep.info.from.keepmemo", "Keepメモ")
                   : tt("buddy.btn.chat", "トーク")}
+              </button>
+            )}
+            {user.isSelf && onEditProfile && (
+              <button
+                type="button"
+                class="btn btn-outline profile-action button-action profile-edit-button"
+                onClick={() => { onClose(); onEditProfile(); }}
+              >
+                プロフィール編集
               </button>
             )}
             {(extHost?.buttonsFor("userMenu") ?? []).map((b) => (

@@ -24,6 +24,13 @@ import { Icon } from "./icons";
 import { ReactionIcons, ReactionImage, ReactionListPopup, STANDARD_REACTIONS } from "./reactions";
 import { useVirtualList } from "./virtual";
 import { clearDraft, loadDraft, saveDraft } from "./ui-cache";
+import { ConfirmDialog, v097, type AdminChat } from "./admin-common";
+import {
+  SquareAdminDialog,
+  SquareInviteDialog,
+  SquareProfileEditDialog,
+} from "./SquareAdmin";
+import { GroupAdminDialog } from "./GroupAdmin";
 
 export interface IncomingEvent { seq: number; event: BackendEvent }
 
@@ -586,6 +593,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [cursorPos, setCursorPos] = useState(0);
   const [profileUser, setProfileUser] = useState<ProfileModalUser | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
+  // v0.9.7 admin dialogs (Square profile/admin/invite, group admin).
+  const [adminOpen, setAdminOpen] = useState<
+    "squareProfile" | "squareAdmin" | "squareInvite" | "groupAdmin" | null
+  >(null);
+  const [inviteBannerDone, setInviteBannerDone] = useState(false);
+  const [rejectInviteConfirm, setRejectInviteConfirm] = useState(false);
   const [memberList, setMemberList] = useState<UserDto[] | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [mediaId, setMediaId] = useState<string | null>(null);
@@ -861,7 +874,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   useEffect(() => {
     if (kind === "talk") backend.refreshChatOnOpen?.(chatMid);
   }, [backend, chatMid, kind]);
-  useEffect(() => { setReplyTo(null); setJumpStack([]); setShakeId(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setSelecting(false); setSelectedIds(new Set()); setForwardFor(null); setSaveAsFor(null); setPendingNew(0); setAtBottom(true); setPendingFiles([]); setUploadState(null); setSearchOpen(false); setSearchQuery(""); setSearchIndex(-1); }, [chatMid]);
+  useEffect(() => { setReplyTo(null); setJumpStack([]); setShakeId(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setSelecting(false); setSelectedIds(new Set()); setForwardFor(null); setSaveAsFor(null); setPendingNew(0); setAtBottom(true); setPendingFiles([]); setUploadState(null); setSearchOpen(false); setSearchQuery(""); setSearchIndex(-1); setAdminOpen(null); setInviteBannerDone(false); setRejectInviteConfirm(false); }, [chatMid]);
   // Overlay menus close on Esc (outside click is the backdrop).
   useEffect(() => {
     if (!menuFor && !headerMenu && !selecting) return;
@@ -1815,6 +1828,24 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); toggleMuted(); }}>
               {muted ? "通知をオンにする（この端末内のみ）" : "通知をオフにする（この端末内のみ）"}
             </button>
+            {kind === "square" && squareMid && (
+              <>
+                <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); setAdminOpen("squareProfile"); }}>
+                  このオープンチャットでのプロフィール
+                </button>
+                <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); setAdminOpen("squareAdmin"); }}>
+                  オープンチャット管理
+                </button>
+                <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); setAdminOpen("squareInvite"); }}>
+                  招待・退会
+                </button>
+              </>
+            )}
+            {kind === "talk" && (chat?.type === "group" || chat?.type === "room") && (
+              <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); setAdminOpen("groupAdmin"); }}>
+                グループ管理
+              </button>
+            )}
             {(extHost?.buttonsFor("chatMenu") ?? []).map((b) => (
               <button key={`${b.extId}:${b.buttonId}`} type="button" role="menuitem" title={b.extName}
                 onClick={() => {
@@ -1863,6 +1894,60 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           </>
         )}
       </header>
+
+      {kind === "talk" && (chat?.type === "group" || chat?.type === "room")
+        && !inviteBannerDone
+        && ((chat as AdminChat | undefined)?.inviteeMids ?? []).includes(profile.mid) && (
+        <div class="invite-banner" role="status">
+          <span>このグループに招待されています</span>
+          <button
+            type="button"
+            class="btn btn-primary btn-small"
+            onClick={() => {
+              const accept = v097(backend).acceptChatInvitation;
+              if (!accept) { setNotice("招待の承認はこのバックエンドで未対応です"); return; }
+              void accept.call(backend, chatMid)
+                .then(() => { setInviteBannerDone(true); setNotice("参加しました"); })
+                .catch((e: unknown) => setNotice(`参加できませんでした: ${errText(e)}`));
+            }}
+          >
+            参加する
+          </button>
+          <button
+            type="button"
+            class="btn btn-danger-outline btn-small"
+            onClick={() => setRejectInviteConfirm(true)}
+          >
+            拒否する
+          </button>
+        </div>
+      )}
+      {rejectInviteConfirm && (
+        <ConfirmDialog
+          title="招待を拒否"
+          body="このグループへの招待を拒否しますか？"
+          confirmLabel="拒否する"
+          onConfirm={() => {
+            const reject = v097(backend).rejectChatInvitation;
+            if (!reject) {
+              setRejectInviteConfirm(false);
+              setNotice("招待の拒否はこのバックエンドで未対応です");
+              return;
+            }
+            void reject.call(backend, chatMid)
+              .then(() => {
+                setRejectInviteConfirm(false);
+                setInviteBannerDone(true);
+                setNotice("招待を拒否しました");
+              })
+              .catch((e: unknown) => {
+                setRejectInviteConfirm(false);
+                setNotice(`拒否できませんでした: ${errText(e)}`);
+              });
+          }}
+          onClose={() => setRejectInviteConfirm(false)}
+        />
+      )}
 
       {searchOpen && (
         <div
@@ -2264,8 +2349,15 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
               try {
                 if (!backend.createCombinationSticker) throw new Error("複合スタンプはこのバックエンドで未対応です");
                 const created = await backend.createCombinationSticker(layouts);
-                appendOwn(await backend.sendSticker(chatMid, created.packageId ?? layouts[0].packageId, created.id,
-                  replyTo ? { replyToId: replyTo.id } : undefined));
+                // Combination stickers send with CSSTKID only, via the
+                // dedicated backend call; no sendSticker fallback.
+                const sendCombination = v097(backend).sendCombinationSticker;
+                if (!sendCombination) {
+                  throw new Error("複合スタンプ送信はこのバックエンドで未対応です");
+                }
+                appendOwn(await sendCombination.call(backend, chatMid, created.id,
+                  { ...(replyTo ? { replyToId: replyTo.id } : {}),
+                    imageUrl: layouts[0]?.imageUrl }));
                 setReplyTo(null);
                 setPicker("none");
               } catch (e) {
@@ -2457,6 +2549,47 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           </ul>
           {uploadState?.error && <div class="error-box" role="alert">{uploadState.error}</div>}
         </PopupShell>
+      )}
+
+      {adminOpen === "squareProfile" && squareMid && (
+        <SquareProfileEditDialog
+          backend={backend}
+          squareMid={squareMid}
+          squareName={subtitle}
+          selfMember={members?.find((m) => m.isSelf)}
+          onClose={() => setAdminOpen(null)}
+        />
+      )}
+      {adminOpen === "squareAdmin" && squareMid && (
+        <SquareAdminDialog
+          backend={backend}
+          squareMid={squareMid}
+          squareName={subtitle}
+          members={members}
+          onClose={() => setAdminOpen(null)}
+        />
+      )}
+      {adminOpen === "squareInvite" && squareMid && (
+        <SquareInviteDialog
+          backend={backend}
+          squareMid={squareMid}
+          squareChatMid={chatMid}
+          squareName={subtitle}
+          friends={friends}
+          onClose={() => setAdminOpen(null)}
+          onLeft={onBack}
+        />
+      )}
+      {adminOpen === "groupAdmin" && chat && (
+        <GroupAdminDialog
+          backend={backend}
+          chat={chat as AdminChat}
+          friends={friends}
+          profile={profile}
+          members={memberList ?? undefined}
+          onClose={() => setAdminOpen(null)}
+          onLeft={onBack}
+        />
       )}
 
       {profileUser && (
