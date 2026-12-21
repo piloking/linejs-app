@@ -2,9 +2,10 @@
 //
 // Mapping basis: LINE Android 26.18.2 scheme router survey
 // (~/workspace/line-apk-census/LINE-URI.md). line:// hosts that have a
-// linejs-app surface become in-app routes; LIFF app/* opens the LIFF
-// overlay (extension: in-app iframe + bridge; bookmarklet: external
-// fallback dialog). Everything else (auth approval au/*, channel
+// linejs-app surface become in-app routes; LIFF app/* (line://app/*
+// and liff://app/*) opens the LIFF overlay (extension: in-app
+// iframe + bridge; bookmarklet: external fallback dialog).
+// Everything else (auth approval au/*, channel
 // permission allowCh, pay, VOOM
 // home/*, call, ...) is reported as unsupported and never opened —
 // in particular a sender-supplied link must not be able to drive a
@@ -56,11 +57,11 @@ const notice = (message: string): LinkAction => ({ kind: "notice", message });
 const unsupported = (what: string): LinkAction =>
   notice(`このリンク（${what}）はlinejs-appでは未対応です`);
 
-/** Split message text into plain/link segments (http, https, line://). */
+/** Split message text into plain/link segments (http, https, line://, liff://). */
 export function tokenizeLinks(
   text: string,
 ): { text: string; href?: string }[] {
-  const re = /(?:https?:\/\/|lineb?:\/\/)[^\s<>"'。、，．・：；！？「」『』【】〈〉《》]+/gi;
+  const re = /(?:https?:\/\/|lineb?:\/\/|liff:\/\/)[^\s<>"'。、，．・：；！？「」『』【】〈〉《》]+/gi;
   const out: { text: string; href?: string }[] = [];
   let last = 0;
   for (const match of text.matchAll(re)) {
@@ -277,6 +278,33 @@ function resolveLineUri(url: URL): LinkAction {
   }
 }
 
+/**
+ * liff://app/<liffId>[/path][?query] opens the LIFF overlay, same as
+ * line://app/<liffId>. The whole query string is carried over as-is
+ * (raw url.search, so parameter order and duplicate keys survive —
+ * feature_token and everything else). Any other liff:// host, or a
+ * missing/invalid liffId, is unsupported.
+ */
+function resolveLiffUri(url: URL): LinkAction {
+  const host = url.hostname.toLowerCase();
+  if (host !== "app") return unsupported(`liff://${host}`);
+  const segments = url.pathname.split("/").filter(Boolean).map((s) => {
+    try { return decodeURIComponent(s); } catch { return s; }
+  });
+  const [a] = segments;
+  if (a && LIFF_ID_RE.test(a)) {
+    return {
+      kind: "liff",
+      launch: {
+        liffId: a,
+        path: segments.length > 1 ? `/${segments.slice(1).join("/")}` : undefined,
+        query: url.search.replace(/^\?/, "") || undefined,
+      },
+    };
+  }
+  return unsupported("LIFFアプリ");
+}
+
 /** Resolve a raw URI (message link or Flex uri action) to an action. */
 export function resolveLink(raw: string): LinkAction {
   let url: URL;
@@ -292,11 +320,14 @@ export function resolveLink(raw: string): LinkAction {
     // host switch in resolveLineUri.
     return resolveLineUri(url);
   }
+  if (protocol === "liff:") {
+    return resolveLiffUri(url);
+  }
   if (protocol === "tel:" || protocol === "mailto:" || protocol === "sms:") {
     return { kind: "external", href: url.href };
   }
   if (protocol !== "http:" && protocol !== "https:") {
-    return notice("このリンクは開けません（http/https/line以外）");
+    return notice("このリンクは開けません（http/https/line/liff以外）");
   }
   // line.me app links normalize to the internal line:// form
   // (survey: line.me/R/*, /S/sticker/*, /S/shop/*, /ti/p|g|g2/*).
@@ -335,7 +366,8 @@ export function resolveLink(raw: string): LinkAction {
 }
 
 /**
- * Normalize a pasted/scanned link for execution: line:// as-is;
+ * Normalize a pasted/scanned link for execution: line:// and
+ * liff:// as-is;
  * line.me/R/... , line.me/ti/... and (*.)line.naver.jp/R|ti|S/...
  * (scheme and www optional; APK treats line.naver.jp as the same
  * host set as line.me) to
@@ -347,6 +379,7 @@ export function normalizePastedLineLink(raw: string): string | null {
   const text = raw.trim();
   if (!text) return null;
   if (/^lineb?:\/\//i.test(text)) return text;
+  if (/^liff:\/\//i.test(text)) return text;
   const m = text.match(
     /^(?:https?:\/\/)?(?:www\.)?(?:line\.me|(?:[a-z0-9-]+\.)?line\.naver\.jp)\/(R|ti|S)\/(\S+)$/i,
   );

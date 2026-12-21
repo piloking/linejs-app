@@ -7,7 +7,7 @@ import { render } from "preact";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockBackend } from "../src/backend/mock";
 import { DEFAULT_SETTINGS } from "../src/backend/types";
-import { LiffOverlay } from "../src/ui/Liff";
+import { buildLiffIframeUrl, LiffOverlay } from "../src/ui/Liff";
 
 let container: HTMLDivElement | undefined;
 afterEach(() => {
@@ -34,6 +34,69 @@ function buttonByText(root: HTMLElement, text: string) {
   );
   if (!btn) throw new Error(`button not found: ${text}`);
   return btn;
+}
+
+/** Open the overlay in extension form up to the iframe, with a
+ * bridge-message dispatcher bound to the current iframe. */
+async function openExtensionLiff(liffId = "mock-liff-1") {
+  const registered: unknown[] = [];
+  const dnrRules: unknown[] = [];
+  (globalThis as { chrome?: unknown }).chrome = {
+    permissions: {
+      contains: vi.fn(async () => false),
+      request: vi.fn(async () => true),
+    },
+    scripting: {
+      registerContentScripts: vi.fn(async (scripts: unknown[]) => {
+        registered.push(...scripts);
+      }),
+      unregisterContentScripts: vi.fn(async () => {}),
+    },
+    declarativeNetRequest: {
+      updateSessionRules: vi.fn(async (options: unknown) => {
+        dnrRules.push(options);
+      }),
+    },
+    tabs: { getCurrent: vi.fn(async () => ({ id: 42 })) },
+  };
+  const backend = new MockBackend({
+    ...DEFAULT_SETTINGS,
+    endpoint: "http://127.0.0.1:8917",
+  });
+  const issueSpy = vi.spyOn(backend, "issueLiffView");
+  const root = mount(
+    <LiffOverlay
+      backend={backend}
+      launch={{ liffId }}
+      onClose={() => {}}
+      extensionOverride
+    />,
+  );
+  buttonByText(root, "トークンを発行する").click();
+  await flush();
+  buttonByText(root, "表示する").click();
+  await flush();
+  const iframe = () =>
+    root.querySelector("iframe.liff-frame") as HTMLIFrameElement | null;
+  if (!iframe()) throw new Error("iframe did not open");
+  const dispatch = (data: Record<string, unknown>) => {
+    const frame = iframe();
+    if (!frame) throw new Error("no iframe to dispatch from");
+    const posted: unknown[] = [];
+    const fakeWindow = { postMessage: (msg: unknown) => posted.push(msg) };
+    Object.defineProperty(frame, "contentWindow", {
+      value: fakeWindow,
+      configurable: true,
+    });
+    const event = new MessageEvent("message", {
+      data,
+      origin: "http://127.0.0.1:8917",
+    });
+    Object.defineProperty(event, "source", { value: fakeWindow });
+    window.dispatchEvent(event);
+    return posted;
+  };
+  return { root, backend, issueSpy, registered, dnrRules, iframe, dispatch };
 }
 
 describe("LiffOverlay", () => {
@@ -153,5 +216,149 @@ describe("LiffOverlay", () => {
     expect(root.textContent).toContain("内蔵表示はできません");
     expect(root.textContent).toContain("外部ブラウザで開く");
     expect(issue).not.toHaveBeenCalled();
+  });
+
+  it("buildLiffIframeUrl: all query params carried, carried feature_token wins in hash", () => {
+    const url = new URL(buildLiffIframeUrl(
+      {
+        liffId: "mock-liff-1",
+        url: "https://example.invalid/app?b=default",
+        accessToken: "dummy-access",
+        featureToken: "dummy-issued",
+        scopes: [],
+        features: [],
+        channelId: "dummy-channel",
+      },
+      {
+        liffId: "mock-liff-1",
+        path: "/sub",
+        query: "feature_token=dummy-carried&a=1&a=2&b=x",
+      },
+    ));
+    expect(url.pathname).toBe("/app/sub");
+    expect(url.searchParams.getAll("a")).toEqual(["1", "2"]);
+    expect(url.searchParams.get("b")).toBe("x");
+    expect(url.searchParams.get("feature_token")).toBe("dummy-carried");
+    const hash = new URLSearchParams(url.hash.replace(/^#/, ""));
+    expect(hash.get("feature_token")).toBe("dummy-carried");
+    expect(hash.get("access_token")).toBe("dummy-access");
+  });
+
+  it("liff-navigate same liffId: re-issue + re-display without confirm, params carried", async () => {
+    const { root, issueSpy, registered, dnrRules, iframe, dispatch } =
+      await openExtensionLiff();
+    dispatch({
+      source: "linejs-app-liff-bridge",
+      type: "liff-navigate",
+      url: "liff://app/mock-liff-1?feature_token=dummy-carried&foo=bar&baz=1",
+    });
+    await flush();
+
+    // No ready/confirm phase: iframe is back directly, re-issued once,
+    // bridge + DNR re-registered for the (same) origin.
+    expect(issueSpy).toHaveBeenCalledTimes(2);
+    expect(issueSpy).toHaveBeenLastCalledWith("mock-liff-1", undefined);
+    expect(registered).toHaveLength(2);
+    expect(dnrRules).toHaveLength(2);
+    const src = new URL(iframe()!.src);
+    expect(src.pathname).toBe("/liff-app/mock-liff-1");
+    expect(src.searchParams.get("foo")).toBe("bar");
+    expect(src.searchParams.get("baz")).toBe("1");
+    expect(src.searchParams.get("feature_token")).toBe("dummy-carried");
+    const hash = new URLSearchParams(src.hash.replace(/^#/, ""));
+    expect(hash.get("feature_token")).toBe("dummy-carried");
+    expect(root.textContent).not.toContain("スコープ:");
+
+    // Bridge calls accept both the carried and the issued token.
+    for (const token of ["dummy-carried", "mock-liff-feature-token"]) {
+      const posted = dispatch({
+        source: "linejs-app-liff-bridge",
+        type: "call",
+        apiName: "iap.createPayment",
+        featureToken: token,
+        callbackId: `cb-${token}`,
+        params: {},
+      });
+      await flush();
+      expect(JSON.stringify(posted)).toContain("NOT_SUPPORTED");
+      expect(JSON.stringify(posted)).not.toContain("INVALID_FEATURE_TOKEN");
+    }
+    const rejected = dispatch({
+      source: "linejs-app-liff-bridge",
+      type: "call",
+      apiName: "iap.createPayment",
+      featureToken: "dummy-wrong",
+      callbackId: "cb-wrong",
+      params: {},
+    });
+    await flush();
+    expect(JSON.stringify(rejected)).toContain("INVALID_FEATURE_TOKEN");
+  });
+
+  it("liff-navigate different liffId: ready confirm before display", async () => {
+    const { root, issueSpy, registered, iframe, dispatch } =
+      await openExtensionLiff();
+    dispatch({
+      source: "linejs-app-liff-bridge",
+      type: "liff-navigate",
+      url: "liff://app/mock-liff-2?x=1",
+    });
+    await flush();
+
+    expect(issueSpy).toHaveBeenLastCalledWith("mock-liff-2", undefined);
+    expect(iframe()).toBeNull();
+    expect(root.textContent).toContain("mock-liff-2");
+    expect(root.textContent).toContain("スコープ:");
+    buttonByText(root, "表示する").click();
+    await flush();
+    const src = new URL(iframe()!.src);
+    expect(src.pathname).toBe("/liff-app/mock-liff-2");
+    expect(src.searchParams.get("x")).toBe("1");
+    expect(registered).toHaveLength(2);
+  });
+
+  it("liff-navigate same liffId loop: capped at 3 restarts, then error", async () => {
+    const { root, issueSpy, iframe, dispatch } = await openExtensionLiff();
+    for (let i = 0; i < 3; i++) {
+      dispatch({
+        source: "linejs-app-liff-bridge",
+        type: "liff-navigate",
+        url: `liff://app/mock-liff-1?feature_token=dummy-${i}`,
+      });
+      await flush();
+      expect(iframe()).toBeTruthy();
+    }
+    expect(issueSpy).toHaveBeenCalledTimes(4); // initial + 3 restarts
+    dispatch({
+      source: "linejs-app-liff-bridge",
+      type: "liff-navigate",
+      url: "liff://app/mock-liff-1?feature_token=dummy-loop",
+    });
+    await flush();
+    expect(issueSpy).toHaveBeenCalledTimes(4); // no 4th re-issue
+    expect(iframe()).toBeNull();
+    expect(root.textContent).toContain("無限ループ防止");
+    expect(root.textContent).toContain("3回");
+  });
+
+  it("openWindow with liff:// URL: same restart, no external confirm", async () => {
+    const { root, issueSpy, iframe, dispatch } = await openExtensionLiff();
+    const posted = dispatch({
+      source: "linejs-app-liff-bridge",
+      type: "call",
+      apiName: "openWindow",
+      featureToken: "mock-liff-feature-token",
+      callbackId: "cb-open",
+      params: { url: "liff://app/mock-liff-1?feature_token=dummy-open&y=2" },
+    });
+    await flush();
+    expect(root.textContent).not.toContain("外部ページを開こうとしています");
+    expect(JSON.stringify(posted)).not.toContain("NOT_SUPPORTED");
+    expect(JSON.stringify(posted)).not.toContain("USER_CANCELLED");
+    expect(issueSpy).toHaveBeenCalledTimes(2);
+    const src = new URL(iframe()!.src);
+    expect(src.searchParams.get("y")).toBe("2");
+    expect(new URLSearchParams(src.hash.replace(/^#/, "")).get("feature_token"))
+      .toBe("dummy-open");
   });
 });

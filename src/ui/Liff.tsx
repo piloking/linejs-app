@@ -20,7 +20,14 @@
 // bridge script. Non-extension (bookmarklet/web) cannot inject the
 // bridge or strip framing headers, so bridge APIs are unavailable
 // and some endpoints refuse framing; external-browser fallback
-// stays available. Tokens are never logged or persisted; the LIFF
+// stays available. In particular web/bookmarklet forms cannot inject
+// the bridge, so an in-iframe liff:// navigation (a LIFF app
+// restarting itself, e.g. SquareMain -> liff://app/<own id>?...) is
+// NOT captured there and simply fails inside the frame; only the
+// extension bridge relays it here as "liff-navigate", which re-issues
+// the view and re-displays (same liffId: no re-confirm, capped at 3
+// consecutive restarts; different liffId: endpoint/scopes confirm
+// again). Tokens are never logged or persisted; the LIFF
 // frame cannot reach the linejs-app session token or E2EE keys
 // (cross-origin iframe, no shared storage). One LIFF at a time;
 // closing unregisters everything.
@@ -32,7 +39,7 @@ import {
   type LineBackend,
 } from "../backend/types";
 import { isExtensionRuntime } from "../state/runtime";
-import type { LiffLaunch } from "./links";
+import { resolveLink, type LiffLaunch } from "./links";
 import { PopupShell, Spinner } from "./components";
 import { errText, tt } from "./format";
 
@@ -63,6 +70,12 @@ interface ChromeLiffLike {
 const chromeLike = (): ChromeLiffLike | undefined =>
   (globalThis as { chrome?: ChromeLiffLike }).chrome;
 
+/** feature_token carried in the launch query (liff:// restart), if any. */
+export function carriedFeatureToken(launch: LiffLaunch): string | undefined {
+  if (!launch.query) return undefined;
+  return new URLSearchParams(launch.query).get("feature_token") ?? undefined;
+}
+
 /** Build the iframe URL: endpoint + launch path/query + token hash. */
 export function buildLiffIframeUrl(view: LiffViewDto, launch: LiffLaunch): string {
   const url = new URL(view.url);
@@ -70,18 +83,27 @@ export function buildLiffIframeUrl(view: LiffViewDto, launch: LiffLaunch): strin
     url.pathname = `${url.pathname.replace(/\/$/, "")}${launch.path}`;
   }
   if (launch.query) {
-    for (const [k, v] of new URLSearchParams(launch.query)) {
-      url.searchParams.set(k, v);
-    }
+    // Carry every launch query parameter to the endpoint search,
+    // including duplicates; launch values replace same-named
+    // endpoint defaults.
+    const params = new URLSearchParams(launch.query);
+    for (const key of new Set(params.keys())) url.searchParams.delete(key);
+    for (const [k, v] of params) url.searchParams.append(k, v);
   }
   const hash = new URLSearchParams();
   hash.set("access_token", view.accessToken);
   if (view.contextToken) hash.set("context_token", view.contextToken);
-  if (view.featureToken) hash.set("feature_token", view.featureToken);
+  // A feature_token carried by a liff:// restart wins in the hash
+  // (the app handed it to itself); it also stays in the search above.
+  const featureToken = carriedFeatureToken(launch) ?? view.featureToken;
+  if (featureToken) hash.set("feature_token", featureToken);
   if (view.idToken) hash.set("id_token", view.idToken);
   url.hash = hash.toString();
   return url.toString();
 }
+
+/** Max consecutive same-liffId restarts before giving up (loop cap). */
+const MAX_SAME_ID_RESTARTS = 3;
 
 type Phase =
   | { name: "confirm" }
@@ -151,6 +173,13 @@ export function LiffOverlay({
   const viewRef = useRef<LiffViewDto | null>(null);
   const originRef = useRef<string>("");
   const cleanedRef = useRef(false);
+  // Current launch: starts as the prop, replaced on liff:// restart.
+  // The ref mirrors it for bridge-message closures, which are
+  // registered per "open" phase and must not act on a stale launch.
+  const [currentLaunch, setCurrentLaunch] = useState<LiffLaunch>(launch);
+  const currentLaunchRef = useRef<LiffLaunch>(launch);
+  const sameIdRestartsRef = useRef(0);
+  const restartingRef = useRef(false);
 
   const cleanupExtension = useCallback(async () => {
     if (cleanedRef.current) return;
@@ -179,10 +208,10 @@ export function LiffOverlay({
     [],
   );
 
-  const issue = async () => {
+  const issue = async (target: LiffLaunch = currentLaunchRef.current) => {
     setPhase({ name: "issuing" });
     try {
-      const view = await backend.issueLiffView(launch.liffId, chatMid);
+      const view = await backend.issueLiffView(target.liffId, chatMid);
       viewRef.current = view;
       const origin = new URL(view.url).origin;
       originRef.current = origin;
@@ -204,7 +233,18 @@ export function LiffOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoIssue]);
 
-  const startDisplay = async (view: LiffViewDto, origin: string) => {
+  // Reused for the first display and for liff:// restarts: bridge
+  // script and DNR rule are unregistered/re-registered against the
+  // (possibly new) origin every time. cleanedRef is reset to false
+  // below once permission holds, so close/unmount cleanup still
+  // unregisters the latest registration even after a restart; if
+  // permission is refused on a restart, cleanedRef stays false from
+  // the previous display and cleanup removes that registration.
+  const startDisplay = async (
+    view: LiffViewDto,
+    origin: string,
+    target: LiffLaunch = currentLaunchRef.current,
+  ) => {
     setPhase({ name: "starting", view, origin });
     const chrome = chromeLike();
     try {
@@ -213,11 +253,13 @@ export function LiffOverlay({
         // stripping, but the iframe itself (allow-same-origin) lets
         // the page JS/storage run. Framing-refusing endpoints stay
         // blank; the error phase's external fallback covers that.
+        // (No bridge means liff:// restarts never reach here in
+        // these forms; see the header comment.)
         setPhase({
           name: "open",
           view,
           origin,
-          iframeUrl: buildLiffIframeUrl(view, launch),
+          iframeUrl: buildLiffIframeUrl(view, target),
         });
         return;
       }
@@ -272,11 +314,70 @@ export function LiffOverlay({
         name: "open",
         view,
         origin,
-        iframeUrl: buildLiffIframeUrl(view, launch),
+        iframeUrl: buildLiffIframeUrl(view, target),
       });
     } catch (e) {
       setPhase({ name: "error", message: errText(e) });
     }
+  };
+
+  /**
+   * Handle a liff:// navigation relayed by the bridge (or an
+   * openWindow with a liff:// URL): re-issue the view for the target
+   * liffId and re-display, carrying every query parameter through
+   * buildLiffIframeUrl. Same liffId restarts immediately (the user
+   * already confirmed this app/origin) but at most
+   * MAX_SAME_ID_RESTARTS times in a row; a different liffId goes
+   * through the ready phase so endpoint/scopes are confirmed again
+   * (which also resets the same-id counter). Returns false when the
+   * URL does not resolve to a LIFF launch.
+   */
+  const handleLiffNavigate = (url: string): boolean => {
+    const action = resolveLink(url);
+    if (action.kind !== "liff") return false;
+    if (restartingRef.current) return true; // one restart at a time
+    const next = action.launch;
+    const sameId = next.liffId === currentLaunchRef.current.liffId;
+    if (sameId) {
+      sameIdRestartsRef.current += 1;
+      if (sameIdRestartsRef.current > MAX_SAME_ID_RESTARTS) {
+        setPhase({
+          name: "error",
+          message:
+            `LIFFアプリが同じアプリ（${next.liffId}）への再起動を` +
+            `${MAX_SAME_ID_RESTARTS}回を超えて繰り返したため、無限ループ防止で停止しました。`,
+        });
+        return true;
+      }
+    } else {
+      sameIdRestartsRef.current = 0;
+    }
+    currentLaunchRef.current = next;
+    setCurrentLaunch(next);
+    restartingRef.current = true;
+    void (async () => {
+      try {
+        setPhase({ name: "issuing" });
+        const view = await backend.issueLiffView(next.liffId, chatMid);
+        viewRef.current = view;
+        const origin = new URL(view.url).origin;
+        originRef.current = origin;
+        if (sameId) {
+          await startDisplay(view, origin, next);
+        } else {
+          setPhase({ name: "ready", view, origin });
+        }
+      } catch (e) {
+        if (e instanceof LiffConsentRequiredError) {
+          setPhase({ name: "consent", consentUrl: e.consentUrl });
+        } else {
+          setPhase({ name: "error", message: errText(e) });
+        }
+      } finally {
+        restartingRef.current = false;
+      }
+    })();
+    return true;
   };
 
   // Bridge host: answer window._liff calls relayed by liff-bridge.js.
@@ -329,10 +430,22 @@ export function LiffOverlay({
         );
         return;
       }
+      if (data.type === "liff-navigate") {
+        // In-iframe liff:// navigation intercepted by the bridge.
+        // Origin/source were validated above, same as bridge calls.
+        if (typeof data.url === "string") handleLiffNavigate(data.url);
+        return;
+      }
       if (data.type !== "call" || !data.apiName) return;
       const { apiName, callbackId } = data;
-      const expectedToken = viewRef.current?.featureToken;
-      if (expectedToken && data.featureToken !== expectedToken) {
+      // Accept both the freshly issued featureToken and one carried
+      // in through a liff:// restart query (the SDK may present
+      // either after a restart).
+      const acceptedTokens = [
+        viewRef.current?.featureToken,
+        carriedFeatureToken(currentLaunchRef.current),
+      ].filter((t): t is string => Boolean(t));
+      if (acceptedTokens.length > 0 && !acceptedTokens.includes(data.featureToken ?? "")) {
         respond(apiName, callbackId, undefined, {
           code: "INVALID_FEATURE_TOKEN",
           message: "Invalid featureToken for client features",
@@ -346,6 +459,15 @@ export function LiffOverlay({
           return;
         case "openWindow": {
           const url = typeof data.params?.url === "string" ? data.params.url : "";
+          if (/^liff:\/\//i.test(url.trim())) {
+            // Same restart path as an intercepted liff://
+            // navigation; no external-browser confirmation.
+            // Respond before the restart re-renders/unmounts
+            // this iframe.
+            const handled = handleLiffNavigate(url.trim());
+            respond(apiName, callbackId, {}, handled ? undefined : unsupported(apiName));
+            return;
+          }
           let parsed: URL | null = null;
           try { parsed = new URL(url); } catch { /* invalid */ }
           if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
@@ -388,7 +510,7 @@ export function LiffOverlay({
     return () => window.removeEventListener("message", onMessage);
   }, [phase.name, askConfirm, close]);
 
-  const externalUrl = `https://liff.line.me/${encodeURIComponent(launch.liffId)}${launch.path ?? ""}`;
+  const externalUrl = `https://liff.line.me/${encodeURIComponent(currentLaunch.liffId)}${currentLaunch.path ?? ""}`;
 
   return (
     <div class="liff-overlay" role="dialog" aria-modal="true" aria-label="LIFF">
@@ -400,7 +522,7 @@ export function LiffOverlay({
               : "LIFF"}
           </strong>
           <span class="liff-header-sub">
-            {launch.liffId}
+            {currentLaunch.liffId}
             {(phase.name === "open" || phase.name === "ready" || phase.name === "starting") &&
               ` / ${phase.origin}`}
           </span>
@@ -418,7 +540,7 @@ export function LiffOverlay({
               </p>
             ) : (
               <p>
-                LIFFアプリ（{launch.liffId}）を内蔵表示で開きます。
+                LIFFアプリ（{currentLaunch.liffId}）を内蔵表示で開きます。
                 トークン発行（issueLiffView）後、エンドポイントとスコープを
                 確認してから表示します。
                 {form === "web" &&

@@ -16,6 +16,16 @@ describe("tokenizeLinks", () => {
     );
   });
 
+  it("linkifies liff:// links in text and trims Japanese punctuation", () => {
+    const text =
+      "開いて liff://app/1234567890-abcdefgh/path?feature_token=tok&x=1。終わり";
+    const segs = tokenizeLinks(text);
+    expect(segs.filter((s) => s.href).map((s) => s.href)).toEqual([
+      "liff://app/1234567890-abcdefgh/path?feature_token=tok&x=1",
+    ]);
+    expect(segs.map((s) => s.text).join("")).toBe(text);
+  });
+
   it("does not linkify dangerous schemes in text", () => {
     const segs = tokenizeLinks("javascript:alert(1) data:text/html,x");
     expect(segs.every((s) => !s.href)).toBe(true);
@@ -159,6 +169,52 @@ describe("LIFF links", () => {
     });
     expect(resolveLink("line://picker?liffId=x").kind).toBe("notice");
   });
+
+  it("liff://app/<liffId> resolves to a LIFF launch, carrying every query parameter as-is", () => {
+    expect(resolveLink("liff://app/1234567890-abcdefgh")).toEqual({
+      kind: "liff",
+      launch: { liffId: "1234567890-abcdefgh", path: undefined, query: undefined },
+    });
+    // feature_token and all other parameters survive, in order,
+    // including duplicate keys and percent-encoding (raw search).
+    expect(resolveLink(
+      "liff://app/1234567890-abcdefgh?feature_token=tok123&foo=bar&foo=baz&empty=&encoded=a%20b",
+    )).toEqual({
+      kind: "liff",
+      launch: {
+        liffId: "1234567890-abcdefgh",
+        path: undefined,
+        query: "feature_token=tok123&foo=bar&foo=baz&empty=&encoded=a%20b",
+      },
+    });
+  });
+
+  it("liff://app/<liffId>/<path> keeps the extra path and query", () => {
+    expect(resolveLink(
+      "liff://app/1234567890-abcdefgh/deep/path?feature_token=tok&x=1",
+    )).toEqual({
+      kind: "liff",
+      launch: {
+        liffId: "1234567890-abcdefgh",
+        path: "/deep/path",
+        query: "feature_token=tok&x=1",
+      },
+    });
+  });
+
+  it("liff:// other than app/<valid liffId> is a notice, never opened", () => {
+    for (const raw of [
+      "liff://other/1234567890-abcdefgh",
+      "liff://picker?liffId=1234567890-abcdefgh",
+      "liff://app",
+      "liff://app/",
+      "liff://app/ab",
+      "liff://app/!bad-id",
+      "liff://app/%20%20%20",
+    ]) {
+      expect(resolveLink(raw).kind, raw).toBe("notice");
+    }
+  });
 });
 
 describe("normalizePastedLineLink (paste / QR scan)", () => {
@@ -176,6 +232,19 @@ describe("normalizePastedLineLink (paste / QR scan)", () => {
       .toBe("https://line.me/R/nv/chat");
     expect(normalizePastedLineLink("qr.line.naver.jp/ti/g/abc"))
       .toBe("https://line.me/ti/g/abc");
+  });
+  it("accepts liff:// as-is and it resolves to a LIFF launch", () => {
+    const raw = "liff://app/1234567890-abcdefgh/path?feature_token=tok&x=1";
+    expect(normalizePastedLineLink(raw)).toBe(raw);
+    expect(normalizePastedLineLink(`  ${raw}  `)).toBe(raw);
+    expect(resolveLink(normalizePastedLineLink(raw)!)).toEqual({
+      kind: "liff",
+      launch: {
+        liffId: "1234567890-abcdefgh",
+        path: "/path",
+        query: "feature_token=tok&x=1",
+      },
+    });
   });
   it("rejects unknown paths and non-LINE text (no guessed conversion)", () => {
     expect(normalizePastedLineLink("https://line.me/unknown/path")).toBeNull();

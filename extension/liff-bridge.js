@@ -14,6 +14,11 @@
 // token or E2EE keys to this frame. fetch() calls that would send
 // messages (message/v3/share, shareTargetPicker) are held for explicit
 // user confirmation in the parent before they proceed.
+// liff:// navigations (a LIFF app restarting itself, e.g. SquareMain
+// navigating to liff://app/<own id>?feature_token=...) cannot resolve
+// inside the iframe, so they are intercepted below and relayed to the
+// parent as {type:"liff-navigate", url}; the parent re-issues the view
+// and re-displays. Non-liff:// navigation passes through untouched.
 (() => {
   if (window._liff && window._liff.__linejsAppBridge) return;
   try {
@@ -100,6 +105,132 @@
     }
     return originalFetch(input, init);
   };
+
+  // ---- liff:// navigation interception -------------------------------
+  // Every hook is best-effort and isolated in try/catch: a hook that
+  // the platform forbids must not break the bridge or the page.
+  // Chrome makes every Location member (href setter, assign, replace)
+  // an own, non-configurable property, so those hooks below normally
+  // fail there; the Navigation API listener is the capture path that
+  // actually fires for location.* navigations in Chrome (verified in
+  // headless Chromium: navigate fires with the full liff://
+  // destination and preventDefault stops it). The click/open/form/
+  // location hooks cover browsers without the Navigation API, and
+  // each prevented navigation fires only one of the paths.
+  const isLiffUrl = (value) =>
+    typeof value === "string" && /^liff:\/\//i.test(value.trim());
+  const relayLiffNavigate = (url) => {
+    postToHost({ type: "liff-navigate", url: String(url).trim() });
+  };
+
+  // Navigation API: location.href/assign/replace, anchor and form
+  // navigations to liff:// all surface here with the destination URL.
+  try {
+    window.navigation?.addEventListener("navigate", (event) => {
+      const url = event.destination?.url;
+      if (!isLiffUrl(url)) return;
+      event.preventDefault();
+      relayLiffNavigate(url);
+    });
+  } catch { /* Navigation API unavailable; hooks below still apply */ }
+
+  // Anchor clicks (capture, so page handlers cannot navigate first).
+  try {
+    document.addEventListener("click", (event) => {
+      const anchor = event.target?.closest?.("a[href]");
+      const href = anchor?.href ?? anchor?.getAttribute?.("href");
+      if (!isLiffUrl(href)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      relayLiffNavigate(href);
+    }, true);
+  } catch { /* click interception unavailable */ }
+
+  // Form submits whose action (or the submitter's formaction) is liff://.
+  try {
+    document.addEventListener("submit", (event) => {
+      const action = event.submitter?.formAction || event.target?.action;
+      if (!isLiffUrl(action)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      relayLiffNavigate(action);
+    }, true);
+  } catch { /* submit interception unavailable */ }
+  // form.submit() bypasses the submit event; hook it separately.
+  try {
+    const originalSubmit = HTMLFormElement.prototype.submit;
+    HTMLFormElement.prototype.submit = function () {
+      if (isLiffUrl(this.action)) {
+        relayLiffNavigate(this.action);
+        return;
+      }
+      return originalSubmit.call(this);
+    };
+  } catch { /* submit() stays native */ }
+
+  // window.open("liff://...")
+  try {
+    const originalOpen = window.open.bind(window);
+    window.open = (url, ...rest) => {
+      if (isLiffUrl(url == null ? url : String(url))) {
+        relayLiffNavigate(String(url));
+        return null;
+      }
+      return originalOpen(url, ...rest);
+    };
+  } catch { /* window.open stays native */ }
+
+  // location.assign/replace("liff://..."). Own-property override
+  // first, prototype override as fallback; both may be forbidden.
+  for (const method of ["assign", "replace"]) {
+    try {
+      const original = window.location[method].bind(window.location);
+      const hooked = (url) => {
+        if (isLiffUrl(url == null ? url : String(url))) {
+          relayLiffNavigate(String(url));
+          return;
+        }
+        original(url);
+      };
+      try {
+        Object.defineProperty(window.location, method, {
+          value: hooked,
+          configurable: true,
+          writable: true,
+        });
+      } catch {
+        Object.defineProperty(Location.prototype, method, {
+          value: hooked,
+          configurable: true,
+          writable: true,
+        });
+      }
+    } catch { /* location.<method> stays native */ }
+  }
+
+  // location.href = "liff://..." setter. Chrome marks href
+  // LegacyUnforgeable, so this normally throws and is skipped; where
+  // it is definable, non-liff values go to the original setter.
+  try {
+    const proto = Location.prototype;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, "href");
+    if (descriptor?.get && descriptor?.set) {
+      Object.defineProperty(window.location, "href", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return descriptor.get.call(window.location);
+        },
+        set(value) {
+          if (isLiffUrl(value == null ? value : String(value))) {
+            relayLiffNavigate(String(value));
+            return;
+          }
+          descriptor.set.call(window.location, value);
+        },
+      });
+    }
+  } catch { /* href setter unhookable (expected in Chrome) */ }
 
   window.dispatchEvent(new CustomEvent("ready"));
 })();
