@@ -1709,6 +1709,11 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   border-top: 1px solid rgba(255, 255, 255, 0.14);
 }
 .announce-item-body { flex: 1; min-width: 0; }
+button.announce-item-tap {
+  display: block; padding: 0; background: none; border: 0;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+button.announce-item-tap .announce-item-text { display: block; }
 .announce-item-text {
   margin: 0; font-size: 13px; white-space: pre-wrap; word-break: break-word;
 }
