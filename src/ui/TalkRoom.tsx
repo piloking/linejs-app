@@ -1,6 +1,6 @@
 import type { ComponentChild } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { BackendEvent, ChatDto, LineBackend, MediaTransferProgress, MessageDto, ProfileDto, TextDecoration, UserDto } from "../backend/types";
+import type { AnnouncementDto, BackendEvent, ChatDto, LineBackend, MediaTransferProgress, MessageDto, ProfileDto, TextDecoration, UserDto } from "../backend/types";
 import type { ConnectionSettings } from "../backend/types";
 import type { UiSettings } from "../state/settings";
 import { Avatar, ErrorBox, LockIcon, PopupShell, ProfileModal, SearchBox, Spinner, type ProfileModalUser } from "./components";
@@ -35,6 +35,20 @@ import {
 import { GroupAdminDialog } from "./GroupAdmin";
 
 export interface IncomingEvent { seq: number; event: BackendEvent }
+
+/* ---- Announcements (アナウンス) --------------------------------------
+ * Contract in src/backend/types.ts (AnnouncementDto, the
+ * "announcements" BackendEvent, list/create/deleteAnnouncement).
+ * The backend methods are optional and existence-checked; an absent
+ * method shows 「未対応」 instead of failing. */
+
+/** Announcement eligibility: plain text messages only (not unsent,
+ *  not still sending, not undecryptable E2EE ciphertext). */
+export function canAnnounceMessage(m: MessageDto): boolean {
+  return m.kind === "text" && !!m.text?.trim() && !m.unsent
+    && m.e2eeState !== "failed" && m.e2eeState !== "no-key"
+    && !m.id.startsWith("local-");
+}
 
 /* ---- Composer (contenteditable) LINE emoji ---------------------------
  * The composer is a contenteditable div so inserted LINE emoji render
@@ -604,6 +618,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   >(null);
   const [inviteBannerDone, setInviteBannerDone] = useState(false);
   const [rejectInviteConfirm, setRejectInviteConfirm] = useState(false);
+  // Announcements pinned under the header (announce bar).
+  const [announcements, setAnnouncements] = useState<AnnouncementDto[]>([]);
+  const [announceExpanded, setAnnounceExpanded] = useState(false);
+  const [announceDeleteFor, setAnnounceDeleteFor] = useState<AnnouncementDto | null>(null);
+  const [announceBusy, setAnnounceBusy] = useState(false);
+  const announceSeqRef = useRef(0);
   const [memberList, setMemberList] = useState<UserDto[] | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [mediaId, setMediaId] = useState<string | null>(null);
@@ -873,6 +893,26 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   }, [backend, chatMid, kind, markReadLatest]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // Announcements: fetch on room open, refetch on the backend's
+  // "announcements" event for this chat and after create/delete.
+  // Fetch failures stay silent (bar absent); create/delete failures
+  // surface through the room notice instead.
+  const loadAnnouncements = useCallback(async () => {
+    if (!backend.listAnnouncements) { setAnnouncements([]); return; }
+    const seq = ++announceSeqRef.current;
+    try {
+      const items = await backend.listAnnouncements(chatMid, kind === "square");
+      if (announceSeqRef.current !== seq) return; // superseded / room changed
+      setAnnouncements(Array.isArray(items) ? items : []);
+    } catch { /* silent: no bar */ }
+  }, [backend, chatMid, kind]);
+  useEffect(() => {
+    setAnnouncements([]);
+    setAnnounceExpanded(false);
+    setAnnounceDeleteFor(null);
+    void loadAnnouncements();
+  }, [loadAnnouncements]);
   // Room opened: TTL-expired chat detail / member contacts refresh
   // in the background (list display never fetches). Square members
   // refresh through listSquareMembers on room open instead.
@@ -916,9 +956,11 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         }
       } else if (ev.type === "message-updated" && ev.message.chatMid === chatMid) {
         setMessages((prev) => prev?.map((m) => (m.id === ev.message.id ? ev.message : m)) ?? prev);
+      } else if (ev.type === "announcements" && ev.chatMid === chatMid) {
+        void loadAnnouncements();
       }
     }
-  }, [incoming, chatMid, backend, onRead, profile.mid, markReadThroughHooks]);
+  }, [incoming, chatMid, backend, onRead, profile.mid, markReadThroughHooks, loadAnnouncements]);
 
   const loadOlder = useCallback(async () => {
     if (!cursor || loadingOlder) return;
@@ -1206,6 +1248,35 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const act = async (fn: () => Promise<void>, failLabel: string) => {
     setMenuFor(null);
     try { await fn(); } catch (e) { setNotice(`${failLabel}: ${errText(e)}`); }
+  };
+
+  const createAnnouncement = async (m: MessageDto) => {
+    if (!backend.createAnnouncement) { setNotice("アナウンスはこのバックエンドで未対応です"); return; }
+    try {
+      await backend.createAnnouncement(chatMid, m, kind === "square");
+      await loadAnnouncements();
+    } catch (e) {
+      setNotice(`アナウンスできませんでした: ${errText(e)}`);
+    }
+  };
+
+  const deleteAnnouncement = async (a: AnnouncementDto) => {
+    if (!backend.deleteAnnouncement) {
+      setAnnounceDeleteFor(null);
+      setNotice("アナウンス解除はこのバックエンドで未対応です");
+      return;
+    }
+    setAnnounceBusy(true);
+    try {
+      await backend.deleteAnnouncement(chatMid, a.seq, kind === "square");
+      setAnnounceDeleteFor(null);
+      await loadAnnouncements();
+    } catch (e) {
+      setAnnounceDeleteFor(null);
+      setNotice(`アナウンスを解除できませんでした: ${errText(e)}`);
+    } finally {
+      setAnnounceBusy(false);
+    }
   };
 
   const byId = useMemo(() => new Map((messages ?? []).map((m) => [m.id, m])), [messages]);
@@ -1930,6 +2001,80 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         )}
       </header>
 
+      {announcements.length > 0 && (
+        <div class="announce-bar" role="region"
+          aria-label={tt("announcement.message.annoucement", "アナウンス")}>
+          <button
+            type="button"
+            class="announce-bar-head"
+            aria-expanded={announceExpanded}
+            onClick={() => setAnnounceExpanded(!announceExpanded)}
+          >
+            <span class="announce-bar-icon" aria-hidden="true">
+              <Icon name="megaphone" size={18} />
+            </span>
+            <span class="announce-bar-text">{announcements[0].text}</span>
+            {announcements.length > 1 && (
+              <span class="announce-bar-count">{announcements.length}</span>
+            )}
+            <span class={`announce-bar-chevron ${announceExpanded ? "open" : ""}`} aria-hidden="true">
+              <Icon name="chevronDown" size={16} />
+            </span>
+          </button>
+          {announceExpanded && (
+            <ul class="announce-list">
+              {announcements.map((a) => (
+                <li key={a.seq} class="announce-item">
+                  <div class="announce-item-body">
+                    <p class="announce-item-text">
+                      <LinkifiedText text={a.text} onNotice={setNotice} />
+                    </p>
+                    {a.link && (
+                      <button
+                        type="button"
+                        class="announce-item-link"
+                        onClick={() => handleLink(a.link!, setNotice)}
+                      >
+                        {a.link}
+                      </button>
+                    )}
+                    {(a.creatorMid || a.createdAt) && (
+                      <div class="announce-item-meta">
+                        {a.creatorMid && <span>{nameOf(a.creatorMid)}</span>}
+                        {a.createdAt && (
+                          <time dateTime={new Date(a.createdAt).toISOString()}>
+                            {formatDateLabel(a.createdAt)} {formatTime(a.createdAt)}
+                          </time>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-small announce-item-delete"
+                    onClick={() => setAnnounceDeleteFor(a)}
+                  >
+                    {tt("announce.unannounce", "アナウンス解除")}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {announceDeleteFor && (
+        <ConfirmDialog
+          title={tt("announce.unannounce", "アナウンス解除")}
+          body="このアナウンスを解除しますか？"
+          confirmLabel={tt("announce.unannounce", "アナウンス解除")}
+          busy={announceBusy}
+          onConfirm={() => void deleteAnnouncement(announceDeleteFor)}
+          onClose={() => setAnnounceDeleteFor(null)}
+        >
+          <p class="announce-delete-preview">{announceDeleteFor.text}</p>
+        </ConfirmDialog>
+      )}
+
       {kind === "talk" && (chat?.type === "group" || chat?.type === "room")
         && !inviteBannerDone
         && ((chat as AdminChat | undefined)?.inviteeMids ?? []).includes(profile.mid) && (
@@ -2289,6 +2434,11 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   {m.text && (
     <button type="button" onClick={() => void act(async () => { await navigator.clipboard.writeText(m.text ?? ""); }, "コピーできませんでした")}>
       {tt("chat.menu.copy", "コピー")}
+    </button>
+  )}
+  {canAnnounceMessage(m) && (
+    <button type="button" onClick={() => { setMenuFor(null); void createAnnouncement(m); }}>
+      {tt("chat.menu.msg.announce", "アナウンス")}
     </button>
   )}
   {m.fromMid === profile.mid && !m.unsent && (
