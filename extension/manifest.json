@@ -22,7 +22,9 @@
     "https://obs-jp.line-apps.com/*",
     "https://obs.line-scdn.net/*",
     "https://stickershop.line-scdn.net/*",
-    "https://profile.line-scdn.net/*"
+    "https://profile.line-scdn.net/*",
+    "https://w.line.me/*",
+    "https://square-api.line.me/*"
   ],
   "icons": {
     "128": "icons/icon128.png",
