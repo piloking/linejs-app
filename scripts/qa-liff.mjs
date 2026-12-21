@@ -112,6 +112,9 @@ try {
         }, "*");
       }
     });
+    // App-language hand-off as liff-lang-<locale>.js would set it
+    // (non-default locale, to prove the setting is what answers).
+    window.__linejsAppLiffLang = "ko";
     const code = await (await fetch(bridgeUrl)).text();
     eval(code);
   }, `${appBase}/liff-bridge.js`);
@@ -130,6 +133,17 @@ try {
     `desktop=${desktop}`);
   const liffOs = /iphone|ipad|ipod/.test(ua.toLowerCase()) ? "ios" : "web";
   check("LIFF getOS equivalent resolves to ios", liffOs === "ios", `os=${liffOs}`);
+
+  // getAppLanguage on iOS is window.prompt("LIFF:GET_APP_LANGUAGE")
+  // intercepted synchronously; it must return the handed-over locale
+  // with no dialog (a real dialog would block/hang this evaluate).
+  const appLang = await page.evaluate(() => window.prompt("LIFF:GET_APP_LANGUAGE"));
+  check("GET_APP_LANGUAGE prompt answered with setting locale, no dialog",
+    appLang === "ko", `lang=${appLang}`);
+  const langGlobalGone = await page.evaluate(
+    () => !("__linejsAppLiffLang" in window),
+  );
+  check("app-language hand-off global deleted by bridge", langGlobalGone);
 
   await page.locator("#btn-send").click();
   await page.waitForFunction(

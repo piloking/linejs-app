@@ -154,6 +154,13 @@ for (const device of ["iosipad", "androidsecondary", "desktopwin", "desktopmac"]
     errors.push(`liff-ua-${device}.js (LIFF UA OS token) missing in output`);
   }
 }
+// App-language hand-off files registered before the bridge, one per
+// UI locale (src/ui/Liff.tsx liffLangFile).
+for (const locale of ["ja", "en", "ko", "th", "ru", "id", "tr", "es", "es_419", "es_ES", "zh_CN", "zh_TW"]) {
+  if (!existsSync(join(outDir, `liff-lang-${locale}.js`))) {
+    errors.push(`liff-lang-${locale}.js (LIFF app language) missing in output`);
+  }
+}
 if (!existsSync(join(outDir, "index.html"))) {
   errors.push("index.html (app page) missing in output");
 }

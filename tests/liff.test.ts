@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildLiffIframeUrl, liffUaOsFile } from "../src/ui/Liff";
+import { buildLiffIframeUrl, liffLangFile, liffUaOsFile } from "../src/ui/Liff";
 import { MockBackend } from "../src/backend/mock";
 import { DEFAULT_SETTINGS, type DeviceKind } from "../src/backend/types";
 
@@ -62,6 +62,22 @@ describe("LIFF", () => {
       expect(getOS, device).toBe(os);
       expect(/Line\/\d+\.\d+\.\d+ LIFF/.test(ua), device).toBe(true);
     }
+  });
+
+  it("app-language file per UI locale, unknown falls back to ja", () => {
+    // getAppLanguage() on iOS is window.prompt("LIFF:GET_APP_LANGUAGE")
+    // intercepted by the bridge; the locale comes from this file.
+    for (const locale of ["ja", "en", "ko", "th", "ru", "id", "tr", "es", "es_419", "es_ES", "zh_CN", "zh_TW"]) {
+      const file = liffLangFile(locale);
+      expect(file).toBe(`liff-lang-${locale}.js`);
+      const code = readFileSync(
+        new URL(`../extension/${file}`, import.meta.url),
+        "utf8",
+      );
+      expect(code.match(/__linejsAppLiffLang = "([^"]+)"/)?.[1]).toBe(locale);
+    }
+    expect(liffLangFile("xx")).toBe("liff-lang-ja.js");
+    expect(liffLangFile("")).toBe("liff-lang-ja.js");
   });
 
   it("MockBackend issues a mock LIFF view on the mock endpoint", async () => {

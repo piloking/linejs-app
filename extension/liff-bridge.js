@@ -30,6 +30,22 @@
 // inside the iframe, so they are intercepted below and relayed to the
 // parent as {type:"liff-navigate", url}; the parent re-issues the view
 // and re-displays. Non-liff:// navigation passes through untouched.
+// One SDK API does not use _liff.postMessage at all: getAppLanguage()
+// on iOS (Line >= 14.11, isInClient) synchronously calls
+// window.prompt("LIFF:GET_APP_LANGUAGE") and uses the return value as
+// the app language, expecting the native WebView to intercept the
+// prompt (SDK bundle, e.g. square-main chunk). Unintercepted, the
+// browser shows a prompt dialog (observed on
+// square-api.line.me/sf/main). It is read-only, so it is answered
+// below without user confirmation, with the app UI locale handed
+// over by the liff-lang-<locale>.js file registered before this
+// script (default "ja"). Other prompts pass through untouched.
+// Audit of the remaining bridge surface: the only confirmation
+// paths are message-sending fetches (below) and openWindow to an
+// external http(s) page (host side); every other _liff call
+// (closeWindow, scanCode/V2, unsupported calendar/iap/etc.) is
+// answered or errored without a confirm, and GET_APP_LANGUAGE was
+// the only read-only call falling into a dialog.
 (() => {
   if (window._liff && window._liff.__linejsAppBridge) return;
   try {
@@ -54,6 +70,21 @@
       });
     }
   } catch { /* UA stays plain; isInClient remains false */ }
+  // getAppLanguage prompt interception (see header). The locale
+  // global is set by liff-lang-<locale>.js (registered before this
+  // script); read once and delete so the page cannot observe the
+  // hand-off. Unset (bridge evaluated standalone, e.g. mock QA)
+  // defaults to "ja", matching the app's default UI locale.
+  try {
+    let appLang = window.__linejsAppLiffLang;
+    try { delete window.__linejsAppLiffLang; } catch { /* ignore */ }
+    if (typeof appLang !== "string" || !appLang) appLang = "ja";
+    const originalPrompt = window.prompt.bind(window);
+    window.prompt = (message, defaultValue) => {
+      if (message === "LIFF:GET_APP_LANGUAGE") return appLang;
+      return originalPrompt(message, defaultValue);
+    };
+  } catch { /* prompt stays native; getAppLanguage may dialog */ }
   const FEATURES = ["closeWindow", "openWindow", "scanCode", "scanCodeV2"];
   let confirmSeq = 0;
   const confirmWaiters = new Map();
