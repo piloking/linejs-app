@@ -47,18 +47,18 @@
   </section>
 
   <section id="pane-search" hidden>
-    <p class="muted">検索API（square-api.line.me/smw/ 配下）の個別パスは未特定です。推測パスを既定にしていないため、パスを入力してください。パス内の {keyword} はキーワードに置換され、{keyword} が無い場合は keyword クエリとして付加します。</p>
+    <p class="muted">検索API: GET square-api.line.me/smw/api/v2p/sm/search?query=…&amp;limit=20（追加取得は ct=取得済み件数）。</p>
     <label>キーワード
       <input id="search-keyword" placeholder="検索キーワード" autocomplete="off">
-    </label>
-    <label>検索APIパス（未特定・要入力）
-      <input id="search-path" placeholder="/smw/...（{keyword} でキーワード置換）" autocomplete="off">
     </label>
     <div class="controls">
       <button id="search-run" type="button">検索</button>
     </div>
     <p id="search-status" class="muted" aria-live="polite"></p>
     <div id="search-result"></div>
+    <div class="controls">
+      <button id="search-more" type="button" hidden>もっと見る</button>
+    </div>
     <details id="search-raw-wrap" hidden>
       <summary>生JSON</summary>
       <pre id="search-raw"></pre>
