@@ -181,7 +181,11 @@ export function App({ backend }: { backend: LineBackend }) {
       if (!launch?.liffId) return;
       setLiffLaunch({
         launch,
-        chatMid: routeRef.current.chatMid ?? routeRef.current.squareChatMid,
+        // Context fixed at click time (route inference) wins; only
+        // launches without one fall back to the current route.
+        chatMid: launch.context
+          ? launch.context.squareChatMid ?? launch.context.chatMid
+          : routeRef.current.chatMid ?? routeRef.current.squareChatMid,
         seq: Date.now(),
         // LINE-provided LIFF (API-resolved): no confirm popup.
         autoIssue: launch.trusted === true,
@@ -432,7 +436,21 @@ export function App({ backend }: { backend: LineBackend }) {
     setExtHost(host);
     // beforeOpenUri hooks (uri.hook) intercept line:// / liff:// /
     // line.me/R/ / liff.line.me link clicks in handleLink.
-    setUriHookRunner(host);
+    setUriHookRunner({
+      hasUriHooks: () => host.hasUriHooks(),
+      beforeOpenUri: (uri, kind, context) => {
+        // #/squares/m... carries no squareMid; resolve it from the
+        // loaded Square chat list so poll API headers can use it.
+        const enriched = context?.squareChatMid && !context.squareMid
+          ? {
+              ...context,
+              squareMid: squareChatsRef.current
+                ?.find((c) => c.mid === context.squareChatMid)?.squareMid,
+            }
+          : context;
+        return host.beforeOpenUri(uri, kind, enriched);
+      },
+    });
     (window as unknown as { __lineextHost?: ExtensionHost }).__lineextHost = host;
     const unsubscribe = host.subscribe(() => setExtTick((v) => v + 1));
     // Each step is isolated: a bundled-update failure must not skip

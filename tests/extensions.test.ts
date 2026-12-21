@@ -402,7 +402,10 @@ describe("extension host", () => {
 
   const hookMessages = (guest: FakeGuest) =>
     guest.received.filter((m) => m.kind === "hook") as
-      { id: number; name: string; payload: { uri: string; kind: string } }[];
+      { id: number; name: string; payload: {
+        uri: string; kind: string;
+        context?: { chatMid?: string; squareMid?: string; squareChatMid?: string };
+      } }[];
 
   const answerHook = (guest: FakeGuest, value: unknown) => {
     guest.send({ kind: "hook-result", id: hookMessages(guest).at(-1)!.id, value });
@@ -423,6 +426,24 @@ describe("extension host", () => {
     await vi.waitFor(() => expect(hookMessages(b)).toHaveLength(1));
     answerHook(b, undefined);
     await expect(promise).resolves.toBe("pass");
+  });
+
+  it("beforeOpenUri: route-inferred context is passed in the payload", async () => {
+    const { host, guests } = await makeHost();
+    const a = await installUriHook(host, guests, "uri-a");
+    const promise = host.beforeOpenUri(
+      "https://liff.line.me/1477715170-Pl2JnXpR/view/456?chatId=ENCRYPTED",
+      "liff",
+      { squareMid: "s-hobby", squareChatMid: "m-hobby-talk" },
+    );
+    await vi.waitFor(() => expect(hookMessages(a)).toHaveLength(1));
+    expect(hookMessages(a)[0].payload).toEqual({
+      uri: "https://liff.line.me/1477715170-Pl2JnXpR/view/456?chatId=ENCRYPTED",
+      kind: "liff",
+      context: { squareMid: "s-hobby", squareChatMid: "m-hobby-talk" },
+    });
+    answerHook(a, { action: "panel" });
+    await expect(promise).resolves.toBe("panel");
   });
 
   it("beforeOpenUri: block short-circuits later hooks", async () => {

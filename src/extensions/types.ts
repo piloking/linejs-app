@@ -241,6 +241,18 @@ export interface BeforeOpenUriPayload {
   /** The URI as clicked (trimmed), before any normalization. */
   uri: string;
   kind: BeforeOpenUriKind;
+  /**
+   * Room context inferred from the current route at click time
+   * (#/chats/c... -> chatMid, #/squares/s.../m... -> squareMid +
+   * squareChatMid). Absent/empty outside a talk. URI query values
+   * are not context: e.g. the poll LIFF's ?chatId= is an
+   * encrypted value, not a chatMid.
+   */
+  context?: {
+    chatMid?: string;
+    squareMid?: string;
+    squareChatMid?: string;
+  };
 }
 export interface BeforeOpenUriResult {
   /**

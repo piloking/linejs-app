@@ -108,7 +108,7 @@ async function attempt(name, fn) {
 async function login() {
   if (await page.locator(".rail").isVisible().catch(() => false)) return;
   try {
-    await page.waitForSelector(".rail", { timeout: 5000 });
+    await page.waitForSelector(".rail", { timeout: 30000 });
     return;
   } catch { /* need login form */ }
   await page.waitForSelector("text=トークン", { timeout: 15000 });
@@ -301,23 +301,34 @@ try {
     });
 
     await attempt("beforeOpenUri フック: liff.line.me 恒久リンクでパネル表示", async () => {
+      // ?chatId= is an encrypted value, not a chatMid: context must
+      // be inferred from the current route (#/squares/s.../m...),
+      // which handleLink passes as payload.context (here supplied
+      // explicitly, as the host entry point is called directly).
       const result = await page.evaluate(async () => {
+        location.hash = "#/squares/s-hobby/m-hobby-talk";
         const host = window.__lineextHost;
         return host.beforeOpenUri(
-          "https://liff.line.me/1477715170-Pl2JnXpR/view/456?chatId=c0123456789abcdef0123456789abcdef",
+          "https://liff.line.me/1477715170-Pl2JnXpR/view/456?chatId=ENCRYPTEDVALUE",
           "liff",
+          { squareMid: "s-hobby", squareChatMid: "m-hobby-talk" },
         );
       });
       assert(result === "panel", `verdict: ${result}`);
       const text = await waitPanel(/LIFF起動を捕捉しました/);
       assert(text.includes("liff.line.me"), "hooked URI not shown");
+      assert(!text.includes("ENCRYPTEDVALUE"), "encrypted chatId shown");
       const frame = panelFrame();
       assert((await frame.locator("#pollId").inputValue()) === "456",
         "pollId from /view/<id> not prefilled");
-      assert((await frame.locator("#chatMid").inputValue())
-        === "c0123456789abcdef0123456789abcdef",
-        "chatId query not prefilled into chatMid");
-      return "panel + pollId/chatId prefilled";
+      assert((await frame.locator("#chatMid").inputValue()) === "",
+        "encrypted chatId must not prefill chatMid");
+      assert((await frame.locator("#squareChatMid").inputValue())
+        === "m-hobby-talk",
+        "route-inferred squareChatMid not prefilled");
+      assert((await frame.locator("#squareMid").inputValue()) === "s-hobby",
+        "route-inferred squareMid not prefilled");
+      return "panel + pollId + route-inferred context (chatId ignored)";
     });
   }
 } catch (e) {

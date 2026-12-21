@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChatappDto } from "../backend/types";
+import type { ChatappDto, LineBackend } from "../backend/types";
 import {
   liffIdFromChatappUrl,
   openPollLiff,
@@ -61,8 +62,49 @@ describe("poll liff resolution", () => {
     } as never;
     await openPollLiff(backend);
     expect(dispatched).toEqual([
-      { liffId: POLL_FALLBACK_LIFF_ID, trusted: true },
+      { liffId: POLL_FALLBACK_LIFF_ID, trusted: true, context: {} },
     ]);
     expect(OPEN_LIFF_EVENT).toBe("linejs-app:open-liff");
+  });
+});
+
+describe("openPollLiff context", () => {
+  afterEach(() => {
+    resetPollLiffCache();
+    location.hash = "";
+    vi.restoreAllMocks();
+  });
+
+  const backend = {
+    getChatapps: async () => [
+      app({ chatappId: "1477715170", url: "https://liff.line.me/1477715170-Pl2JnXpR" }),
+    ],
+  } as unknown as LineBackend;
+
+  function captureLaunch(): Promise<LiffLaunch> {
+    return new Promise((resolve) => {
+      window.addEventListener(OPEN_LIFF_EVENT, (e) => {
+        resolve((e as CustomEvent<LiffLaunch>).detail);
+      }, { once: true });
+    });
+  }
+
+  it("fixes the explicit room context in the launch", async () => {
+    const launched = captureLaunch();
+    await openPollLiff(backend, {
+      squareMid: "s-hobby", squareChatMid: "m-hobby-talk",
+    });
+    expect(await launched).toEqual({
+      liffId: "1477715170-Pl2JnXpR",
+      trusted: true,
+      context: { squareMid: "s-hobby", squareChatMid: "m-hobby-talk" },
+    });
+  });
+
+  it("infers context from the current route when none is passed", async () => {
+    location.hash = "#/chats/c-group-dev";
+    const launched = captureLaunch();
+    await openPollLiff(backend);
+    expect((await launched).context).toEqual({ chatMid: "c-group-dev" });
   });
 });

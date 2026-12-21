@@ -229,7 +229,8 @@ hook（`beforeSend` / `beforeMarkRead` / `renderMessage` /
 `displayName` / `beforeOpenUri`）も zip 拡張と同じく使える。
 `beforeOpenUri`（`uri.hook` スコープ）は line://・liff://・
 https://line.me/R/...・https://liff.line.me/<liffId>...
-（miniapp.line.me 含む）のリンククリック前に `{uri, kind}` で呼ばれ、
+（miniapp.line.me 含む）のリンククリック前に `{uri, kind, context}` で呼ばれ、
+`context` は現在ルートから推測した文脈（詳細は EXTENSIONS.md）。
 `{action: "pass" | "block" | "panel"}` を返す（undefined・
 タイムアウト・例外・未知の action は pass。panel は自ページ
 ＝パネルを開く）。詳細は [EXTENSIONS.md](EXTENSIONS.md) 4 章。

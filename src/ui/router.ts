@@ -123,6 +123,49 @@ export function parseHash(hash: string): Route {
   return { tab: "chats", settingsTab: "basic" };
 }
 
+/** Room context inferred from the current route (for LIFF launches). */
+export interface RouteContext {
+  chatMid?: string;
+  squareMid?: string;
+  squareChatMid?: string;
+}
+
+const CHAT_MID_RE = /^[ucrt][A-Za-z0-9_-]+$/;
+const SQUARE_MID_RE = /^s[A-Za-z0-9_-]+$/;
+const SQUARE_CHAT_MID_RE = /^[mt][A-Za-z0-9_-]+$/;
+
+/**
+ * Infer the talk context from a route / hash, e.g.
+ * #/chats/c... -> {chatMid}, #/squares/s.../m... ->
+ * {squareMid, squareChatMid}, #/squares/m... -> {squareChatMid}.
+ * List/settings routes yield {}. This is how a LIFF launch gets
+ * its context: URI query values such as the poll LIFF's ?chatId=
+ * are encrypted, not mids, so they must never be used as context.
+ */
+export function routeContext(route: Route): RouteContext {
+  const context: RouteContext = {};
+  const chatMid = route.chatMid
+    ?? (route.noteScope?.kind === "group" ? route.noteScope.chatMid : undefined)
+    ?? route.albumChatMid;
+  if (chatMid && CHAT_MID_RE.test(chatMid)) context.chatMid = chatMid;
+  const squareMid = route.squareMid
+    ?? (route.noteScope?.kind === "square" ? route.noteScope.squareMid : undefined);
+  if (squareMid && SQUARE_MID_RE.test(squareMid)) context.squareMid = squareMid;
+  const squareChatMid = route.squareChatMid
+    ?? (route.noteScope?.kind === "square" ? route.noteScope.chatMid : undefined);
+  if (squareChatMid && SQUARE_CHAT_MID_RE.test(squareChatMid)) {
+    context.squareChatMid = squareChatMid;
+  }
+  return context;
+}
+
+/** routeContext for a hash string (defaults to the current hash). */
+export function currentRouteContext(
+  hash: string = typeof location !== "undefined" ? location.hash : "",
+): RouteContext {
+  return routeContext(parseHash(hash));
+}
+
 export function navigate(path: string): void {
   const target = path.startsWith("#") ? path : `#/${path.replace(/^\//, "")}`;
   if (location.hash === target) window.dispatchEvent(new HashChangeEvent("hashchange"));

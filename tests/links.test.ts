@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   handleLink, normalizePastedLineLink, resolveLink, setUriHookRunner,
@@ -399,16 +400,20 @@ describe("handleLink with a beforeOpenUri runner", () => {
   afterEach(() => {
     setUriHookRunner(null);
     vi.unstubAllGlobals();
+    location.hash = "";
   });
 
   const runner = (
     verdict: "pass" | "block" | "panel", hasHooks = true,
-  ): UriHookRunner & { calls: [string, string][] } => {
-    const calls: [string, string][] = [];
+  ): UriHookRunner & { calls: [string, string, unknown][] } => {
+    const calls: [string, string, unknown][] = [];
     return {
       calls,
       hasUriHooks: () => hasHooks,
-      beforeOpenUri: async (uri, kind) => { calls.push([uri, kind]); return verdict; },
+      beforeOpenUri: async (uri, kind, context) => {
+        calls.push([uri, kind, context]);
+        return verdict;
+      },
     };
   };
 
@@ -434,7 +439,7 @@ describe("handleLink with a beforeOpenUri runner", () => {
     setUriHookRunner(r);
     const notices: string[] = [];
     await handleLink("line://pay/transfer", (t) => notices.push(t));
-    expect(r.calls).toEqual([["line://pay/transfer", "line"]]);
+    expect(r.calls).toEqual([["line://pay/transfer", "line", {}]]);
     expect(notices).toHaveLength(1);
   });
 
@@ -444,7 +449,7 @@ describe("handleLink with a beforeOpenUri runner", () => {
       setUriHookRunner(r);
       const notices: string[] = [];
       await handleLink("https://line.me/R/pay/transfer", (t) => notices.push(t));
-      expect(r.calls).toEqual([["https://line.me/R/pay/transfer", "lineMe"]]);
+      expect(r.calls).toEqual([["https://line.me/R/pay/transfer", "lineMe", {}]]);
       expect(notices).toHaveLength(0);
     }
   });
@@ -458,6 +463,26 @@ describe("handleLink with a beforeOpenUri runner", () => {
     expect(result).toBeUndefined();
     expect(r.calls).toHaveLength(0);
     expect(open).toHaveBeenCalledWith("https://example.com/", "_blank", "noopener,noreferrer");
+  });
+
+  it("context is inferred from the current route, not the URI query", async () => {
+    const r = runner("panel");
+    setUriHookRunner(r);
+    // Poll LIFF permanent link opened inside a Square chat: the
+    // ?chatId= value is encrypted, so context must come from the
+    // route (#/squares/s.../m...), never from the query.
+    location.hash = "#/squares/s-hobby/m-hobby-talk";
+    await handleLink(
+      "https://liff.line.me/1477715170-Pl2JnXpR/view/456?chatId=ENCRYPTED",
+    );
+    expect(r.calls).toEqual([[
+      "https://liff.line.me/1477715170-Pl2JnXpR/view/456?chatId=ENCRYPTED",
+      "liff",
+      { squareMid: "s-hobby", squareChatMid: "m-hobby-talk" },
+    ]]);
+    location.hash = "#/chats/c-group-dev";
+    await handleLink("line://app/1477715170-Pl2JnXpR?chatId=ENCRYPTED");
+    expect(r.calls[1][2]).toEqual({ chatMid: "c-group-dev" });
   });
 
   it("a throwing runner falls through to default handling (pass)", async () => {

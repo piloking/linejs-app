@@ -4,7 +4,9 @@ import {
   noteNewPath,
   notePath,
   notesPath,
+  currentRouteContext,
   parseHash,
+  routeContext,
   squareChatPath,
   squarePath,
   squareCoverPath,
@@ -98,5 +100,38 @@ describe("router: note routes", () => {
       settingsTab: "connection",
     });
     expect(parseHash("")).toMatchObject({ tab: "chats" });
+  });
+});
+
+describe("router: routeContext inference", () => {
+  it("infers chatMid from #/chats/c... and #/friends/u...", () => {
+    expect(currentRouteContext("#/chats/c0123456789abcdef0123456789abcdef"))
+      .toEqual({ chatMid: "c0123456789abcdef0123456789abcdef" });
+    expect(currentRouteContext("#/friends/u-aoi")).toEqual({ chatMid: "u-aoi" });
+  });
+
+  it("infers squareMid + squareChatMid from #/squares/s.../m...", () => {
+    expect(currentRouteContext("#/squares/s-hobby/m-hobby-talk"))
+      .toEqual({ squareMid: "s-hobby", squareChatMid: "m-hobby-talk" });
+    expect(currentRouteContext(
+      "#/squares/m0123456789abcdef0123456789abcdef",
+    )).toEqual({ squareChatMid: "m0123456789abcdef0123456789abcdef" });
+  });
+
+  it("yields {} outside a talk and for non-mid segments", () => {
+    expect(currentRouteContext("#/chats")).toEqual({});
+    expect(currentRouteContext("#/squares")).toEqual({});
+    expect(currentRouteContext("#/squares/create")).toEqual({});
+    expect(currentRouteContext("#/settings/basic")).toEqual({});
+    expect(routeContext(parseHash("#/chats/not-a-mid"))).toEqual({});
+  });
+
+  it("infers from note / album routes", () => {
+    expect(currentRouteContext("#/notes/group/c-group-dev"))
+      .toEqual({ chatMid: "c-group-dev" });
+    expect(currentRouteContext("#/notes/square/s-hobby/m-hobby-talk"))
+      .toEqual({ squareMid: "s-hobby", squareChatMid: "m-hobby-talk" });
+    expect(currentRouteContext("#/albums/c-group-dev"))
+      .toEqual({ chatMid: "c-group-dev" });
   });
 });

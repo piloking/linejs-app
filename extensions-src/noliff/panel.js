@@ -88,8 +88,10 @@ lineext.on("tab.clicked", async () => {
 // 対象形式: line://app/<liffId> / liff://app/<liffId> /
 //           (https://)line.me/R/app/<liffId> /
 //           (https://)liff.line.me/<liffId>（miniapp.line.me 含む。
-//           /view/<pollId>?chatId=... 等のパス・クエリ付きも捕捉し、
-//           pollId・chatId 等は applyHook で入力欄へ反映する）
+//           /view/<pollId>?chatId=... 等のパス・クエリ付きも捕捉する。
+//           ?chatId= は暗号化済みの値で chatMid ではないため使わない。
+//           文脈は本体が現在ルート（#/chats/c...、#/squares/s.../m...）
+//           から推測して payload.context で渡す）
 // Squareメインは to=squareCover 等のクエリ付きも含め捕捉する。
 const HOOK_RE = new RegExp(
   "^(?:line://app/|liff://app/|(?:https?://)?line\\.me/R/app/|(?:https?://)?(?:liff|miniapp)\\.line\\.me/)" +
@@ -102,7 +104,8 @@ function applyHook(hook) {
   showTab(hook.tab);
   const note = $("hooked");
   note.hidden = false;
-  note.textContent = `LIFF起動を捕捉しました: ${hook.uri}`;
+  // クエリ（暗号化chatId等）は表示しない。
+  note.textContent = `LIFF起動を捕捉しました: ${hook.uri.split(/[?#]/)[0]}`;
   // URI中の pollId / 文脈mid / 検索キーワードがあれば入力欄へ反映する。
   let params;
   try {
@@ -113,12 +116,18 @@ function applyHook(hook) {
   const pollId = params.get("pollId") || params.get("pollid")
     || (hook.uri.match(/\/view\/([A-Za-z0-9_-]+)/) || [])[1];
   if (pollId) $("pollId").value = pollId;
-  const chatMid = params.get("chatMid") || params.get("chatId");
-  if (chatMid) $("chatMid").value = chatMid;
-  const squareChatMid = params.get("squareChatMid") || params.get("squareChatId");
-  if (squareChatMid) $("squareChatMid").value = squareChatMid;
-  const squareMid = params.get("squareMid") || params.get("squareId");
-  if (squareMid) $("squareMid").value = squareMid;
+  // 文脈は現在ルート由来の payload.context が正。URIクエリの
+  // chatId / squareChatId / squareId は暗号化済みの値でmidでは
+  // ないため使わない。明示の *Mid パラメータだけ、ルート推測が
+  // 無い場合の補助として受ける。前回の部屋の文脈が残らないよう
+  // 投票タブでは毎回上書きする（推測なしなら空）。
+  if (hook.tab === "poll") {
+    const context = hook.context || {};
+    $("chatMid").value = context.chatMid || params.get("chatMid") || "";
+    $("squareChatMid").value = context.squareChatMid
+      || params.get("squareChatMid") || "";
+    $("squareMid").value = context.squareMid || params.get("squareMid") || "";
+  }
   const keyword = params.get("keyword") || params.get("query") || params.get("q");
   if (keyword) $("search-keyword").value = keyword;
 }
@@ -129,7 +138,13 @@ lineext.hook("beforeOpenUri", (payload) => {
     : String((payload && (payload.uri || payload.url)) || "");
   const match = HOOK_RE.exec(uri);
   if (!match) return { action: "pass" };
-  pendingHook = { uri, tab: match[1] === POLL_LIFF_ID ? "poll" : "search" };
+  const context = payload && typeof payload === "object"
+    ? payload.context : undefined;
+  pendingHook = {
+    uri,
+    tab: match[1] === POLL_LIFF_ID ? "poll" : "search",
+    context: context && typeof context === "object" ? context : undefined,
+  };
   // 既にパネルが開いていれば即時反映する（閉じていれば panel.opened で）。
   applyHook(pendingHook);
   return { action: "panel" };
