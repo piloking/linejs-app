@@ -51,6 +51,8 @@ import type {
   SendOptions,
   SessionState,
   SquareChatDto,
+  SquareCreateInput,
+  SquareCreateResult,
   SquareDto,
   SquareJoinPreview,
   StickerPackageDto,
@@ -94,6 +96,8 @@ import {
   restoreSquareSync,
   squareBotEventOf,
   squareSyncStateFromRecords,
+  upsertJoinedSquare,
+  upsertJoinedSquareChat,
   type SquareSyncState,
 } from "./square-sync";
 import {
@@ -2578,6 +2582,25 @@ export class LinejsBackend implements LineBackend {
    * Pin/unpin an open chat: local only (SquareChat has no server
    * pin concept), persisted in DB meta so it survives reload.
    */
+  async renameChat(chatMid: string, name: string): Promise<void> {
+    const base = this.#requireReady();
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("グループ名を入力してください");
+    await base.talk.updateChat({
+      request: {
+        reqSeq: await base.getReqseq(),
+        chat: { chatMid, chatName: trimmed },
+        updatedAttribute: "NAME",
+      },
+    }).catch(throwThriftReason);
+    const db = await this.#ensureDbReady();
+    const chat = await db.getChat(chatMid);
+    if (chat) {
+      await db.putChat({ ...chat, name: trimmed, updatedAt: Date.now() });
+    }
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
   async setSquareChatPinned(
     squareChatMid: string,
     pinned: boolean,
@@ -3496,6 +3519,31 @@ export class LinejsBackend implements LineBackend {
       myMembershipState: squareMembershipStateName(
         found.myMembership?.membershipState,
       ),
+      description: square.desc || undefined,
+      pictureUrl: obsHashUrl(square.profileImageObsHash),
+      memberCount: found.squareStatus?.memberCount,
+      noteCount: found.noteStatus?.noteCount,
+      squareChatName: found.chat?.name || undefined,
+    };
+  }
+
+  async getSquareCover(squareMid: string): Promise<SquareJoinPreview> {
+    const base = this.#requireReady();
+    const res = await base.square.getSquare({ squareMid })
+      .catch(throwThriftReason);
+    const square = res.square;
+    if (!square?.mid) throw new Error("オープンチャットが見つかりません");
+    const type = squareJoinMethodType(square.joinMethod?.type);
+    return {
+      squareMid: square.mid,
+      squareName: square.name || undefined,
+      joinMethod: { type },
+      adultOnly: booleanStateValue(square.adultOnly),
+      myMembershipState: "JOINED",
+      description: square.desc || undefined,
+      pictureUrl: obsHashUrl(square.profileImageObsHash),
+      memberCount: res.squareStatus?.memberCount,
+      noteCount: res.noteStatus?.noteCount,
     };
   }
 
@@ -3580,6 +3628,7 @@ export class LinejsBackend implements LineBackend {
     // the lists then. An unreported state keeps the legacy
     // joined treatment (NONE/CODE responses may omit it).
     if (!membershipState || membershipState === "JOINED") {
+      await this.#ensureSquareSync().catch(() => {});
       if (joined.squareMember?.squareMemberMid) {
         this.#squareSync.selfMember.set(
           squareMid,
@@ -3589,14 +3638,16 @@ export class LinejsBackend implements LineBackend {
       // Fold the joined Square/chat into sync state + DB so the
       // lists show it without waiting for fetchMyEvents.
       if (joined.square ?? found.square) {
-        applyFetchedSquare(
+        upsertJoinedSquare(
           this.#squareSync,
           (joined.square ?? found.square)!,
           joined.squareStatus?.memberCount ?? found.squareStatus?.memberCount,
         );
       }
       if (joined.squareChat) {
-        applyFetchedSquareChat(this.#squareSync, joined.squareChat);
+        upsertJoinedSquareChat(this.#squareSync, joined.squareChat);
+      } else if (found.chat) {
+        upsertJoinedSquareChat(this.#squareSync, found.chat);
       }
       await this.#persistSquareSync().catch(() => {});
       if (joinedChatMid) {
@@ -3605,6 +3656,58 @@ export class LinejsBackend implements LineBackend {
       this.#emitSquareUpdated(squareMid);
     }
     return { squareMid, squareChatMid: joinedChatMid, membershipState };
+  }
+
+  /**
+   * Create an OpenChat via linejs SquareService.createSquare.
+   * octid (line://square/createSquare?octid=...) is a referral id
+   * with no field in CreateSquareRequest, so it is carried in the
+   * input but not sent (and never logged).
+   */
+  async createSquare(input: SquareCreateInput): Promise<SquareCreateResult> {
+    const base = this.#requireReady();
+    const name = input.name.trim();
+    const displayName = input.displayName.trim();
+    if (!name) throw new Error("オープンチャット名を入力してください");
+    if (!displayName) throw new Error("表示名を入力してください");
+    if (input.joinMethodType === "CODE") {
+      throw new Error("コード制での作成は未対応です（参加コードを設定できません）");
+    }
+    let created;
+    try {
+      created = await base.square.createSquare({
+        squareName: name,
+        displayName,
+        description: input.description?.trim() || undefined,
+        searchable: input.searchable ?? false,
+        squareJoinMethodType: input.joinMethodType ?? "NONE",
+      });
+    } catch (e) {
+      throwThriftReason(e);
+    }
+    const squareMid = created.square?.mid;
+    if (!squareMid) throw new Error("作成結果にオープンチャットが含まれていません");
+    // Load/bootstrap sync state before folding, or the persist
+    // below is skipped and a later bootstrap overwrites the new
+    // Square/chat out of the list.
+    await this.#ensureSquareSync().catch(() => {});
+    const squareChatMid = created.squareChat?.squareChatMid;
+    if (created.creator?.squareMemberMid) {
+      await this.#persistSquareMember(created.creator);
+      this.#squareSync.selfMember.set(squareMid, created.creator.squareMemberMid);
+    }
+    upsertJoinedSquare(
+      this.#squareSync,
+      created.square,
+      created.status?.memberCount,
+    );
+    if (created.squareChat) {
+      upsertJoinedSquareChat(this.#squareSync, created.squareChat);
+    }
+    await this.#persistSquareSync().catch(() => {});
+    if (squareChatMid) this.#emit({ type: "chat-updated", chatMid: squareChatMid });
+    this.#emitSquareUpdated(squareMid);
+    return { squareMid, squareChatMid };
   }
 
   /**

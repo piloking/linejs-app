@@ -13,7 +13,7 @@
 // with noopener; javascript:/data:/etc. never open. Flex
 // message/postback actions stay unsent (existing policy).
 
-import { navigate } from "./router";
+import { chatFocusPath, navigate, squareChatFocusPath, squareCoverPath, squareCreatePath } from "./router";
 import { tt } from "./format";
 
 export interface LiffLaunch {
@@ -108,18 +108,22 @@ function resolveLineUri(url: URL): LinkAction {
         const text = segments.slice(1).join("/") || param("text") || "";
         if (text) return { kind: "draft", text };
       }
+      if (a === "image") return notice("画像の共有はlinejs-appでは未対応です（送信は実行しません）");
+      if (a === "inAppCamera") return notice("カメラ撮影・送信はlinejs-appでは未対応です");
       return unsupported("共有・送信");
     }
     case "share": {
       const text = param("text") ?? param("link");
       if (text) return { kind: "draft", text };
-      return unsupported("共有");
+      return notice("テキスト以外の共有はlinejs-appでは未対応です（送信は実行しません）");
     }
     case "au":
     case "allowch":
     case "logincallback":
     case "botuseagreement":
-      return notice("認証・承認リンクはlinejs-appでは開きません");
+    case "jpki":
+    case "pnp":
+      return notice("認証・承認・同意リンクはlinejs-appでは開きません");
     case "app": {
       if (a && LIFF_ID_RE.test(a)) {
         const targetUri = param("target_uri");
@@ -146,28 +150,83 @@ function resolveLineUri(url: URL): LinkAction {
     case "premium":
     case "fin":
       return unsupported("決済・ウォレット");
-    case "home":
-    case "hometab":
+    case "home": {
+      if (a === "profile") {
+        return { kind: "route", path: "#/friends", notice: "VOOMプロフィールは未対応です。友だち一覧を開きました" };
+      }
+      return notice("ホーム/VOOMはlinejs-appでは未対応です");
+    }
+    case "hometab": {
+      if (a === "birthdaylist") {
+        return { kind: "route", path: "#/friends", notice: "誕生日リストは未対応です。友だち一覧を開きました" };
+      }
+      return notice("ホームタブ（VOOM/ライブ/予定）はlinejs-appでは未対応です");
+    }
     case "globalhome":
-      return unsupported("ホーム/VOOM");
+      return notice("占い等のホーム機能はlinejs-appでは未対応です");
     case "call":
-    case "calls":
+    case "calls": {
+      if (a === "contacts") {
+        return { kind: "route", path: "#/friends", notice: "通話は未対応です。友だち一覧を開きました" };
+      }
+      if (a === "recent") {
+        return { kind: "route", path: "#/chats", notice: "通話履歴は未対応です。トーク一覧を開きました" };
+      }
+      return notice("通話はlinejs-appでは未対応です");
+    }
     case "meeting":
+      return notice("ミーティングはlinejs-appでは未対応です");
     case "live":
-      return unsupported("通話・ライブ");
-    case "calendar":
-    case "moa":
-      return unsupported(host === "calendar" ? tt("access.chat.search.calendar", "カレンダー") : tt("chat.inputbar.msg.album", "アルバム"));
+      return notice("ライブ再生はlinejs-appでは未対応です");
+    case "calendar": {
+      const chatMid = param("chatMid") ?? param("homeId") ?? param("groupId");
+      if (a === "chat" && chatMid && MID_RE.test(chatMid)) {
+        return { kind: "route", path: `#/chats/${encodeURIComponent(chatMid)}`, notice: "カレンダーは未対応です。トークを開きました" };
+      }
+      return notice("カレンダーはlinejs-appでは未対応です");
+    }
+    case "moa": {
+      const chatMid = param("chatMid") ?? param("homeId") ?? param("groupId");
+      const albumId = param("albumId");
+      if (chatMid && MID_RE.test(chatMid)) {
+        const base = `#/albums/${encodeURIComponent(chatMid)}`;
+        return { kind: "route", path: albumId ? `${base}/${encodeURIComponent(albumId)}` : base };
+      }
+      return notice("アルバムの対象トークが特定できないため開けません");
+    }
     case "ai":
     case "ai_common":
     case "ai-friends":
     case "lineai":
-      return unsupported("LINE AI");
+      return notice("LINE AIはlinejs-appでは未対応です");
     case "oa":
     case "oc":
     case "lc":
-    case "oamessage":
-      return unsupported(tt("desktop.chatfolder.tab.officialaccounts", "公式アカウント"));
+    case "oamessage": {
+      const squareMid = param("squareMid");
+      if (host === "oc" && squareMid && SQUARE_MID_RE.test(squareMid)) {
+        return { kind: "route", path: `#/squares/${encodeURIComponent(squareMid)}` };
+      }
+      const mid = param("userMid") ?? param("homeId") ?? param("mid") ?? param("chatMid");
+      if (mid && MID_RE.test(mid)) {
+        return { kind: "route", path: `#/chats/${encodeURIComponent(mid)}` };
+      }
+      return notice("公式アカウントの対象が特定できないため開けません");
+    }
+    case "nearby":
+      return { kind: "route", path: "#/addFriend", notice: "近くの友だちは未対応です。友だち追加を開きました" };
+    case "birthdaylist":
+      return { kind: "route", path: "#/friends", notice: "誕生日リストは未対応です。友だち一覧を開きました" };
+    case "manualrepair":
+      return { kind: "route", path: "#/settings/debug", notice: "手動修復は実行しません。デバッグ画面を開きました" };
+    case "newssearch":
+      return notice("ニュース検索はlinejs-appでは未対応です");
+    case "servicelist":
+      return notice("サービス一覧はlinejs-appでは未対応です");
+    case "browserhistory":
+      return notice("ブラウザ履歴はlinejs-appでは未対応です");
+    case "registration":
+      return { kind: "route", path: "#/chats", notice: "登録手続はlinejs-appでは実行しません" };
     case "friend":
       return { kind: "route", path: "#/friends" };
     case "chat":
@@ -176,17 +235,37 @@ function resolveLineUri(url: URL): LinkAction {
       return { kind: "route", path: "#/settings/basic" };
     case "addfriend":
     case "addfriends":
-    case "friendrequests":
       return { kind: "route", path: "#/addFriend" };
+    case "friendrequests":
+      return { kind: "route", path: "#/addFriend", notice: "友だちリクエスト一覧は未対応です。友だち追加を開きました" };
     case "newchat":
-      return { kind: "route", path: "#/chats" };
+      return { kind: "route", path: "#/chats", notice: "新規トーク作成画面は未対応です。トーク一覧を開きました" };
     case "nv": {
-      switch (a) {
+      switch ((a ?? "").toLowerCase()) {
         case "friend": return { kind: "route", path: "#/friends" };
         case "chat": return { kind: "route", path: "#/chats" };
-        case "addFriends": return { kind: "route", path: "#/addFriend" };
+        case "chatmsg": {
+          // Message focus link: open the talk and scroll to +
+          // highlight the target message.
+          const chatId = param("chatId") ?? param("chatMid");
+          const messageId = param("messageId") ?? param("msgId");
+          if (chatId && MID_RE.test(chatId)) {
+            return { kind: "route", path: chatFocusPath(chatId, messageId ?? undefined) };
+          }
+          if (chatId && SQUARE_CHAT_MID_RE.test(chatId)) {
+            return { kind: "route", path: squareChatFocusPath(chatId, messageId ?? undefined) };
+          }
+          return notice("対象トークが特定できないためメッセージを開けません");
+        }
+        case "addfriends": return { kind: "route", path: "#/addFriend" };
         case "more": return { kind: "route", path: "#/settings/basic" };
-        case "call": return unsupported(tt("setting.tab.voip", "通話"));
+        case "account":
+          return { kind: "route", path: "#/friends", notice: "アカウント画面は未対応です。友だち一覧を開きました" };
+        case "call": return notice("通話はlinejs-appでは未対応です");
+        case "news": return notice("ニュースはlinejs-appでは未対応です");
+        case "wallet": return notice("ウォレットはlinejs-appでは開きません");
+        case "miniapphome":
+        case "minitab": return notice("ミニアプリ一覧はlinejs-appでは未対応です");
         default: return unsupported(`nv/${a ?? ""}`);
       }
     }
@@ -206,11 +285,14 @@ function resolveLineUri(url: URL): LinkAction {
         if (a === "g" && MID_RE.test(b)) {
           return { kind: "route", path: `#/chats/${encodeURIComponent(b)}` };
         }
-        // Invitation ticket: open the join confirmation dialog
-        // (preview -> 参加する). Never joins automatically.
+        // Invitation ticket: group opens the join confirmation
+        // dialog; open chat opens the native cover screen
+        // (preview -> 参加ボタン -> 参加ポップアップ). Neither
+        // joins automatically.
+        if (a === "g2") return { kind: "route", path: squareCoverPath(b) };
         return {
           kind: "invite",
-          launch: { inviteKind: a === "g" ? "group" : "square", ticket: b },
+          launch: { inviteKind: "group", ticket: b },
         };
       }
       return unsupported(tt("menu.menubar.friend.addFriend", "友だち追加"));
@@ -236,24 +318,68 @@ function resolveLineUri(url: URL): LinkAction {
           notice: "オープンチャット本体が特定できないためノートを開けません",
         };
       }
+      if (a === "createSquare" || a === "createsquare") {
+        // octid is a referral id carried into the create form /
+        // backend input (no wire field; never logged).
+        return { kind: "route", path: squareCreatePath(param("octid")) };
+      }
+      if (a === "join") {
+        const ticket = param("ticket");
+        if (ticket) {
+          // Native cover screen, same as ti/g2; never auto-joins.
+          return { kind: "route", path: squareCoverPath(ticket) };
+        }
+        if (param("emid")) {
+          return notice("この参加リンク（emid形式）はlinejs-appでは開けません");
+        }
+        return notice("参加リンクのチケットが無いため開けません");
+      }
       if (!a || a === "main" || a === "home") {
+        const squareMid = param("squareMid") ?? param("homeId");
+        if (squareMid && SQUARE_MID_RE.test(squareMid)) {
+          if (chatMid && SQUARE_CHAT_MID_RE.test(chatMid)) {
+            return {
+              kind: "route",
+              path: `#/squares/${encodeURIComponent(squareMid)}/${encodeURIComponent(chatMid)}`,
+            };
+          }
+          return { kind: "route", path: `#/squares/${encodeURIComponent(squareMid)}` };
+        }
         return { kind: "route", path: "#/squares" };
       }
-      // join / createSquare / livetalk / report / summary: joining a
-      // Square from a sender link must not happen implicitly.
+      if (a === "livetalk") return notice("ボイストークはlinejs-appでは未対応です");
+      if (a === "report" || (a === "summary" && b === "report")) {
+        return notice("通報はlinejs-appでは未対応です（送信は実行しません）");
+      }
+      if (a === "summary") return notice("オープンチャットの要約はlinejs-appでは未対応です");
       return unsupported(`オープンチャット（${a}）`);
     }
     case "group": {
-      const homeId = param("homeId") ?? param("groupId") ?? b;
-      if (a === "posts" && homeId && MID_RE.test(homeId)) {
-        const postId = param("postId") ?? param("noteId");
-        const base = `#/notes/group/${encodeURIComponent(homeId)}`;
-        return { kind: "route", path: postId ? `${base}/${encodeURIComponent(postId)}` : base };
+      if (a === "create") return notice("グループ作成はlinejs-appでは未対応です");
+      const homeId = param("homeId") ?? param("groupId") ?? param("chatMid") ?? b;
+      if (homeId && MID_RE.test(homeId)) {
+        if (a === "posts") {
+          const postId = param("postId") ?? param("noteId");
+          const base = `#/notes/group/${encodeURIComponent(homeId)}`;
+          return { kind: "route", path: postId ? `${base}/${encodeURIComponent(postId)}` : base };
+        }
+        if (a === "albums" || a === "album") {
+          const albumId = param("albumId");
+          const base = `#/albums/${encodeURIComponent(homeId)}`;
+          return { kind: "route", path: albumId ? `${base}/${encodeURIComponent(albumId)}` : base };
+        }
+        if (a === "member" || a === "invitationlist") {
+          return {
+            kind: "route",
+            path: `#/chats/${encodeURIComponent(homeId)}`,
+            notice: "メンバー・招待中はトーク画面のメニューから確認できます",
+          };
+        }
+        if (a === "home" || !a) {
+          return { kind: "route", path: `#/chats/${encodeURIComponent(homeId)}` };
+        }
       }
-      if ((a === "home" || a === "member" || !a) && homeId && MID_RE.test(homeId)) {
-        return { kind: "route", path: `#/chats/${encodeURIComponent(homeId)}` };
-      }
-      return unsupported("グループホーム");
+      return notice("グループの対象が特定できないため開けません");
     }
     case "ch": {
       const userMid = param("userMid");
@@ -264,7 +390,7 @@ function resolveLineUri(url: URL): LinkAction {
       if (homeId && MID_RE.test(homeId)) {
         return { kind: "route", path: `#/chats/${encodeURIComponent(homeId)}` };
       }
-      return unsupported("チャネルホーム");
+      return notice("チャネルの対象が特定できないため開けません");
     }
     case "sticker":
     case "shop": {
@@ -273,10 +399,11 @@ function resolveLineUri(url: URL): LinkAction {
         // Official web shop page; user-initiated https navigation.
         return { kind: "external", href: `https://line.me/S/sticker/${id}` };
       }
-      return unsupported(tt("sticker.btn.openWebStore", "スタンプショップ"));
+      if (a === "download") return notice("スタンプのダウンロードは自動実行しません");
+      return notice("スタンプ/着せかえショップはlinejs-appでは未対応です");
     }
     case "emoji":
-      return unsupported("絵文字ショップ");
+      return notice("絵文字ショップはlinejs-appでは未対応です");
     default:
       return unsupported(`line://${host}`);
   }
@@ -332,6 +459,19 @@ export function resolveLink(raw: string): LinkAction {
   }
   if (protocol !== "http:" && protocol !== "https:") {
     return notice("このリンクは開けません（http/https/line/liff以外）");
+  }
+  // Auth/account https entrances and short URLs whose destination
+  // cannot be verified are never opened from a message/Flex link.
+  if (
+    url.hostname === "access.line.me" ||
+    url.hostname === "business-account.line.me" ||
+    url.hostname === "touch.line.me" ||
+    url.hostname === "oa-membership.line-apps.com"
+  ) {
+    return notice("認証・アカウントリンクはlinejs-appでは開きません");
+  }
+  if (url.hostname === "lin.ee" || url.hostname === "u.lin.ee") {
+    return notice("短縮URLは遷移先を確認できないためlinejs-appでは開きません");
   }
   // line.me app links normalize to the internal line:// form
   // (survey: line.me/R/*, /S/sticker/*, /S/shop/*, /ti/p|g|g2/*).

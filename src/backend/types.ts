@@ -100,6 +100,8 @@ export interface ChatDto {
   type: "user" | "group" | "room";
   name: string;
   pictureUrl?: string;
+  /** Group cover background image, when known. */
+  backgroundUrl?: string;
   memberCount?: number;
   unreadCount: number;
   /**
@@ -362,6 +364,35 @@ export function applyChatSort(chats: ChatDto[], mode: ChatSortMode): ChatDto[] {
 
 export interface SquareDto { mid: string; name: string; pictureUrl?: string; memberCount?: number }
 
+/** Input for creating an OpenChat (SquareService.createSquare). */
+export interface SquareCreateInput {
+  /** Square (OpenChat) name. */
+  name: string;
+  /** Creator's display name inside the Square (max 20 chars). */
+  displayName: string;
+  description?: string;
+  /** Searchable from OpenChat search. Default false. */
+  searchable?: boolean;
+  /**
+   * Join method. CODE needs a code value the linejs createSquare
+   * wrapper cannot carry yet, so the UI only offers NONE/APPROVAL.
+   */
+  joinMethodType?: "NONE" | "APPROVAL" | "CODE";
+  /**
+   * Referral id carried from line://square/createSquare?octid=...
+   * (APK: referral/tracking only, SQUARE-BOT-LIFF.md). There is no
+   * octid field in CreateSquareRequest, so it is preserved through
+   * the route/UI/backend input but not sent on the wire. Never log
+   * its value.
+   */
+  octid?: string;
+}
+
+export interface SquareCreateResult {
+  squareMid: string;
+  squareChatMid?: string;
+}
+
 /**
  * Pre-join preview of a Square invitation ticket
  * (findSquareByInvitationTicket; PROFILE-SQUARE-ADMIN.md §8).
@@ -383,6 +414,12 @@ export interface SquareJoinPreview {
   };
   adultOnly?: boolean;
   myMembershipState?: string;
+  /** Cover fields from the thrift Square (native cover screen). */
+  description?: string;
+  pictureUrl?: string;
+  memberCount?: number;
+  noteCount?: number;
+  squareChatName?: string;
 }
 export interface SquareChatDto {
   mid: string;
@@ -743,6 +780,8 @@ export interface LineBackend {
   refreshContactOnOpen?(mid: string): void;
   /** Pin/unpin a talk chat (server favorite state). */
   setChatPinned?(chatMid: string, pinned: boolean): Promise<void>;
+  /** Rename a group/room chat (updateChat NAME). */
+  renameChat?(chatMid: string, name: string): Promise<void>;
   /** Pin/unpin an open chat (local only; no server concept). */
   setSquareChatPinned?(squareChatMid: string, pinned: boolean): Promise<void>;
   listMessages(chatMid: string, cursor?: string): Promise<MessagePage>;
@@ -840,6 +879,10 @@ export interface LineBackend {
     displayName: string,
     options?: { approvalMessage?: string; joinCode?: string },
   ): Promise<{ squareMid: string; squareChatMid?: string; membershipState?: string }>;
+  /** Cover data for a joined Square (SquareService.getSquare). */
+  getSquareCover?(squareMid: string): Promise<SquareJoinPreview>;
+  /** Create a new OpenChat (SquareService.createSquare via linejs). */
+  createSquare?(input: SquareCreateInput): Promise<SquareCreateResult>;
   /**
    * LIFF scheme for the "recently left members" webview
    * (config function.square.left_square_members_webview.scheme),

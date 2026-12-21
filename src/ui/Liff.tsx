@@ -46,7 +46,7 @@ import {
 } from "../backend/types";
 import { isExtensionRuntime } from "../state/runtime";
 import { loadSettings, loadUi } from "../state/settings";
-import { resolveLink, type LiffLaunch } from "./links";
+import { handleLink, resolveLink, type LiffLaunch } from "./links";
 import { PopupShell, Spinner } from "./components";
 import { errText, tt } from "./format";
 
@@ -192,6 +192,7 @@ export function LiffOverlay({
   launch,
   chatMid,
   onClose,
+  onNotice,
   extensionOverride,
   autoIssue,
 }: {
@@ -201,6 +202,8 @@ export function LiffOverlay({
    * outside a talk = none context (APK majority, LIFF-CONTEXT.md). */
   chatMid?: string;
   onClose: () => void;
+  /** Notice sink for line:// navigations that do not execute. */
+  onNotice?: (text: string) => void;
   /** Test hook: force extension/bookmarklet form. App never passes it. */
   extensionOverride?: boolean;
   /** Extension-requested open: approval already happened in the
@@ -443,6 +446,26 @@ export function LiffOverlay({
     return true;
   };
 
+  /**
+   * Handle a line:// navigation relayed by the bridge (or an
+   * openWindow with a line:// URL) through the app link handler.
+   * LIFF launches stay in the overlay (handleLiffNavigate); notices
+   * keep the LIFF open and surface the reason; everything else
+   * (in-app route, invite confirmation, draft, external shop page)
+   * closes the overlay first, then executes.
+   */
+  const handleLineNavigate = (url: string): boolean => {
+    const action = resolveLink(url);
+    if (action.kind === "liff") return handleLiffNavigate(url);
+    if (action.kind === "notice") {
+      onNotice?.(action.message);
+      return true;
+    }
+    close();
+    handleLink(url, onNotice);
+    return true;
+  };
+
   // Bridge host: answer window._liff calls relayed by liff-bridge.js.
   useEffect(() => {
     if (phase.name !== "open") return;
@@ -493,10 +516,14 @@ export function LiffOverlay({
         );
         return;
       }
-      if (data.type === "liff-navigate") {
-        // In-iframe liff:// navigation intercepted by the bridge.
-        // Origin/source were validated above, same as bridge calls.
-        if (typeof data.url === "string") handleLiffNavigate(data.url);
+      if (data.type === "liff-navigate" || data.type === "line-navigate") {
+        // In-iframe liff:// / line:// navigation intercepted by
+        // the bridge. Origin/source were validated above, same as
+        // bridge calls.
+        if (typeof data.url === "string") {
+          if (data.type === "line-navigate") handleLineNavigate(data.url);
+          else handleLiffNavigate(data.url);
+        }
         return;
       }
       if (data.type !== "call" || !data.apiName) return;
@@ -522,12 +549,15 @@ export function LiffOverlay({
           return;
         case "openWindow": {
           const url = typeof data.params?.url === "string" ? data.params.url : "";
-          if (/^liff:\/\//i.test(url.trim())) {
-            // Same path as an intercepted liff:// navigation
-            // (same liffId ignored, different liffId restarts);
-            // no external-browser confirmation. Respond before a
-            // restart re-renders/unmounts this iframe.
-            const handled = handleLiffNavigate(url.trim());
+          if (/^(?:liff|lineb?):\/\//i.test(url.trim())) {
+            // Same path as an intercepted liff:// / line://
+            // navigation (same liffId ignored, different liffId
+            // restarts, line:// runs the app link handler); no
+            // external-browser confirmation. Respond before a
+            // restart/close re-renders/unmounts this iframe.
+            const handled = /^lineb?:\/\//i.test(url.trim())
+              ? handleLineNavigate(url.trim())
+              : handleLiffNavigate(url.trim());
             respond(apiName, callbackId, {}, handled ? undefined : unsupported(apiName));
             return;
           }

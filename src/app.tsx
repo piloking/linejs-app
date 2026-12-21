@@ -20,6 +20,8 @@ import { AddFriend, ChatsList, FriendsList } from "./ui/Lists";
 import { Icon, type IconName } from "./ui/icons";
 import { TalkRoom, type IncomingEvent } from "./ui/TalkRoom";
 import { SquareRoom, SquaresList } from "./ui/Square";
+import { SquareCreatePage } from "./ui/SquareCreate";
+import { SquareCoverPage } from "./ui/SquareCover";
 import { NotesPage } from "./ui/Notes";
 import { AlbumsPage } from "./ui/Albums";
 import { Settings } from "./ui/Settings";
@@ -558,6 +560,22 @@ export function App({ backend }: { backend: LineBackend }) {
       setSquareChats((prev) => prev ?? []);
     }
   }, [backend]);
+
+  // A Square chat route whose chat is not in the loaded list yet
+  // (just created/joined, sync still landing): reload the list a
+  // few times instead of sticking on "見つかりません".
+  const squareChatRetryRef = useRef<{ mid: string; tries: number }>({ mid: "", tries: 0 });
+  useEffect(() => {
+    const mid = route.squareChatMid;
+    if (!mid || !squareChats || squareChats.some((c) => c.mid === mid)) return;
+    if (squareChatRetryRef.current.mid !== mid) {
+      squareChatRetryRef.current = { mid, tries: 0 };
+    }
+    if (squareChatRetryRef.current.tries >= 5) return;
+    squareChatRetryRef.current.tries++;
+    const timer = setTimeout(() => void loadSquares(), 1200);
+    return () => clearTimeout(timer);
+  }, [route.squareChatMid, squareChats, loadSquares]);
 
   // Startup: restore session.
   useEffect(() => {
@@ -1254,7 +1272,23 @@ export function App({ backend }: { backend: LineBackend }) {
             {route.tab === "addFriend" && (
               <AddFriend />
             )}
-            {route.tab === "squares" && route.squareChatMid ? (
+            {route.tab === "squares" && route.squareView === "cover" &&
+            route.squareCoverTicket && profile ? (
+              <SquareCoverPage
+                key={route.squareCoverTicket}
+                backend={backend}
+                profile={profile}
+                ticket={route.squareCoverTicket}
+                onJoined={() => void loadSquares()}
+              />
+            ) : route.tab === "squares" && route.squareView === "create" && profile ? (
+              <SquareCreatePage
+                backend={backend}
+                profile={profile}
+                octid={route.squareCreateOctid}
+                onCreated={() => void loadSquares()}
+              />
+            ) : route.tab === "squares" && route.squareChatMid ? (
               activeSquareChat ? (
                 <SquareRoom
                   key={route.squareChatMid}
@@ -1271,6 +1305,7 @@ export function App({ backend }: { backend: LineBackend }) {
                   extHost={extHost}
                   extTick={extTick}
                   nameOverrides={nameOverrides}
+                  focusMessageId={route.focusMessageId}
                 />
               ) : (
                 <div class="room-placeholder">
@@ -1305,6 +1340,7 @@ export function App({ backend }: { backend: LineBackend }) {
                 extHost={extHost}
                 extTick={extTick}
                 nameOverrides={nameOverrides}
+                focusMessageId={route.focusMessageId}
               />
             ) : (
               route.tab !== "addFriend" && (
@@ -1354,6 +1390,11 @@ export function App({ backend }: { backend: LineBackend }) {
           chatMid={liffLaunch.chatMid}
           autoIssue={liffLaunch.autoIssue}
           onClose={() => setLiffLaunch(null)}
+          onNotice={(text) => {
+            const id = ++toastSeqRef.current;
+            setToasts((prev) => [...prev.slice(-4), { id, text, extName: "LIFF" }]);
+            setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4500);
+          }}
         />
       )}
     </div>

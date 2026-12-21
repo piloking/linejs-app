@@ -23,6 +23,8 @@ import { navigate, notePath, notesPath } from "./router";
 import type { NoteScope } from "../backend/types";
 import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
 import { Icon, useThemeImages } from "./icons";
+import { SquareCoverOverlay } from "./SquareCover";
+import { GroupCoverOverlay } from "./GroupCover";
 import { ReactionIcons, ReactionImage, ReactionListPopup, STANDARD_REACTIONS } from "./reactions";
 import { logScrollDebug, useVirtualList } from "./virtual";
 import { VirtualRows } from "./virtual-rows";
@@ -295,6 +297,8 @@ interface Props {
   extTick?: number;
   nameOverrides?: Map<string, string>;
   squareMid?: string;
+  /** nv/chatMsg focus target: scroll to + highlight on open. */
+  focusMessageId?: string;
 }
 
 
@@ -586,7 +590,7 @@ export function PaidReactionPicker({ packages, onPick }: {
   );
 }
 
-export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, onOpenAlbums, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides, squareMid }: Props) {
+export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, onOpenAlbums, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides, squareMid, focusMessageId }: Props) {
   const themeImages = useThemeImages();
   const [messages, setMessages] = useState<MessageDto[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
@@ -646,6 +650,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const announceSeqRef = useRef(0);
   const [memberList, setMemberList] = useState<UserDto[] | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
+  const [squareCoverOpen, setSquareCoverOpen] = useState(false);
+  const [groupCoverOpen, setGroupCoverOpen] = useState(false);
   const [mediaId, setMediaId] = useState<string | null>(null);
   // Long-message full-text popup (message id; body from messages).
   const [longTextFor, setLongTextFor] = useState<string | null>(null);
@@ -1385,6 +1391,29 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     return true;
   };
 
+  // nv/chatMsg focus: once history is in, jump to the target;
+  // page older history (bounded) until it appears.
+  const focusDoneRef = useRef<string | null>(null);
+  const focusPagesRef = useRef(0);
+  useEffect(() => {
+    if (!focusMessageId || !messages) return;
+    if (focusDoneRef.current === focusMessageId) return;
+    if (byId.has(focusMessageId)) {
+      focusDoneRef.current = focusMessageId;
+      stickBottomRef.current = false;
+      requestAnimationFrame(() => jumpToMessage(focusMessageId));
+      return;
+    }
+    if (cursor && !loadingOlder && focusPagesRef.current < 20) {
+      focusPagesRef.current++;
+      void loadOlder();
+    } else if (!cursor && !loadingOlder) {
+      focusDoneRef.current = focusMessageId;
+      setNotice("対象メッセージが見つかりませんでした");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMessageId, messages, byId, cursor, loadingOlder]);
+
   const returnFromJump = () => {
     const target = jumpStack[jumpStack.length - 1];
     if (!target) return;
@@ -1859,7 +1888,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             class="room-name-button button-name"
             aria-label={chat?.type === "user" || kind === "square" && !chat?.memberCount ? `${title}のプロフィール` : `${title}のメンバー`}
             onClick={() => {
-              if (chat?.type === "user") setProfileUser(userOf(chatMid));
+              if (kind === "square" && squareMid) setSquareCoverOpen(true);
+              else if (chat?.type === "user") setProfileUser(userOf(chatMid));
+              else if (chat && (chat.type === "group" || chat.type === "room")) setGroupCoverOpen(true);
               else void openMembers();
             }}
           >
@@ -2293,7 +2324,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           return (
             <div key={first.id} ref={virtual.measureRef(first.id)} class="virtual-item" data-message-id={first.id} data-mid={m.fromMid}>
               {showDate && <div class="date-separator date-wrap"><span class="date">{formatDateLabel(first.createdAt)}</span></div>}
-              <div class={`msg-row message ${own ? "own reverse" : "other"} ${shaking ? (own ? "reply-shake reply-shake-left" : "reply-shake reply-shake-right") : ""}`} data-message-id={m.id} data-mid={m.fromMid}
+              <div class={`msg-row message ${own ? "own reverse" : "other"} ${shaking ? `msg-focus-highlight ${own ? "reply-shake reply-shake-left" : "reply-shake reply-shake-right"}` : ""}`} data-message-id={m.id} data-mid={m.fromMid}
                 onDblClick={(e: MouseEvent) => {
                   // Double-click starts a reply (official), except on the
                   // quote itself / profile / links / media action row.
@@ -2844,6 +2875,47 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         />
       )}
 
+      {squareCoverOpen && kind === "square" && squareMid && (
+        <SquareCoverOverlay
+          backend={backend}
+          squareMid={squareMid}
+          onClose={() => setSquareCoverOpen(false)}
+          onMembers={() => {
+            setSquareCoverOpen(false);
+            void openMembers();
+          }}
+          onNotes={onOpenNotes ? () => {
+            setSquareCoverOpen(false);
+            onOpenNotes();
+          } : undefined}
+          onTalk={() => setSquareCoverOpen(false)}
+        />
+      )}
+      {groupCoverOpen && chat && (chat.type === "group" || chat.type === "room") && (
+        <GroupCoverOverlay
+          backend={backend}
+          chat={chat}
+          members={memberList ?? members}
+          onClose={() => setGroupCoverOpen(false)}
+          onMembers={() => {
+            setGroupCoverOpen(false);
+            void openMembers();
+          }}
+          onNotes={onOpenNotes ? () => {
+            setGroupCoverOpen(false);
+            onOpenNotes();
+          } : undefined}
+          onAlbums={onOpenAlbums ? () => {
+            setGroupCoverOpen(false);
+            onOpenAlbums();
+          } : undefined}
+          onSettings={() => {
+            setGroupCoverOpen(false);
+            setAdminOpen("groupAdmin");
+          }}
+          onNotice={setNotice}
+        />
+      )}
       {profileUser && (
         <ProfileModal
           user={profileUser}
