@@ -170,6 +170,14 @@ export const SDK_SOURCE = `
       closePanel: () => call("ui.closePanel"),
       setTheme: (variables) => call("ui.setTheme", { variables }),
       clearTheme: () => call("ui.clearTheme"),
+      // Theme images (ui.themeImages scope): apply an official
+      // theme zip (theme.json + images/*.png) as a Blob, or set
+      // individual image slots ({slot: Blob}, PNG only; merged into
+      // the current package). clearThemeImages removes the whole
+      // package (zip colors + images). Resolves {name?, slots}.
+      applyThemeZip: (blob) => call("ui.applyThemeZip", { blob }),
+      setThemeImages: (images) => call("ui.setThemeImages", { images }),
+      clearThemeImages: () => call("ui.clearThemeImages"),
       setTabsVisibility: (visibility) => call("ui.setTabsVisibility", { visibility }),
       // Custom tab (ui.customTab scope): {id, label, iconUrl?(https)}.
       // Clicks arrive as "tab.clicked" events; a declared panel opens too.

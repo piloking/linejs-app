@@ -4,6 +4,12 @@
 <body>
   <h1>着せ替え</h1>
   <p class="muted">ローカルテーマのみ（LINEショップの着せ替えダウンロードには対応していません）。</p>
+  <h2>テーマZIP</h2>
+  <p class="muted">公式テーマZIP（theme.json + images/）を選択して適用します。</p>
+  <input type="file" id="zip" accept=".zip,application/zip">
+  <button id="zip-clear">テーマZIPを解除</button>
+  <p class="muted" id="zip-status"></p>
+  <h2>色プリセット</h2>
   <button id="random">ランダム適用</button>
   <button id="clear">デフォルトに戻す</button>
   <div id="list"></div>

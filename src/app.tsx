@@ -38,7 +38,13 @@ import {
   type ProfileModalUser,
 } from "./ui/components";
 import { errText, tt } from "./ui/format";
-import { ExtensionHost, type LiffApprovalInput } from "./extensions/host";
+import { ExtensionHost, type LiffApprovalInput, type ThemePackage } from "./extensions/host";
+import {
+  THEME_IMAGE_SLOTS,
+  sliceVariablesForSlots,
+  slotCssVars,
+  type ThemeImageSlot,
+} from "./theme/convert";
 import { LIFF_SCOPE_DESCRIPTIONS } from "./extensions/liff";
 import { isExtensionRuntime } from "./state/runtime";
 import { logEvent } from "./debug/log";
@@ -95,6 +101,11 @@ export function App({ backend }: { backend: LineBackend }) {
   const [nameOverrides, setNameOverrides] = useState<Map<string, string>>(new Map());
   const panelContainerRef = useRef<HTMLDivElement>(null);
   const themeByExtRef = useRef(new Map<string, Record<string, string>>());
+  // 着せ替えパッケージ（ui.themeImages）。ui.setTheme 変数より下の層。
+  const themePackageByExtRef = useRef(new Map<string, ThemePackage>());
+  const themeImageUrlBySlotRef = useRef(
+    new Map<ThemeImageSlot, { blob: Blob; url: string }>(),
+  );
   const tabsByExtRef = useRef(new Map<string, Record<string, boolean>>());
   const appliedThemeKeysRef = useRef(new Set<string>());
   const toastSeqRef = useRef(0);
@@ -220,15 +231,61 @@ export function App({ backend }: { backend: LineBackend }) {
       setToasts((prev) => [...prev.slice(-4), { id, text, extName }]);
       setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4500);
     };
+    // 優先順位: デフォルト（styles.css）＜ 着せ替えパッケージ
+    // （ui.applyThemeZip / ui.setThemeImages）＜ 拡張 ui.setTheme。
+    // 画像は --img-<slot> に blob: URL を入れ、存在するスロット一覧を
+    // documentElement の data-line-theme-images（空白区切り）に出す
+    // （CSS側は [data-line-theme-images~="bubble-own"] 等で判定できる）。
     const applyTheme = () => {
-      const merged: Record<string, string> = {};
-      for (const vars of themeByExtRef.current.values()) Object.assign(merged, vars);
       const rootEl = document.documentElement;
+      const packageImages = new Map<ThemeImageSlot, Blob>();
+      const merged: Record<string, string> = {};
+      for (const pkg of themePackageByExtRef.current.values()) {
+        Object.assign(merged, pkg.variables);
+        for (const [slot, blob] of Object.entries(pkg.images)) {
+          if (blob) packageImages.set(slot as ThemeImageSlot, blob);
+        }
+      }
+      Object.assign(merged, sliceVariablesForSlots(packageImages.keys()));
+      for (const vars of themeByExtRef.current.values()) Object.assign(merged, vars);
       for (const key of appliedThemeKeysRef.current) {
         if (!(key in merged)) rootEl.style.removeProperty(key);
       }
       for (const [key, value] of Object.entries(merged)) rootEl.style.setProperty(key, value);
       appliedThemeKeysRef.current = new Set(Object.keys(merged));
+      for (const slot of THEME_IMAGE_SLOTS) {
+        const blob = packageImages.get(slot);
+        const current = themeImageUrlBySlotRef.current.get(slot);
+        if (blob && current?.blob === blob) continue;
+        if (current) {
+          URL.revokeObjectURL(current.url);
+          themeImageUrlBySlotRef.current.delete(slot);
+          for (const cssVar of slotCssVars(slot)) rootEl.style.removeProperty(cssVar);
+        }
+        if (blob) {
+          const url = URL.createObjectURL(blob);
+          themeImageUrlBySlotRef.current.set(slot, { blob, url });
+          for (const cssVar of slotCssVars(slot)) {
+            rootEl.style.setProperty(cssVar, `url("${url}")`);
+          }
+        }
+      }
+      const activeSlots = THEME_IMAGE_SLOTS.filter((slot) => packageImages.has(slot));
+      if (activeSlots.length) {
+        // nav-addFriend はケバブ表記も併記し、どちらの ~= 判定でも当たるようにする。
+        const tokens = activeSlots.flatMap((slot) =>
+          slot === "nav-addFriend"
+            ? [slot, "nav-add-friend"]
+            : slot === "nav-addFriend-selected"
+              ? [slot, "nav-add-friend-selected"]
+              : [slot]);
+        rootEl.dataset.lineThemeImages = tokens.join(" ");
+        // styles.css / icons.tsx 側の判定用（icons の走査でも同じ値が入る）。
+        rootEl.dataset.themeImages = tokens.join(" ");
+      } else {
+        delete rootEl.dataset.lineThemeImages;
+        delete rootEl.dataset.themeImages;
+      }
     };
     const applyTabs = () => {
       const hidden = new Set<string>();
@@ -286,6 +343,11 @@ export function App({ backend }: { backend: LineBackend }) {
         applyTheme: (extId, variables) => {
           if (variables) themeByExtRef.current.set(extId, variables);
           else themeByExtRef.current.delete(extId);
+          applyTheme();
+        },
+        applyThemePackage: (extId, pkg) => {
+          if (pkg) themePackageByExtRef.current.set(extId, pkg);
+          else themePackageByExtRef.current.delete(extId);
           applyTheme();
         },
         applyTabsVisibility: (extId, visibility) => {
@@ -375,6 +437,19 @@ export function App({ backend }: { backend: LineBackend }) {
     return () => {
       unsubscribe();
       host.dispose();
+      // テーマ変数・画像blob URL・data属性を残さない。
+      const rootEl = document.documentElement;
+      for (const key of appliedThemeKeysRef.current) rootEl.style.removeProperty(key);
+      appliedThemeKeysRef.current = new Set();
+      for (const [slot, entry] of themeImageUrlBySlotRef.current) {
+        URL.revokeObjectURL(entry.url);
+        for (const cssVar of slotCssVars(slot)) rootEl.style.removeProperty(cssVar);
+      }
+      themeImageUrlBySlotRef.current.clear();
+      themeByExtRef.current.clear();
+      themePackageByExtRef.current.clear();
+      delete rootEl.dataset.lineThemeImages;
+      delete rootEl.dataset.themeImages;
       panelContainer.remove();
       if (panelContainerRef.current === panelContainer) panelContainerRef.current = null;
       setExtHost(null);

@@ -169,6 +169,7 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 | `ui.panel` | panel 表示 |
 | `ui.toast` / `ui.confirm` | トースト・確認ダイアログ表示 |
 | `ui.theme` | テーマ（CSS変数）適用 |
+| `ui.themeImages` | テーマ画像適用（公式テーマZIP／スロット別PNG） |
 | `ui.tabs` | タブ表示/非表示の変更（設定タブは隠せない） |
 | `ui.render` | メッセージ描画への装飾（バッジ・Markdown・表示名上書き） |
 | `clipboard.write` | クリップボード書き込み（テキスト/画像） |
@@ -260,6 +261,9 @@ lineext.ui.toast(text)
 lineext.ui.confirm({ title, body })        // -> boolean
 lineext.ui.openPanel() / closePanel()
 lineext.ui.setTheme(cssVariables) / clearTheme()      // ui.theme
+lineext.ui.applyThemeZip(zipBlob)                     // ui.themeImages。公式テーマZIP
+lineext.ui.setThemeImages({ "room-bg": pngBlob })     // ui.themeImages。スロット別PNG
+lineext.ui.clearThemeImages()                         // ui.themeImages
 lineext.ui.setTabsVisibility({ squares: false })      // ui.tabs
 
 // clipboard / network / notifications / assets
@@ -320,6 +324,32 @@ lineext.hook("displayName", ({ kind, mid, name }) => ({ name: "別名" }))
 - テーマ変数は `--[a-z][a-z0-9-]*` のみ、値に `url()` 等は不可。
   本体の CSS 変数（`--green`, `--bg`, `--bg-room`, `--bubble-own` 等）を
   上書きする想定。適用状態は拡張ごとに保存され、再起動後も復元される。
+- テーマ画像（`ui.themeImages`）は Blob で渡す（URL文字列は受けない）。
+  `applyThemeZip(blob)` は公式テーマZIP（`theme.json` + `images/`）を
+  host が変換して色と画像をその拡張のテーマパッケージとして適用し、
+  永続化して再起動後も復元する（前のパッケージは置き換わる）。
+  対応していない `theme.json` のキーは無視される。戻り値は
+  `{name, slots, variables}`（テーマ名・適用スロット・色変数の数）。
+  `setThemeImages(images)` はスロット名→PNG Blob の対応を現在の
+  パッケージへマージする（ZIP適用後の部分差し替え可）。戻り値は
+  `{slots}`。パッケージは拡張ごとに保持され、無効化・削除で外れる。
+  `clearThemeImages()` はパッケージ全体（ZIPの色と画像）を解除する。
+  `ui.setTheme` の色変数とは別枠で、そちらは `clearTheme()` で解除する。
+- テーマ画像スロット: `gnb-bg`, `badge-bg`, `badge-new`,
+  `nav-friends` / `nav-friends-selected`, `nav-chats` / `nav-chats-selected`,
+  `nav-squares` / `nav-squares-selected`,
+  `nav-addFriend` / `nav-addFriend-selected`
+  （`nav-add-friend` / `nav-add-friend-selected` も別名として可）、
+  `nav-settings` / `nav-settings-selected`, `header-bg`, `room-bg`,
+  `room-bg-top`, `bubble-own`, `bubble-other`, `bubble-own-notail`,
+  `bubble-other-notail`, `date-bg`, `composer-bg`, `composer-camera`,
+  `composer-photo`, `composer-sticker`, `composer-keyboard`,
+  `search-icon`, `checkbox`, `checkbox-selected`, `new-badge`,
+  `avatar-user`, `avatar-group`, `empty`, `error`, `button-bg`。
+  未知のスロット名はエラー。
+- テーマ画像の制限: PNGのみ（SVG不可、マジックバイトとIHDR寸法で検証）。
+  1枚2MB・合計8MBまで、寸法は各辺4096px・合計16Mピクセルまで。
+  テーマZIPは5MB・512ファイルまで。
 - Markdown 描画は host 側の安全なサブセット（見出し/太字/斜体/打消し/
   コード/リスト/引用/http(s)リンク）。生 HTML はエスケープされる。
 
@@ -394,7 +424,7 @@ const opened = await lineext.liff.open({
 | 既読ユーザーの表示 | `read-users`（panel） | talk.events, talk.read, square.events, square.read, friends.read, storage, ui.button, ui.panel | グループ・オープンチャット両対応。既読イベントを記録。インストール前の既読は人数（readCount）のみで誰かは分からない |
 | 既読を隠す（返信時に送信・特定ユーザー例外） | `hide-read`（Worker） | talk.hook.read, talk.write, talk.events, talk.read, profile.read, storage | 例外midは設定。自分の送信を検知して flush |
 | 送信取り消し無効化（[取消済]表示） | `unsend-keep`（Worker） | ui.render | 本体DBが取消済み本文を保持し renderMessage に渡す。拡張未稼働中の受信・取消分もDBに残っていれば表示可 |
-| 着せ替え管理 | `theme`（panel） | ui.theme, storage, ui.panel, ui.toast | ローカルテーマのみ。ショップDLはAPI不明のため対象外。ランダム適用あり |
+| 着せ替え管理 | `theme`（panel） | ui.theme, ui.themeImages, storage, ui.panel, ui.toast | 色プリセットと、ユーザーが用意した公式テーマZIPの適用。ショップDLは対象外。ランダム適用あり |
 | 広告等削除 | 対象外 | - | 本体に広告・おすすめ欄・音声入力ボタンが存在しない（2026-12-20 ユーザー指示） |
 | 表示名変更 | `display-name`（panel） | ui.render, storage, friends.read, ui.button, ui.panel, ui.toast | ローカルのみ |
 | タブ管理 | `tab-manager`（Worker） | ui.tabs | 設定タブは隠せない |

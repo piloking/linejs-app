@@ -12,7 +12,7 @@ const manifest: LineExt.Manifest = {
     buttons: [{ id: "b", location: "chatMenu", label: "x" }],
     customTabs: [{ id: "t", label: "T" }],
   },
-  scopes: ["talk.read", "liff.token"],
+  scopes: ["talk.read", "liff.token", "ui.theme", "ui.themeImages"],
   liff: { apps: [{ liffId: "*", scopes: ["profile", "openid"] }] },
   options: { flag: { type: "boolean", label: "flag", default: true } },
 };
@@ -66,6 +66,21 @@ async function check(): Promise<void> {
   void value?.a;
   const ok: boolean = await lineext.ui.confirm({ title: "t" });
   void ok;
+  await lineext.ui.setTheme({ "--green": "#06c755" });
+  const applied = await lineext.ui.applyThemeZip(
+    new Blob([], { type: "application/zip" }),
+  );
+  void applied.name;
+  void applied.slots;
+  void applied.variables;
+  const slot: LineExt.ThemeImageSlot = "bubble-own";
+  const merged = await lineext.ui.setThemeImages({
+    [slot]: new Blob([], { type: "image/png" }),
+    "room-bg": new Blob([], { type: "image/png" }),
+  });
+  void merged.slots;
+  await lineext.ui.clearThemeImages();
+  await lineext.ui.clearTheme();
   const res = await lineext.network.fetch("https://example.com/");
   void res.bodyText;
   const token = await lineext.liff.requestToken({

@@ -32,9 +32,35 @@ declare namespace LineExt {
     | "note.read" | "note.write"
     | "storage"
     | "ui.button" | "ui.panel" | "ui.toast" | "ui.confirm"
-    | "ui.theme" | "ui.tabs" | "ui.render" | "ui.customTab"
+    | "ui.theme" | "ui.themeImages" | "ui.tabs" | "ui.render" | "ui.customTab"
     | "clipboard.write" | "network" | "notifications"
     | "debug.raw" | "debug.logs" | "liff.token";
+
+  /**
+   * Theme image slots for ui.setThemeImages (ui.themeImages scope).
+   * Values are PNG Blobs; unknown slot names are rejected by the host.
+   */
+  type ThemeImageSlot =
+    // GNB / nav icons (normal + selected;
+    // "nav-add-friend"[-selected] is accepted as an alias)
+    | "gnb-bg" | "badge-bg" | "badge-new"
+    | "nav-friends" | "nav-friends-selected"
+    | "nav-chats" | "nav-chats-selected"
+    | "nav-squares" | "nav-squares-selected"
+    | "nav-addFriend" | "nav-addFriend-selected"
+    | "nav-settings" | "nav-settings-selected"
+    // header / talk room
+    | "header-bg" | "room-bg" | "room-bg-top"
+    | "bubble-own" | "bubble-other"
+    | "bubble-own-notail" | "bubble-other-notail"
+    | "date-bg"
+    // composer
+    | "composer-bg" | "composer-camera" | "composer-photo"
+    | "composer-sticker" | "composer-keyboard"
+    // lists / defaults / states
+    | "search-icon" | "checkbox" | "checkbox-selected" | "new-badge"
+    | "avatar-user" | "avatar-group"
+    | "empty" | "error" | "button-bg";
 
   type ButtonLocation =
     | "messageMenu"        // メッセージの操作メニュー
@@ -502,6 +528,32 @@ declare namespace LineExt {
       /** ui.theme; CSS variables applied to the app root. Not on the web. */
       setTheme(variables: Record<string, string>): Promise<null>;
       clearTheme(): Promise<null>;
+      /**
+       * ui.themeImages. Apply an official theme ZIP (theme.json +
+       * images/); the host converts and applies its colors and PNG
+       * images as this extension's theme package and persists it
+       * across restarts (replacing any previous package). ZIP up
+       * to 5MB / 512 files; unsupported theme.json keys are
+       * ignored. Resolves the theme name (null when unnamed), the
+       * applied image slots, and the number of color variables.
+       */
+      applyThemeZip(
+        blob: Blob,
+      ): Promise<{ name: string | null; slots: string[]; variables: number }>;
+      /**
+       * ui.themeImages. Merge theme images into the current theme
+       * package per slot (ThemeImageSlot name -> PNG Blob; PNG
+       * only, 2MB per image / 8MB total). Persisted per extension
+       * across restarts. Resolves all slots in the package.
+       */
+      setThemeImages(
+        images: Record<string, Blob>,
+      ): Promise<{ slots: string[] }>;
+      /**
+       * ui.themeImages. Remove this extension's whole theme
+       * package (ZIP colors and images).
+       */
+      clearThemeImages(): Promise<null>;
       /** ui.tabs scope. */
       setTabsVisibility(
         visibility: Record<string, boolean>,

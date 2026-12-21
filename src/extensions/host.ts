@@ -47,6 +47,14 @@ import {
 } from "./types";
 import { parseWebExtensionUrl } from "./web";
 import { readZip } from "./zip";
+import {
+  MAX_THEME_IMAGES_TOTAL_BYTES,
+  MAX_THEME_ZIP_BYTES,
+  convertThemeZip,
+  themeImagesTotalBytes,
+  validateThemeImagesInput,
+  type ThemeImageSlot,
+} from "../theme/convert";
 
 export interface LiffApprovalInput {
   extName: string;
@@ -74,10 +82,23 @@ export interface HostUi {
   openPanel(extId: string): void;
   closePanel(extId: string): void;
   applyTheme(extId: string, variables: Record<string, string> | null): void;
+  /**
+   * 着せ替えパッケージ（ui.themeImages）: 変換済み変数＋画像スロット。
+   * ui.setTheme の変数より下の層として適用される
+   * （デフォルト＜着せ替え＜拡張 ui.setTheme）。null で解除。
+   */
+  applyThemePackage?(extId: string, pkg: ThemePackage | null): void;
   applyTabsVisibility(extId: string, visibility: Record<string, boolean>): void;
   clipboardWriteText(text: string): Promise<void>;
   clipboardWriteImage(mime: string, dataBase64: string): Promise<void>;
   notify(title: string, body?: string): Promise<void>;
+}
+
+/** 着せ替えパッケージ（theme.json変換結果 / スロット画像）。 */
+export interface ThemePackage {
+  variables: Record<string, string>;
+  images: Partial<Record<ThemeImageSlot, Blob>>;
+  name?: string;
 }
 
 export type TransportFactory = (record: InstalledExtension) => GuestTransport;
@@ -166,6 +187,9 @@ const METHOD_SCOPES: Record<string, Scope | null> = {
   "ui.closePanel": "ui.panel",
   "ui.setTheme": "ui.theme",
   "ui.clearTheme": "ui.theme",
+  "ui.applyThemeZip": "ui.themeImages",
+  "ui.setThemeImages": "ui.themeImages",
+  "ui.clearThemeImages": "ui.themeImages",
   "ui.setTabsVisibility": "ui.tabs",
   "clipboard.writeText": "clipboard.write",
   "clipboard.writeImage": "clipboard.write",
@@ -216,6 +240,8 @@ export class ExtensionHost {
   openPanelId: string | null = null;
   #dynamicTabs = new Map<string, ExtCustomTab[]>();
   #tabBadges = new Map<string, number>();
+  /** 現在適用中の着せ替えパッケージ（拡張ごと。setThemeImages のマージ元）。 */
+  #themePackages = new Map<string, ThemePackage>();
 
   constructor(options: HostOptions) {
     this.#backend = options.backend;
@@ -395,6 +421,7 @@ export class ExtensionHost {
     };
     await this.#store.put(record);
     this.#records.set(record.id, record);
+    await this.#dropThemePackageIfUnscoped(record);
     this.#stopOne(record.id);
     this.#resetFailures(record.id);
     if (record.enabled) this.#startOne(record);
@@ -410,14 +437,19 @@ export class ExtensionHost {
     record.enabled = enabled;
     await this.#store.put(record);
     this.#resetFailures(id);
-    if (enabled) this.#startOne(record);
-    else {
+    if (enabled) {
+      this.#startOne(record);
+      // 永続化されたテーマ/着せ替えを再適用する（無効化で外した分）。
+      await this.#restoreUiFor(record);
+    } else {
       this.#dynamicTabs.delete(id);
       for (const key of [...this.#tabBadges.keys()]) {
         if (key.startsWith(`${id}:`)) this.#tabBadges.delete(key);
       }
       this.#stopOne(id);
       this.#ui.applyTheme(id, null);
+      this.#themePackages.delete(id);
+      this.#ui.applyThemePackage?.(id, null);
       this.#ui.applyTabsVisibility(id, {});
       if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
     }
@@ -437,6 +469,8 @@ export class ExtensionHost {
     this.#stopOne(id);
     this.#resetFailures(id);
     this.#ui.applyTheme(id, null);
+    this.#themePackages.delete(id);
+    this.#ui.applyThemePackage?.(id, null);
     this.#ui.applyTabsVisibility(id, {});
     if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
     this.#records.delete(id);
@@ -491,6 +525,7 @@ export class ExtensionHost {
     };
     await this.#store.put(record);
     this.#records.set(record.id, record);
+    await this.#dropThemePackageIfUnscoped(record);
     this.#stopOne(record.id);
     this.#resetFailures(record.id);
     if (record.enabled) this.#startOne(record);
@@ -851,6 +886,72 @@ export class ExtensionHost {
       case "ui.clearTheme":
         await this.#store.kvDelete(extId, "__theme");
         this.#ui.applyTheme(extId, null);
+        return null;
+      case "ui.applyThemeZip": {
+        if (!this.#ui.applyThemePackage) {
+          throw new Error("theme images are not supported by this host UI");
+        }
+        const bytes = await themeZipBytes(p.blob);
+        const converted = await convertThemeZip(bytes);
+        const pkg: ThemePackage = {
+          variables: converted.variables,
+          images: converted.images,
+          ...(converted.name ? { name: converted.name } : {}),
+        };
+        // ZIP自体を保存し、起動時に再変換する（対応表更新に追随）。
+        // variables/images も併せて保存し、再変換失敗時のフォールバックにする。
+        await this.#store.kvSet(extId, "__themePackage", {
+          zip: new Blob([bytes as BlobPart], { type: "application/zip" }),
+          variables: pkg.variables,
+          images: pkg.images,
+          ...(pkg.name ? { name: pkg.name } : {}),
+        });
+        this.#themePackages.set(extId, pkg);
+        this.#ui.applyThemePackage(extId, pkg);
+        return {
+          name: pkg.name ?? null,
+          slots: Object.keys(pkg.images),
+          variables: Object.keys(pkg.variables).length,
+        };
+      }
+      case "ui.setThemeImages": {
+        if (!this.#ui.applyThemePackage) {
+          throw new Error("theme images are not supported by this host UI");
+        }
+        const added = await validateThemeImagesInput(p.images);
+        // 現在のパッケージへマージする（ZIP適用後の部分差し替え可）。
+        // 未読込なら永続化分を先に復元してからマージする。
+        let current = this.#themePackages.get(extId);
+        if (!current) {
+          await this.#restoreThemePackage(record);
+          current = this.#themePackages.get(extId);
+        }
+        const images = { ...(current?.images ?? {}), ...added };
+        if (themeImagesTotalBytes(images) > MAX_THEME_IMAGES_TOTAL_BYTES) {
+          throw new Error(
+            `theme images total too large (>${MAX_THEME_IMAGES_TOTAL_BYTES} bytes)`,
+          );
+        }
+        const pkg: ThemePackage = {
+          variables: current?.variables ?? {},
+          images,
+          ...(current?.name ? { name: current.name } : {}),
+        };
+        // マージ後はZIP再変換と一致しないため、解決済みパッケージを保存する。
+        await this.#store.kvSet(extId, "__themePackage", {
+          variables: pkg.variables,
+          images: pkg.images,
+          ...(pkg.name ? { name: pkg.name } : {}),
+        });
+        this.#themePackages.set(extId, pkg);
+        this.#ui.applyThemePackage(extId, pkg);
+        return { slots: Object.keys(pkg.images) };
+      }
+      case "ui.clearThemeImages":
+        // パッケージ全体（ZIPの色＋画像）を解除する。
+        await this.#store.kvDelete(extId, "__themePackage");
+        this.#themePackages.delete(extId);
+        this.#ui.applyThemePackage?.(extId, null);
         return null;
       case "ui.setTabsVisibility": {
         const visibility = validateTabsVisibility(p.visibility);
@@ -1513,16 +1614,80 @@ export class ExtensionHost {
   async restoreUiState(): Promise<void> {
     for (const record of this.records()) {
       if (!record.enabled) continue;
+      await this.#restoreUiFor(record);
+    }
+  }
+
+  /** 更新で ui.themeImages が外れたら適用中/保存済みパッケージを破棄する。 */
+  async #dropThemePackageIfUnscoped(record: InstalledExtension): Promise<void> {
+    if (record.manifest.scopes.includes("ui.themeImages")) return;
+    if (!this.#themePackages.has(record.id)
+      && !(await this.#store.kvGet(record.id, "__themePackage"))) return;
+    this.#themePackages.delete(record.id);
+    this.#ui.applyThemePackage?.(record.id, null);
+    await this.#store.kvDelete(record.id, "__themePackage");
+  }
+
+  async #restoreUiFor(record: InstalledExtension): Promise<void> {
+    try {
+      const theme = await this.#store.kvGet(record.id, "__theme");
+      if (theme && typeof theme === "object") this.#ui.applyTheme(record.id, theme as Record<string, string>);
+      await this.#restoreThemePackage(record);
+      const tabs = await this.#store.kvGet(record.id, "__tabs");
+      if (tabs && typeof tabs === "object") this.#ui.applyTabsVisibility(record.id, tabs as Record<string, boolean>);
+    } catch (e) {
+      console.error(`[lineext] restoreUiState failed for ${record.id}`, e);
+      logEvent("error", "ext", `restoreUiState failed for ${record.id}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /**
+   * 永続化された着せ替えパッケージを復元して適用する。ZIPがあれば
+   * 再変換し（対応表更新に追随）、失敗時は保存済み解決結果を使う。
+   * スコープが無い拡張の分は適用しない。
+   */
+  async #restoreThemePackage(record: InstalledExtension): Promise<void> {
+    if (!record.manifest.scopes.includes("ui.themeImages")) return;
+    const saved = await this.#store.kvGet(record.id, "__themePackage");
+    if (!saved || typeof saved !== "object") return;
+    const data = saved as Record<string, unknown>;
+    let pkg: ThemePackage | null = null;
+    if (data.zip instanceof Blob && data.zip.size <= MAX_THEME_ZIP_BYTES) {
       try {
-        const theme = await this.#store.kvGet(record.id, "__theme");
-        if (theme && typeof theme === "object") this.#ui.applyTheme(record.id, theme as Record<string, string>);
-        const tabs = await this.#store.kvGet(record.id, "__tabs");
-        if (tabs && typeof tabs === "object") this.#ui.applyTabsVisibility(record.id, tabs as Record<string, boolean>);
+        const converted = await convertThemeZip(
+          new Uint8Array(await data.zip.arrayBuffer()),
+        );
+        pkg = {
+          variables: converted.variables,
+          images: converted.images,
+          ...(converted.name ? { name: converted.name } : {}),
+        };
       } catch (e) {
-        console.error(`[lineext] restoreUiState failed for ${record.id}`, e);
-        logEvent("error", "ext", `restoreUiState failed for ${record.id}: ${e instanceof Error ? e.message : String(e)}`);
+        logEvent("warn", "ext", `theme zip reconvert failed for ${record.id}: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    if (!pkg) {
+      const variables = sanitizeThemePackageVariables(data.variables);
+      let images: Partial<Record<ThemeImageSlot, Blob>> = {};
+      if (data.images && typeof data.images === "object"
+        && Object.keys(data.images as object).length) {
+        try {
+          images = await validateThemeImagesInput(data.images);
+        } catch {
+          images = {};
+        }
+      }
+      if (!Object.keys(variables).length && !Object.keys(images).length) return;
+      pkg = {
+        variables,
+        images,
+        ...(typeof data.name === "string" && data.name
+          ? { name: data.name.slice(0, 100) }
+          : {}),
+      };
+    }
+    this.#themePackages.set(record.id, pkg);
+    this.#ui.applyThemePackage?.(record.id, pkg);
   }
 }
 
@@ -1575,6 +1740,37 @@ export function validateThemeVariables(value: unknown): Record<string, string> {
     out[key] = raw;
   }
   if (Object.keys(out).length > 64) throw new Error("too many theme variables");
+  return out;
+}
+
+/** ui.applyThemeZip の入力（Blob / ArrayBuffer / Uint8Array）を bytes 化。 */
+export async function themeZipBytes(value: unknown): Promise<Uint8Array> {
+  let bytes: Uint8Array;
+  if (value instanceof Blob) bytes = new Uint8Array(await value.arrayBuffer());
+  else if (value instanceof ArrayBuffer) bytes = new Uint8Array(value);
+  else if (value instanceof Uint8Array) bytes = value;
+  else throw new Error("theme zip must be a Blob");
+  if (!bytes.length) throw new Error("theme zip is empty");
+  if (bytes.length > MAX_THEME_ZIP_BYTES) {
+    throw new Error(`theme zip too large (>${MAX_THEME_ZIP_BYTES} bytes)`);
+  }
+  return bytes;
+}
+
+/**
+ * 永続化されたパッケージ変数の検証。変換結果は64件上限の
+ * validateThemeVariables を超えるため、件数上限だけ緩めた同等検証。
+ */
+export function sanitizeThemePackageVariables(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (Object.keys(out).length >= 256) break;
+    if (!THEME_VAR_RE.test(key)) continue;
+    if (typeof raw !== "string" || raw.length > 200) continue;
+    if (/url\s*\(|expression\s*\(|[;{}<>\\]/.test(raw)) continue;
+    out[key] = raw;
+  }
   return out;
 }
 

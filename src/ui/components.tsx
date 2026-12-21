@@ -30,8 +30,11 @@ export function Avatar({ name, pictureUrl, size = 44, mid }: { name: string; pic
       />
     );
   }
+  // Group/room mids (c.../r...) take the avatar-group theme slot,
+  // everything else avatar-user (styles.css, data-theme-images).
+  const groupFallback = mid?.startsWith("c") || mid?.startsWith("r");
   return (
-    <span class="avatar avatar-fallback thumbnail" data-mid={mid} style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
+    <span class={`avatar avatar-fallback thumbnail${groupFallback ? " avatar-fallback-group" : ""}`} data-mid={mid} style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
       {initial}
     </span>
   );

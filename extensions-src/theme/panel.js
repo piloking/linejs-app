@@ -46,8 +46,46 @@ document.getElementById("random").addEventListener("click", async () => {
 });
 document.getElementById("clear").addEventListener("click", () => apply(THEMES[0]));
 
+const zipInput = document.getElementById("zip");
+const zipStatus = document.getElementById("zip-status");
+
+function setZipStatus(name) {
+  zipStatus.textContent = name ? "適用中: " + name : "";
+}
+
+zipInput.addEventListener("change", async () => {
+  const file = zipInput.files && zipInput.files[0];
+  zipInput.value = "";
+  if (!file) return;
+  try {
+    const result = await lineext.ui.applyThemeZip(file);
+    const name = (result && result.name) || file.name;
+    await lineext.storage.set("themeZipName", name);
+    setZipStatus(name);
+    await lineext.ui.toast("テーマZIP「" + name + "」を適用しました");
+  } catch (e) {
+    await lineext.ui.toast(
+      "テーマZIPを適用できませんでした: " + (e && e.message ? e.message : e),
+    );
+  }
+});
+
+document.getElementById("zip-clear").addEventListener("click", async () => {
+  try {
+    await lineext.ui.clearThemeImages();
+    await lineext.storage.delete("themeZipName");
+    setZipStatus(null);
+    await lineext.ui.toast("テーマZIPを解除しました");
+  } catch (e) {
+    await lineext.ui.toast(
+      "テーマZIPを解除できませんでした: " + (e && e.message ? e.message : e),
+    );
+  }
+});
+
 lineext.ready().then(async () => {
   render();
+  setZipStatus(await lineext.storage.get("themeZipName"));
   const opts = await lineext.optionsApi.getAll();
   if (opts.randomOnStart) {
     const candidates = THEMES.filter((t) => t.vars);

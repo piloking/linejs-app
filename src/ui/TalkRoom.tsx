@@ -22,7 +22,7 @@ import { FlexMessageView } from "./FlexMessage";
 import { navigate, notePath, notesPath } from "./router";
 import type { NoteScope } from "../backend/types";
 import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
-import { Icon } from "./icons";
+import { Icon, useThemeImages } from "./icons";
 import { ReactionIcons, ReactionImage, ReactionListPopup, STANDARD_REACTIONS } from "./reactions";
 import { logScrollDebug, useVirtualList } from "./virtual";
 import { clearDraft, loadDraft, saveDraft } from "./ui-cache";
@@ -568,6 +568,7 @@ export function PaidReactionPicker({ packages, onPick }: {
 }
 
 export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, onOpenAlbums, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides, squareMid }: Props) {
+  const themeImages = useThemeImages();
   const [messages, setMessages] = useState<MessageDto[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [error, setError] = useState("");
@@ -2228,6 +2229,14 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           const prev = prevRow?.[prevRow.length - 1];
           const showDate = !prev || !sameDay(prev.createdAt, first.createdAt);
           const own = m.fromMid === profile.mid;
+          // Theme bubble image mode (styles.css .bubble-img): notail
+          // from the 2nd consecutive message of the same sender
+          // (same day, previous row not a system message).
+          const bubbleNotail = Boolean(prev && prev.fromMid === m.fromMid
+            && prev.kind !== "system" && !showDate);
+          const bubbleImg = own
+            ? themeImages.has("bubble-own") || themeImages.has("bubble-own-notail")
+            : themeImages.has("bubble-other") || themeImages.has("bubble-other-notail");
           const quoted = row.length === 1 && m.replyToId ? byId.get(m.replyToId) : undefined;
           const isReply = row.length === 1 && Boolean(m.replyToId);
           // Sticker replies take the separate official form (no bubble
@@ -2319,7 +2328,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                         {m.e2eeState === "decrypted" && <LockIcon title="Letter Sealingで復号済み" />}
                       </span>
                     )}
-                    <div class={`bubble content-inner ${own ? "bubble-own" : "bubble-other"} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""} ${m.kind === "flex" && !m.unsent ? "bubble-flex" : ""} ${(row.length > 1 || m.kind === "image" || m.kind === "video") && !m.unsent && m.e2eeState !== "failed" && m.e2eeState !== "no-key" ? "bubble-media" : ""} ${isReply ? "bubble-reply" : ""} ${replyStickerForm ? "bubble-reply-sticker" : ""}`}
+                    <div class={`bubble content-inner ${own ? "bubble-own" : "bubble-other"} ${bubbleImg ? "bubble-img" : ""} ${bubbleNotail ? "bubble-notail" : ""} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""} ${m.kind === "flex" && !m.unsent ? "bubble-flex" : ""} ${(row.length > 1 || m.kind === "image" || m.kind === "video") && !m.unsent && m.e2eeState !== "failed" && m.e2eeState !== "no-key" ? "bubble-media" : ""} ${isReply ? "bubble-reply" : ""} ${replyStickerForm ? "bubble-reply-sticker" : ""}`}
                       data-reply-to={isReply ? m.replyToId : undefined}
                       data-quoted-kind={isReply ? (quoted && !quoted.unsent ? quoted.kind : "missing") : undefined}>
                       {isReply && (quoted && !quoted.unsent ? (
@@ -2614,7 +2623,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             aria-label={tt("setting.shortcut.send.file", "ファイルを送信")}
             title={obsEnabled ? "画像・動画・音声・ファイルを送信" : "OBS無効（設定 > 接続設定）"}
             onClick={() => { if (obsEnabled) fileInputRef.current?.click(); else setNotice(isExtensionRuntime() ? "OBSが無効です。設定 > 接続設定で obsMode を direct にしてください。" : "ブックマークレット版ではOBS直接取得はCORSでブロックされます。設定 > 接続設定で自前proxyを指定するか、Chrome拡張版を使ってください。"); }}>
-            <Icon name="sendFile" />
+            <Icon name="sendFile" size={24} />
           </button>
           <input
             ref={fileInputRef}
@@ -2631,7 +2640,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           />
           <button type="button" class={`btn btn-ghost composer-btn button-action ${picker === "sticker" ? "active" : ""}`}
             aria-label={tt("chat.btn.sticker", "スタンプ")} aria-expanded={picker === "sticker"}
-            onClick={() => setPicker(picker === "sticker" ? "none" : "sticker")}><Icon name="sticker" /></button>
+            onClick={() => setPicker(picker === "sticker" ? "none" : "sticker")}><Icon name="sticker" size={24} /></button>
           {kind === "talk" && (
             <button type="button" class={`btn btn-ghost composer-btn button-action ${picker === "combination" ? "active" : ""}`}
               aria-label={tt("desktop.arrangedsticker.title.stickerarranging", "スタンプアレンジ")} aria-expanded={picker === "combination"}
@@ -2640,7 +2649,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           )}
           <button type="button" class={`btn btn-ghost composer-btn button-action ${picker === "emoji" ? "active" : ""}`}
             aria-label={tt("chat.btn.emoji", "絵文字")} aria-expanded={picker === "emoji"}
-            onClick={() => setPicker(picker === "emoji" ? "none" : "emoji")}><Icon name="emoji" /></button>
+            onClick={() => setPicker(picker === "emoji" ? "none" : "emoji")}><Icon name="emoji" size={24} /></button>
         </div>
         <div class="textarea-wrap">
           <div

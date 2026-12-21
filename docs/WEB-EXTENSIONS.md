@@ -124,7 +124,10 @@ const { manifest, options } = await lineext.init(manifest, {
 
 zip 拡張の manifest と同じ形式。使えるスコープも全部同じ
 （`ui.panel` / `ui.button` / `ui.customTab` / `ui.theme` /
-`ui.tabs` / `ui.render` を含む）。
+`ui.themeImages` / `ui.tabs` / `ui.render` を含む）。
+テーマ画像（`ui.applyThemeZip` / `ui.setThemeImages`）の Blob も
+MessageChannel 経由でそのまま渡せる。スロット一覧と制限は
+[EXTENSIONS.md](EXTENSIONS.md) 4章。
 
 | フィールド | 内容 |
 | --- | --- |

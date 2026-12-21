@@ -10,7 +10,9 @@
   --green-dark: #3fa653;
   --bg: #ffffff;
   --bg-sub: #f7f7f7;
-  --bg-room: #8cabd8;
+  /* --room-bg is the theme-facing name; --bg-room (existing
+     extension themes) follows it unless set directly. */
+  --bg-room: var(--room-bg);
   --text: #1f1f1f;
   --muted: #949494;
   --muted-strong: #777777;
@@ -34,11 +36,92 @@
   --error-bg: #ffecec;
   --active-bg: #eef7f0;
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.14);
+  /* Theme (着せ替え) variables, THEME-UI-DESIGN.md §2.1. Defaults
+     are the current values, so no theme = no visual change. Most
+     alias the base vars above and follow dark mode automatically;
+     literal defaults get a [data-theme="dark"] override below.
+     Image slots are separate: --img-<slot>: url(blob:...) set by
+     the host (see src/ui/icons.tsx THEME_IMAGE_SLOTS). */
+  /* GNB */
+  --gnb-bg: var(--bg);
+  --gnb-text: var(--muted);
+  --gnb-text-selected: var(--green-dark);
+  --gnb-hover-bg: var(--bg-sub);
+  --gnb-active-bg: var(--active-bg);
+  --badge-bg: var(--green);
+  --badge-text: #fff;
+  /* Header */
+  --header-bg: var(--bg);
+  --header-text: var(--text);
+  --header-sub: var(--muted);
+  --header-btn: var(--muted-strong);
+  --header-btn-active: var(--green-dark);
+  --header-border: var(--border-soft);
+  /* Lists / search */
+  --list-bg: var(--bg);
+  --list-name: var(--text);
+  --list-sub: var(--muted);
+  --list-time: var(--muted);
+  --list-divider: var(--border-soft);
+  --list-hover-bg: var(--bg-sub);
+  --list-active-bg: var(--active-bg);
+  --search-bg: var(--bg-sub);
+  --search-text: var(--text);
+  --search-hint: var(--muted);
+  /* Talk room / bubbles */
+  --room-bg: #8cabd8;
+  --bubble-own-text: var(--text);
+  --bubble-other-text: var(--text);
+  --bubble-own-divider: #0000001a;
+  --bubble-other-divider: #0000001a;
+  --date-bg: rgba(0, 0, 0, 0.28);
+  --date-text: #fff;
+  --msg-meta-text: rgba(255, 255, 255, 0.95);
+  --mention: #457ed7;
+  --mention-own: #047a35;
+  --msg-link: #0b5cad;
+  --msg-link-own: #064e8a;
+  /* Composer */
+  --composer-bg: #fafafa;
+  --composer-text: var(--text);
+  --composer-hint: var(--muted);
+  --composer-btn: var(--muted-strong);
+  --composer-btn-active: var(--green-dark);
+  --composer-border: var(--border-soft);
+  --composer-input-bg: var(--bg-sub);
+  --send-btn-bg: var(--green);
+  --send-btn-text: #fff;
+  --send-btn-disabled-bg: var(--border-strong);
+  /* Common */
+  --accent: var(--green);
+  --btn-bg: var(--accent);
+  --btn-text: #fff;
+  --btn-hover-bg: var(--green-dark);
+  --avatar-fallback-bg: #b9c4cc;
+  --avatar-fallback-text: #fff;
+  --tooltip-bg: rgba(31, 31, 31, 0.92);
+  --tooltip-text: #fff;
+  --popup-bg: var(--bg);
+  --menu-bg: var(--bg);
+  --chip-active-bg: var(--green);
+  --chip-active-text: #fff;
+  /* Bubble image mode geometry (border-image 9-patch approximation;
+     slice = top right bottom left in image px, tail side thicker).
+     The conversion layer may override per theme. */
+  --bubble-own-slice: 28 30 28 22;
+  --bubble-other-slice: 28 22 28 30;
+  --bubble-own-notail-slice: 28 22 28 22;
+  --bubble-other-notail-slice: 28 22 28 22;
+  --bubble-img-border-width: 12px;
+  --bubble-img-padding: 0 4px;
 }
 [data-theme="dark"] {
   --bg: #1b1e22;
   --bg-sub: #23272c;
-  --bg-room: #1a1a1a;
+  --room-bg: #1a1a1a;
+  --composer-bg: var(--bg);
+  --bubble-own-divider: color-mix(in srgb, var(--text) 10%, transparent);
+  --bubble-other-divider: color-mix(in srgb, var(--text) 10%, transparent);
   --text: #eceff1;
   --muted: #9aa3ab;
   --muted-strong: #b7bec5;
@@ -1711,3 +1794,241 @@ button.announce-item-tap .announce-item-text { display: block; }
 .announce-delete-preview {
   white-space: pre-wrap; word-break: break-word; color: var(--muted-strong);
 }
+
+/* ==== Theme (着せ替え) wiring, THEME-UI-DESIGN.md §2.1-2.2 ====
+   Re-declares the themed surfaces with the §2.1 variables and the
+   --img-<slot> image slots. This section is last so it wins over
+   the accumulated rules above at equal specificity; every default
+   equals the value it replaces, so with no theme applied the
+   rendering is unchanged. Image slots are unset by default
+   (background-image: none); the host sets --img-<slot> to a blob:
+   URL and src/ui/icons.tsx mirrors present slots into
+   html[data-theme-images~="<slot>"] for the branches that need
+   layout changes (bubble / checkbox / avatar / empty / error). */
+
+/* GNB */
+.rail {
+  background-color: var(--gnb-bg);
+  background-image: var(--img-gnb-bg, none);
+  background-repeat: repeat;
+  background-position: center;
+}
+.rail-tab { color: var(--gnb-text); }
+.rail-tab:hover { background: var(--gnb-hover-bg); }
+.rail-tab.active { color: var(--gnb-text-selected); background: var(--gnb-active-bg); }
+.rail-profile:hover { background: var(--gnb-hover-bg); }
+.rail-tab[data-tooltip]::after, .rail-profile[data-tooltip]::after {
+  background: var(--tooltip-bg); color: var(--tooltip-text);
+}
+.badge {
+  background-color: var(--badge-bg); color: var(--badge-text);
+  background-image: var(--img-badge-bg, none);
+  background-size: 100% 100%; background-repeat: no-repeat;
+}
+/* No current rendering site; slot + class ready for a NEW marker. */
+.new-badge {
+  background-image: var(--img-new-badge, none);
+  background-size: 100% 100%; background-repeat: no-repeat;
+}
+.badge-new {
+  background-image: var(--img-badge-new, none);
+  background-size: 100% 100%; background-repeat: no-repeat;
+}
+
+/* Theme icon layers (src/ui/icons.tsx): normal / selected swap
+   under an .active ancestor (nav tab). */
+.theme-icon { position: relative; display: inline-flex; flex: none; }
+.theme-icon > img, .theme-icon > span { display: block; width: 100%; height: 100%; }
+.theme-icon > img { object-fit: contain; }
+.theme-icon .theme-icon-selected { display: none; }
+.active .theme-icon .theme-icon-selected { display: block; }
+.active .theme-icon:has(> .theme-icon-selected) .theme-icon-normal { display: none; }
+
+/* Header */
+.room-header, .notes-header {
+  background-color: var(--header-bg); color: var(--header-text);
+  background-image: var(--img-header-bg, none);
+  background-repeat: repeat-x; background-size: auto 100%;
+  background-position: center;
+  border-bottom-color: var(--header-border);
+}
+.room-sub { color: var(--header-sub); }
+.room-icon-btn { color: var(--header-btn); }
+.room-icon-btn:hover { color: var(--header-btn-active); }
+.room-icon-btn.active { color: var(--header-btn-pressed, var(--header-btn-active)); }
+
+/* Lists / search */
+.list-pane { background: var(--list-bg); }
+.list-row-name { color: var(--list-name); }
+.list-row-sub { color: var(--list-sub); }
+.list-row-time { color: var(--list-time); }
+.list-row:hover { background: var(--list-hover-bg); }
+.list-row.active { background: var(--list-active, var(--list-active-bg)); }
+.list-section-label {
+  border-top-color: var(--list-divider);
+  color: var(--category-text, var(--muted-strong));
+  background: var(--category-bg, transparent);
+}
+.category-count { color: var(--category-sub, var(--muted)); }
+.search-box { background: var(--search-bg); color: var(--search-hint); }
+.search-box input { color: var(--search-text); }
+.search-box input::placeholder { color: var(--search-hint); }
+.chat-category-tabs button { color: var(--list-sub); }
+.chat-category-tabs button.active {
+  color: var(--list-name); border-bottom-color: var(--list-name);
+}
+
+/* Talk room */
+.talk-room {
+  background-color: var(--room-bg);
+  background-image: var(--img-room-bg-top, none), var(--img-room-bg, none);
+  background-repeat: no-repeat, repeat;
+  background-position: top center, top center;
+}
+.bubble-own { color: var(--bubble-own-text); }
+.bubble-other { color: var(--bubble-other-text); }
+.reply-body { border-top-color: var(--bubble-other-divider); }
+.bubble-own .reply-body { border-top-color: var(--bubble-own-divider); }
+.date-separator span, .system-msg > span {
+  background-color: var(--date-bg); color: var(--date-text);
+}
+.date-separator span {
+  background-image: var(--img-date-bg, none);
+  background-size: 100% 100%; background-repeat: no-repeat;
+}
+.msg-meta { color: var(--room-time, var(--msg-meta-text)); }
+.msg-sender { color: var(--room-name, var(--msg-meta-text)); }
+.reply-origin-name { color: var(--reply-name, var(--text)); }
+.reply-origin-text { color: var(--reply-text, var(--reply-preview)); }
+.mention, .mention-mark { color: var(--mention); }
+.bubble-own .mention { color: var(--mention-own); }
+.msg-link { color: var(--msg-link); }
+.bubble-own .msg-link { color: var(--msg-link-own); }
+
+/* Bubble image mode: TalkRoom adds .bubble-img when the own/other
+   slot (or its notail variant) is present, .bubble-notail for the
+   2nd+ consecutive message from the same sender. border-image
+   replaces background/radius/shadow/tail; sticker/media/flex and
+   sticker-reply bubbles are never image-ified. */
+.bubble.bubble-img:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  border: var(--bubble-img-border-width) solid transparent;
+  padding: var(--bubble-img-padding);
+  border-image-repeat: stretch;
+}
+.bubble.bubble-img:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker)::before {
+  display: none;
+}
+.bubble.bubble-img.bubble-own:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
+  border-image-source: var(--img-bubble-own, var(--img-bubble-own-notail));
+  border-image-slice: var(--bubble-own-slice) fill;
+}
+.bubble.bubble-img.bubble-own.bubble-notail:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
+  border-image-source: var(--img-bubble-own-notail, var(--img-bubble-own));
+  border-image-slice: var(--bubble-own-notail-slice) fill;
+}
+.bubble.bubble-img.bubble-other:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
+  border-image-source: var(--img-bubble-other, var(--img-bubble-other-notail));
+  border-image-slice: var(--bubble-other-slice) fill;
+}
+.bubble.bubble-img.bubble-other.bubble-notail:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
+  border-image-source: var(--img-bubble-other-notail, var(--img-bubble-other));
+  border-image-slice: var(--bubble-other-notail-slice) fill;
+}
+.bubble.bubble-img .reply-origin { border-radius: 0; }
+
+/* Composer */
+.composer {
+  background-color: var(--composer-bar-bg, var(--composer-bg));
+  background-image: var(--img-composer-bg, none);
+  background-repeat: repeat-x; background-size: auto 100%;
+  background-position: center;
+  border-top-color: var(--composer-border);
+}
+.composer-btn { color: var(--composer-btn); }
+.composer-btn:hover, .composer-btn.active { color: var(--composer-btn-active); }
+.textarea-wrap { background: var(--composer-input-bg); }
+.composer-input { color: var(--composer-text); }
+.composer-input[contenteditable][data-empty="true"]::before { color: var(--composer-hint); }
+.composer-send { background: var(--send-btn-bg); color: var(--send-btn-text); }
+.composer-send:hover:not(:disabled) { background: var(--btn-hover-bg); }
+.composer-send:disabled { background: var(--send-btn-disabled-bg); color: var(--send-btn-text); }
+.composer-send:active:not(:disabled) { background: var(--send-btn-bg-pressed, var(--btn-hover-bg)); }
+
+/* Common */
+.btn-primary {
+  background-color: var(--btn-bg); color: var(--btn-text);
+  background-image: var(--img-button-bg, none);
+  background-size: 100% 100%; background-repeat: no-repeat;
+}
+.btn-primary:hover:not(:disabled), .btn-primary:active:not(:disabled) {
+  background-image: var(--img-button-bg, none);
+}
+.btn-primary:hover:not(:disabled) { background-color: var(--btn-hover-bg); }
+.btn-primary:active:not(:disabled) { background-color: var(--btn-bg-pressed, var(--btn-hover-bg)); }
+.btn-outline {
+  background: var(--btn-sub-bg, var(--bg));
+  color: var(--btn-sub-text, var(--text));
+  border-color: var(--btn-sub-border, var(--border));
+}
+.login-logo { color: var(--accent); }
+.avatar-fallback {
+  background-color: var(--avatar-bg, var(--avatar-fallback-bg));
+  color: var(--avatar-text, var(--avatar-fallback-text));
+}
+.empty-state { color: var(--empty-sub, var(--muted)); }
+.search-clear { color: var(--search-btn, var(--muted)); }
+.radio-row input, .check-row input {
+  accent-color: var(--checkbox-selected-bg, var(--green));
+}
+.popup, .profile-modal { background: var(--popup-bg); }
+.msg-menu { background: var(--menu-bg); }
+.msg-menu > button:hover { background: var(--list-hover-bg); }
+.sort-switch button.active, .picker-tabs button.active {
+  background: var(--chip-active-bg); border-color: var(--chip-active-bg);
+  color: var(--chip-active-text);
+}
+
+/* Image-only branches (present-slot attribute from icons.tsx) */
+html[data-theme-images~="checkbox"] input[type="checkbox"],
+html[data-theme-images~="checkbox-selected"] input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none;
+  width: 18px; height: 18px; flex: none; margin: 0;
+  border: none; background-color: transparent;
+  background-image: var(--img-checkbox, var(--img-checkbox-selected));
+  background-size: contain; background-repeat: no-repeat;
+  background-position: center; cursor: pointer;
+}
+html[data-theme-images~="checkbox"] input[type="checkbox"]:checked,
+html[data-theme-images~="checkbox-selected"] input[type="checkbox"]:checked {
+  background-image: var(--img-checkbox-selected, var(--img-checkbox));
+}
+html[data-theme-images~="avatar-user"] .avatar-fallback:not(.avatar-fallback-group) {
+  color: transparent;
+  background-image: var(--img-avatar-user);
+  background-size: cover; background-position: center;
+}
+html[data-theme-images~="avatar-group"] .avatar-fallback-group,
+html[data-theme-images~="avatar-user"] .avatar-fallback-group {
+  color: transparent;
+  background-image: var(--img-avatar-group, var(--img-avatar-user));
+  background-size: cover; background-position: center;
+}
+html[data-theme-images~="empty"] .empty-state::before {
+  content: ""; display: block; width: 96px; height: 96px;
+  margin: 0 auto 10px;
+  background-image: var(--img-empty);
+  background-size: contain; background-repeat: no-repeat;
+  background-position: center;
+}
+html[data-theme-images~="empty"] .empty-state .ui-icon { display: none; }
+html[data-theme-images~="error"] .error-box:has(> .ui-icon)::before {
+  content: ""; display: block; width: 72px; height: 72px;
+  margin: 0 auto 8px;
+  background-image: var(--img-error);
+  background-size: contain; background-repeat: no-repeat;
+  background-position: center;
+}
+html[data-theme-images~="error"] .error-box > .ui-icon { display: none; }

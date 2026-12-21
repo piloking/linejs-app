@@ -25,6 +25,7 @@ export const SCOPES = [
   "ui.toast",
   "ui.confirm",
   "ui.theme",
+  "ui.themeImages",
   "ui.tabs",
   "ui.render",
   "clipboard.write",
@@ -57,6 +58,7 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "ui.toast": "トースト通知を表示する",
   "ui.confirm": "確認ダイアログを表示する",
   "ui.theme": "テーマ（色）を変更する",
+  "ui.themeImages": "テーマ画像・着せ替えZIPを適用する（背景・吹き出し・アイコン等の画像差し替え）",
   "ui.tabs": "タブの表示/非表示を変更する",
   "ui.render": "メッセージ描画・表示名を装飾する",
   "clipboard.write": "クリップボードへ書き込む",
@@ -80,6 +82,8 @@ export const DANGEROUS_SCOPES: ReadonlySet<Scope> = new Set([
   "debug.raw",
   "debug.logs",
   "liff.token",
+  // 画像差し替えは画面全体の見た目を変えられる（偽装UIの余地）ため要注意扱い。
+  "ui.themeImages",
 ]);
 
 export type ButtonLocation =

@@ -1,3 +1,5 @@
+import { useEffect, useState } from "preact/hooks";
+
 // UI icons extracted from the official LINE Chrome extension bundle
 // (~/workspace/line-chrome-ext-analysis/ext, laicon icon set embedded in
 // static/js/main.js; displayName noted per icon) plus icon_select_sticker
@@ -89,10 +91,129 @@ const ICONS: Record<string, IconDef> = {
 
 export type IconName = keyof typeof ICONS;
 
-export function Icon({ name, size = 20, className }: { name: IconName; size?: number; className?: string }) {
+/* ---- Theme image slots (着せ替え, THEME-UI-DESIGN.md §2.2) ----
+   The host applies a theme by setting `--img-<slot>: url(blob:...)`
+   custom properties on documentElement (inline style). This module
+   watches those properties, exposes the present slots to components
+   (useThemeImages) and mirrors the slot names into the
+   `data-theme-images` attribute on <html> so styles.css can branch
+   on image presence (bubble border-image, checkbox, avatar, ...).
+   Slots with no image keep the current SVG/CSS rendering. */
+export const THEME_IMAGE_SLOTS = [
+  "gnb-bg",
+  "nav-friends", "nav-friends-selected",
+  "nav-chats", "nav-chats-selected",
+  "nav-squares", "nav-squares-selected",
+  "nav-add-friend", "nav-add-friend-selected",
+  "nav-settings", "nav-settings-selected",
+  "badge-bg", "badge-new",
+  "header-bg",
+  "room-bg", "room-bg-top",
+  "bubble-own", "bubble-other", "bubble-own-notail", "bubble-other-notail",
+  "date-bg",
+  "composer-bg",
+  "composer-camera", "composer-photo", "composer-sticker", "composer-keyboard",
+  "search-icon",
+  "checkbox", "checkbox-selected",
+  "avatar-user", "avatar-group",
+  "empty", "error",
+  "new-badge", "button-bg",
+] as const;
+export type ThemeImageSlot = (typeof THEME_IMAGE_SLOTS)[number];
+
+/* Icon name -> theme slot. Nav icons also have a -selected variant
+   (shown when an ancestor has .active, e.g. .rail-tab.active);
+   composer icons map attach->photo, emoji->keyboard (the current
+   composer has no camera button; capture maps to composer-camera
+   for when one exists). */
+const ICON_THEME_SLOT: Partial<Record<IconName, ThemeImageSlot>> = {
+  friends: "nav-friends",
+  chats: "nav-chats",
+  squares: "nav-squares",
+  addFriend: "nav-add-friend",
+  settings: "nav-settings",
+  search: "search-icon",
+  sendFile: "composer-photo",
+  sticker: "composer-sticker",
+  emoji: "composer-keyboard",
+  capture: "composer-camera",
+  newItem: "new-badge",
+};
+const ICON_THEME_SELECTED_SLOT: Partial<Record<IconName, ThemeImageSlot>> = {
+  friends: "nav-friends-selected",
+  chats: "nav-chats-selected",
+  squares: "nav-squares-selected",
+  addFriend: "nav-add-friend-selected",
+  settings: "nav-settings-selected",
+};
+
+export type ThemeImages = ReadonlyMap<ThemeImageSlot, string>;
+
+let themeImages: ThemeImages = new Map();
+let themeImagesKey = "";
+const themeImageListeners = new Set<() => void>();
+let themeImageObserver: MutationObserver | null = null;
+
+function scanThemeImages() {
+  if (typeof document === "undefined") return;
+  const style = getComputedStyle(document.documentElement);
+  const next = new Map<ThemeImageSlot, string>();
+  for (const slot of THEME_IMAGE_SLOTS) {
+    const raw = style.getPropertyValue(`--img-${slot}`).trim();
+    const m = /^url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\)$/.exec(raw);
+    const url = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
+    if (url) next.set(slot, url);
+  }
+  const key = [...next].map(([k, v]) => `${k}=${v}`).join("\n");
+  if (key === themeImagesKey) return;
+  themeImagesKey = key;
+  themeImages = next;
+  const el = document.documentElement;
+  if (next.size) el.setAttribute("data-theme-images", [...next.keys()].join(" "));
+  else el.removeAttribute("data-theme-images");
+  for (const fn of themeImageListeners) fn();
+}
+
+function ensureThemeImageWatch() {
+  if (themeImageObserver || typeof document === "undefined"
+    || typeof MutationObserver === "undefined") return;
+  themeImageObserver = new MutationObserver(scanThemeImages);
+  // Host sets --img-* inline (style); class/data-theme cover a host
+  // that toggles a stylesheet instead. data-theme-images itself is
+  // not observed, so writing it cannot loop.
+  themeImageObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["style", "class", "data-theme"],
+  });
+  scanThemeImages();
+}
+ensureThemeImageWatch();
+
+/** Present theme image slots (slot -> blob: URL); re-renders on change. */
+export function useThemeImages(): ThemeImages {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    ensureThemeImageWatch();
+    const fn = () => setTick((t) => t + 1);
+    themeImageListeners.add(fn);
+    return () => { themeImageListeners.delete(fn); };
+  }, []);
+  return themeImages;
+}
+
+export function Icon({ name, size = 20, className, slot, selectedSlot }: {
+  name: IconName;
+  size?: number;
+  className?: string;
+  /** Theme image slot override (default: mapped from name). */
+  slot?: ThemeImageSlot;
+  /** Selected-state slot override (default: nav -selected variant). */
+  selectedSlot?: ThemeImageSlot;
+}) {
+  const images = useThemeImages();
   const def = ICONS[name];
   if (!def) return null;
-  return (
+  const svg = (
     <svg
       class={className ? `ui-icon ${className}` : "ui-icon"}
       viewBox={def.viewBox}
@@ -107,6 +228,29 @@ export function Icon({ name, size = 20, className }: { name: IconName; size?: nu
         {(def.circles ?? []).map((c, i) => <circle key={`c${i}`} cx={c.cx} cy={c.cy} r={c.r} />)}
       </g>
     </svg>
+  );
+  const normalSlot = slot ?? ICON_THEME_SLOT[name];
+  const selSlot = selectedSlot ?? ICON_THEME_SELECTED_SLOT[name];
+  const normalUrl = normalSlot ? images.get(normalSlot) : undefined;
+  const selectedUrl = selSlot ? images.get(selSlot) : undefined;
+  if (!normalUrl && !selectedUrl) return svg;
+  // Theme image present: <img> instead of SVG. When only the
+  // selected variant exists (or vice versa) the other state falls
+  // back to the SVG / normal image; styles.css swaps the layers
+  // under an .active ancestor.
+  return (
+    <span
+      class={className ? `ui-icon theme-icon ${className}` : "ui-icon theme-icon"}
+      style={{ width: size, height: size }}
+      aria-hidden="true"
+    >
+      {normalUrl
+        ? <img class="theme-icon-normal" src={normalUrl} alt="" width={size} height={size} draggable={false} />
+        : <span class="theme-icon-normal">{svg}</span>}
+      {selectedUrl && (
+        <img class="theme-icon-selected" src={selectedUrl} alt="" width={size} height={size} draggable={false} />
+      )}
+    </span>
   );
 }
 
