@@ -102,7 +102,7 @@ describe("NoteAdapter group scope", () => {
   it("lists via listGroupNotes and maps text, embedded comments, hasMedia", async () => {
     const { adapter, timeline } = makeAdapter();
     const notes = await adapter.listNotes(groupScope);
-    expect(timeline.listGroupNotes).toHaveBeenCalledWith({ homeId: "c-group1" });
+    expect(timeline.listGroupNotes).toHaveBeenCalledWith({ homeId: "c-group1", postLimit: 20 });
     expect(notes[0]).toMatchObject({
       postId: "post-1",
       chatMid: "c-group1",
@@ -185,6 +185,24 @@ describe("NoteAdapter group scope", () => {
     expect(comment.authorName).toBe("自分");
   });
 
+  it("forwards the paging cursor as {postId, updatedTime} with postLimit", async () => {
+    const { adapter, timeline } = makeAdapter();
+    await adapter.listNotes(groupScope, { postId: "post-20", updatedAt: 1700000001000 });
+    expect(timeline.listGroupNotes).toHaveBeenCalledWith({
+      homeId: "c-group1",
+      postLimit: 20,
+      postId: "post-20",
+      updatedTime: 1700000001000,
+    });
+    await adapter.listNotes(squareScope, { postId: "post-20", updatedAt: 1700000001000 });
+    expect(timeline.listSquareNotes).toHaveBeenCalledWith({
+      homeId: "s-square1",
+      postLimit: 20,
+      postId: "post-20",
+      updatedTime: 1700000001000,
+    });
+  });
+
   it("rejects empty text and empty comment", async () => {
     const { adapter } = makeAdapter();
     await expect(adapter.createNote(groupScope, { text: " " })).rejects.toThrow(/本文/);
@@ -196,7 +214,7 @@ describe("NoteAdapter square scope", () => {
   it("routes every op with homeId = squareMid and text only (no title/body)", async () => {
     const { adapter, timeline } = makeAdapter();
     const notes = await adapter.listNotes(squareScope);
-    expect(timeline.listSquareNotes).toHaveBeenCalledWith({ homeId: "s-square1" });
+    expect(timeline.listSquareNotes).toHaveBeenCalledWith({ homeId: "s-square1", postLimit: 20 });
     expect(notes[0]).toMatchObject({ chatMid: "s-square1", text: "Square本文" });
     await adapter.getNote(squareScope, "post-1");
     expect(timeline.getSquareNote).toHaveBeenCalledWith({ homeId: "s-square1", postId: "post-1" });
