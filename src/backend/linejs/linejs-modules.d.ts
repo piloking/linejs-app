@@ -29,6 +29,7 @@ declare module "@evex-dev/linejs/storage" {
 declare module "@evex-dev/linejs-types" {
   export type {
     Chat,
+    ChatRoomAnnouncement,
     Contact,
     ContentType,
     ExtendedMessageBox,
@@ -41,6 +42,7 @@ declare module "@evex-dev/linejs-types" {
     Reaction,
     Square,
     SquareChat,
+    SquareChatAnnouncement,
     SquareChatStatus,
     SquareEvent,
     SquareMember,

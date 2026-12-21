@@ -15,6 +15,7 @@ import {
   type AlbumDto,
   type AlbumInput,
   type AlbumMediaDto,
+  type AnnouncementDto,
   type BackendEvent,
   type ChatDto,
   type ConnectionSettings,
@@ -204,6 +205,9 @@ export class MockBackend implements LineBackend {
   private squareMessages = new Map<string, MessageDto[]>();
   /** Notes keyed by `${scope.kind}:${noteHomeId(scope)}` (Square: per-Square); comments embedded. */
   private notes = new Map<string, NoteDto[]>();
+  /** Announcements keyed by chatMid (Talk group/room or SquareChat). */
+  private announcements = new Map<string, AnnouncementDto[]>();
+  private announcementSeq = 0;
   /** Albums keyed by chatMid (group / 1:1 only), media embedded. */
   private albums = new Map<string, { album: AlbumDto; media: AlbumMediaDto[] }[]>();
   /** Album media bodies kept locally so download/display round-trips (mock). */
@@ -543,6 +547,38 @@ export class MockBackend implements LineBackend {
       { fromMid: "u-daisuke", text: "キャッシュを消すと直ることがあります", minutesAgo: 190 },
       { fromMid: "u-yuma", text: "ありがとう、直りました", minutesAgo: 180 },
     ]);
+
+    // --- Announcement seed: one Talk group + one SquareChat, each
+    // announcing an existing seed message, so banner/list/delete
+    // are exercisable from the start.
+    const seedAnnouncement = (
+      chatMid: string,
+      messages: MessageDto[] | undefined,
+      text: string,
+      minutesAgo: number,
+    ) => {
+      const message = messages?.find((m) => m.text === text);
+      const dto: AnnouncementDto = {
+        seq: String(++this.announcementSeq),
+        text,
+        creatorMid: message?.fromMid,
+        createdAt: now - minutesAgo * 60_000,
+        messageId: message?.id,
+      };
+      this.announcements.set(chatMid, [dto]);
+    };
+    seedAnnouncement(
+      "c-group-dev",
+      this.messages.get("c-group-dev"),
+      "明日のレビュー、10時からでいいですか？",
+      235,
+    );
+    seedAnnouncement(
+      "m-hobby-talk",
+      this.squareMessages.get("m-hobby-talk"),
+      "山に登る予定です",
+      105,
+    );
 
     // --- Note seed: group (開発チーム) + Square (趣味の広場) notes, a
     // self-authored group note so edit/delete are exercisable, and a
@@ -1910,6 +1946,61 @@ export class MockBackend implements LineBackend {
     }, this.opts.replyDelayMs);
   }
 
+
+  // ---- Announcements ------------------------------------------------------
+
+  async listAnnouncements(
+    chatMid: string,
+    _square?: boolean,
+  ): Promise<AnnouncementDto[]> {
+    this.requireReady();
+    return clone(this.announcements.get(chatMid) ?? []);
+  }
+
+  async createAnnouncement(
+    chatMid: string,
+    message: MessageDto,
+    square?: boolean,
+  ): Promise<AnnouncementDto> {
+    this.requireReady();
+    const text = message.text?.trim() ? message.text : "";
+    if (!text) throw new Error("テキストメッセージのみアナウンスできます");
+    const dto: AnnouncementDto = {
+      seq: String(++this.announcementSeq),
+      text,
+      creatorMid: SELF.mid,
+      createdAt: this.nowFn(),
+      messageId: message.id,
+    };
+    this.announcements.set(chatMid, [
+      ...(this.announcements.get(chatMid) ?? []),
+      dto,
+    ]);
+    this.emit({
+      type: "announcements",
+      chatMid,
+      square: square ?? (chatMid.startsWith("m") || chatMid.startsWith("t")),
+    });
+    return clone(dto);
+  }
+
+  async deleteAnnouncement(
+    chatMid: string,
+    seq: string,
+    square?: boolean,
+  ): Promise<void> {
+    this.requireReady();
+    const list = this.announcements.get(chatMid) ?? [];
+    if (!list.some((a) => a.seq === seq)) {
+      throw new Error(`announcement not found: ${seq} (mock)`);
+    }
+    this.announcements.set(chatMid, list.filter((a) => a.seq !== seq));
+    this.emit({
+      type: "announcements",
+      chatMid,
+      square: square ?? (chatMid.startsWith("m") || chatMid.startsWith("t")),
+    });
+  }
 
   // ---- Notes --------------------------------------------------------------
 

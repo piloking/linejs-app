@@ -76,6 +76,15 @@ const ICONS: Record<string, IconDef> = {
   newItem: { viewBox: "0 0 19 19", paths: ["M7.719 13.8L7.719 8.509 7.824 8.509 11.727 13.8 13.191 13.8 13.191 5.345 11.498 5.345 11.498 10.613 11.393 10.613 7.502 5.345 6.025 5.345 6.025 13.8z"], fills: ["#FFF"] },
   // static/media/icon_pin.svg
   pinBadge: { viewBox: "0 0 18 18", paths: ["M10.122 4.006l.028.02 2.824 3.024c.032.035.032.091 0 .126l-.743.795c-.024.026-.06.033-.09.02l-.028-.02-.408-.437L9.928 9.79c.013.03.02.062.019.096l-.066 2.122c-.003.048-.032.061-.065.027l-1.891-2.026-2.367 2.526L5 11.938l2.367-2.527L5.479 7.39c-.033-.035-.022-.066.023-.07l1.983-.07c.033 0 .065.007.093.022l2.104-1.903-.392-.42c-.033-.036-.033-.092 0-.127l.743-.795c.024-.026.06-.032.089-.02z"], fills: ["#FFF"], circles: [{"cx": 8.5, "cy": 8.5, "r": 8.5}] },
+  // Announcement megaphone (no laicon/static-media asset in the
+  // official bundle; drawn for the announce bar, currentColor).
+  megaphone: { viewBox: "0 0 24 24", paths: [
+    "M3 10.2v3.6c0 .66.54 1.2 1.2 1.2h2L15 20.4V3.6L6.2 9H4.2C3.54 9 3 9.54 3 10.2Z",
+    "M7.4 15.9 8.9 21h2.7l-1.3-4.4Z",
+    "M17.6 7.6c1.5 1.3 2.3 2.7 2.3 4.4s-.8 3.1-2.3 4.4l-1.3-1.5c.9-.8 1.4-1.8 1.4-2.9s-.5-2.1-1.4-2.9Z",
+  ] },
+  // Expand chevron for the announce bar (rotated 180deg when open).
+  chevronDown: { viewBox: "0 0 24 24", paths: ["M12 15.6 4.4 8l1.4-1.4 6.2 6.2 6.2-6.2L19.6 8Z"] },
 };
 
 export type IconName = keyof typeof ICONS;
