@@ -163,7 +163,7 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 | `talk.events` | 新着・既読・取り消し等のイベント購読 |
 | `talk.hook.send` | 送信前フック（変更・キャンセル・確認要求） |
 | `talk.hook.read` | 既読送信前フック（抑止・遅延） |
-| `uri.hook` | line://・liff://・line.me/R/ リンクを開く前フック（抑止・自パネル表示への切替） |
+| `uri.hook` | line://・liff://・line.me/R/・liff.line.me リンクを開く前フック（抑止・自パネル表示への切替） |
 | `square.read` / `square.write` / `square.events` | オープンチャット同等 |
 | `note.read` / `note.write` | note 一覧・閲覧・作成・編集・削除・コメント・いいね |
 | `storage` | 拡張専用 key-value 保存（拡張ごとに分離、値1MBまで） |
@@ -307,8 +307,10 @@ lineext.hook("displayName", ({ kind, mid, name }) => ({ name: "別名" }))
 lineext.hook("beforeOpenUri", async ({ uri, kind }) =>
   ({ action: "pass" } | { action: "block" } | { action: "panel" }))
   // uri.hook スコープ。対象は line://（lineb:// 含む）・liff://・
-  // https://line.me/R/... のリンククリックのみで、通常の http(s)
-  // リンク（liff.line.me 含む）は対象外。kind は "line" | "liff" |
+  // https://line.me/R/...・LIFF恒久リンク
+  // https://liff.line.me/<liffId>...（miniapp.line.me 含む）の
+  // リンククリックのみで、通常の http(s) リンクは対象外。
+  // kind は "line" | "liff"（liff.line.me 含む）|
   // "lineMe"、uri は正規化前のクリックされたURIそのもの。
   // pass（undefined・タイムアウト・例外・未知の action も含む）は
   // 次の拡張へ、最後まで pass なら通常処理で開く。block は開かない。

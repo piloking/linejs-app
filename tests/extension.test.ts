@@ -28,7 +28,7 @@ describe("extension manifest", () => {
     expect(manifest.host_permissions).not.toContain("*://*/*");
     for (const pattern of manifest.host_permissions) {
       expect(pattern).toMatch(
-        /^https:\/\/(legy|legy-jp|legy-backup)\.line-apps\.com\/\*$|^https:\/\/gw\.line\.naver\.jp\/\*$|^https:\/\/obs(-jp)?\.(line-apps\.com|line-scdn\.net)\/\*$|^https:\/\/(stickershop|profile)\.line-scdn\.net\/\*$/,
+        /^https:\/\/(legy|legy-jp|legy-backup)\.line-apps\.com\/\*$|^https:\/\/gw\.line\.naver\.jp\/\*$|^https:\/\/obs(-jp)?\.(line-apps\.com|line-scdn\.net)\/\*$|^https:\/\/(stickershop|profile)\.line-scdn\.net\/\*$|^https:\/\/(w|square-api)\.line\.me\/\*$/,
       );
     }
     expect(manifest.host_permissions).toContain("https://legy-jp.line-apps.com/*");

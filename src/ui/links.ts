@@ -397,9 +397,11 @@ export function normalizePastedLineLink(raw: string): string | null {
 
 /**
  * Form of a URI subject to the beforeOpenUri extension hook
- * (uri.hook scope): line:// (incl. lineb://), liff:// and
- * https://line.me/R/... app links. Ordinary http(s) links (incl.
- * liff.line.me) and every other scheme are never hooked.
+ * (uri.hook scope): line:// (incl. lineb://), liff://,
+ * https://line.me/R/... app links and LIFF permanent links
+ * https://liff.line.me/<liffId>... (incl. miniapp.line.me, kind
+ * "liff"). Ordinary http(s) links and every other scheme are
+ * never hooked.
  */
 export type UriHookKind = "line" | "liff" | "lineMe";
 
@@ -414,10 +416,13 @@ export function uriHookKind(raw: string): UriHookKind | null {
   const protocol = url.protocol.toLowerCase();
   if (protocol === "line:" || protocol === "lineb:") return "line";
   if (protocol === "liff:") return "liff";
-  if ((protocol === "https:" || protocol === "http:")
-    && url.hostname.toLowerCase() === "line.me") {
+  if (protocol === "https:" || protocol === "http:") {
+    const host = url.hostname.toLowerCase();
     const segments = url.pathname.split("/").filter(Boolean);
-    if (segments[0] === "R" && segments.length > 1) return "lineMe";
+    if (host === "line.me"
+      && segments[0] === "R" && segments.length > 1) return "lineMe";
+    if ((host === "liff.line.me" || host === "miniapp.line.me")
+      && segments[0] && LIFF_ID_RE.test(segments[0])) return "liff";
   }
   return null;
 }

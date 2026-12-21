@@ -373,8 +373,10 @@ declare namespace LineExt {
   // made from the host UI;
   // extension API calls bypass hooks (see docs/EXTENSIONS.md).
   // beforeOpenUri needs the uri.hook scope and only intercepts
-  // line:// (incl. lineb://), liff:// and https://line.me/R/...
-  // link clicks; ordinary http(s) links are never hooked.
+  // line:// (incl. lineb://), liff://, https://line.me/R/... and
+  // LIFF permanent links https://liff.line.me/<liffId>...
+  // (incl. miniapp.line.me, kind "liff") link clicks; ordinary
+  // http(s) links are never hooked.
   interface HookMap {
     beforeSend: {
       payload: { chatMid: string; text: string; memberCount?: number; square?: boolean };

@@ -349,7 +349,7 @@ export function App({ backend }: { backend: LineBackend }) {
     });
     setExtHost(host);
     // beforeOpenUri hooks (uri.hook) intercept line:// / liff:// /
-    // line.me/R/ link clicks in handleLink.
+    // line.me/R/ / liff.line.me link clicks in handleLink.
     setUriHookRunner(host);
     (window as unknown as { __lineextHost?: ExtensionHost }).__lineextHost = host;
     const unsubscribe = host.subscribe(() => setExtTick((v) => v + 1));

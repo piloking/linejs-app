@@ -86,10 +86,13 @@ lineext.on("tab.clicked", async () => {
 // -------------------------------------------------------------- URI hook --
 // 投票LIFF / SquareメインLIFF の起動URIを捕捉してパネル表示に切り替える。
 // 対象形式: line://app/<liffId> / liff://app/<liffId> /
-//           (https://)line.me/R/app/<liffId>
+//           (https://)line.me/R/app/<liffId> /
+//           (https://)liff.line.me/<liffId>（miniapp.line.me 含む。
+//           /view/<pollId>?chatId=... 等のパス・クエリ付きも捕捉し、
+//           pollId・chatId 等は applyHook で入力欄へ反映する）
 // Squareメインは to=squareCover 等のクエリ付きも含め捕捉する。
 const HOOK_RE = new RegExp(
-  "^(?:line://app/|liff://app/|(?:https?://)?line\\.me/R/app/)" +
+  "^(?:line://app/|liff://app/|(?:https?://)?line\\.me/R/app/|(?:https?://)?(?:liff|miniapp)\\.line\\.me/)" +
   `(${POLL_LIFF_ID}|${SQUARE_LIFF_ID})(?=$|[/?#])`,
 );
 

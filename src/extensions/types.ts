@@ -47,7 +47,7 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "talk.events": "新着・既読・取り消し等のトークイベントを受け取る",
   "talk.hook.send": "送信前に割り込み、変更・キャンセルできる",
   "talk.hook.read": "既読送信前に割り込み、抑止できる",
-  "uri.hook": "line://・liff://・line.me/R/ リンクを開く前に割り込み、抑止・自パネル表示に切り替えできる",
+  "uri.hook": "line://・liff://・line.me/R/・liff.line.me リンクを開く前に割り込み、抑止・自パネル表示に切り替えできる",
   "square.read": "オープンチャット一覧・履歴・メンバーを取得する",
   "square.write": "オープンチャットへ送信・既読・リアクション・送信取り消し",
   "square.events": "オープンチャットのイベントを受け取る",
@@ -220,8 +220,10 @@ export interface DisplayNameResult {
 
 /**
  * Form of a URI handed to the beforeOpenUri hook (uri.hook scope).
- * Only line:// (incl. lineb://), liff:// and https://line.me/R/...
- * links are hooked; ordinary http(s) links never reach the hook.
+ * Only line:// (incl. lineb://), liff://, https://line.me/R/...
+ * and https://liff.line.me/<liffId>... (incl. miniapp.line.me,
+ * kind "liff") links are hooked; ordinary http(s) links never
+ * reach the hook.
  */
 export type BeforeOpenUriKind = "line" | "liff" | "lineMe";
 export interface BeforeOpenUriPayload {

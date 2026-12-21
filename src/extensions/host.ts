@@ -1628,7 +1628,8 @@ export class ExtensionHost {
 
   /**
    * Run beforeOpenUri hooks (uri.hook scope) in install order for a
-   * line:// / liff:// / https://line.me/R/... link about to open.
+   * line:// / liff:// / https://line.me/R/... /
+   * https://liff.line.me/<liffId>... link about to open.
    * "pass" — including undefined, timeout, handler error and unknown
    * actions — continues to the next hook; "block" and "panel"
    * short-circuit. "panel" also opens that extension's panel (block
