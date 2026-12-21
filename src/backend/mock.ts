@@ -554,6 +554,7 @@ export class MockBackend implements LineBackend {
       messages: MessageDto[] | undefined,
       text: string,
       minutesAgo: number,
+      link?: string,
     ) => {
       const message = messages?.find((m) => m.text === text);
       const dto: AnnouncementDto = {
@@ -562,6 +563,7 @@ export class MockBackend implements LineBackend {
         creatorMid: message?.fromMid,
         createdAt: now - minutesAgo * 60_000,
         messageId: message?.id,
+        ...(link ? { link } : {}),
       };
       this.announcements.set(chatMid, [dto]);
     };
@@ -570,6 +572,7 @@ export class MockBackend implements LineBackend {
       this.messages.get("c-group-dev"),
       "明日のレビュー、10時からでいいですか？",
       235,
+      "https://example.com/announce",
     );
     seedAnnouncement(
       "m-hobby-talk",
