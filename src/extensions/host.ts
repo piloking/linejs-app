@@ -1423,19 +1423,30 @@ export class ExtensionHost {
     const allowed = hosts.some((h) =>
       h.startsWith("*.") ? url.hostname.endsWith(h.slice(1)) && url.hostname !== h.slice(2) : url.hostname === h);
     if (!allowed) throw new Error(`host not in networkHosts: ${url.hostname}`);
-    const init = (p.init ?? {}) as { method?: string; headers?: Record<string, string>; body?: string };
+    const init = (p.init ?? {}) as {
+      method?: string; headers?: Record<string, string>; body?: string; responseType?: string;
+    };
     const method = (init.method ?? "GET").toUpperCase();
     if (!["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].includes(method)) throw new Error(`method not allowed: ${method}`);
+    const responseType = init.responseType ?? "text";
+    if (responseType !== "text" && responseType !== "base64") {
+      throw new Error(`responseType not allowed: ${responseType}`);
+    }
     const res = await this.#fetchFn(url.toString(), {
       method,
       headers: init.headers,
       body: method === "GET" || method === "HEAD" ? undefined : init.body,
       credentials: "omit",
     });
-    const text = await res.text();
-    if (text.length > 2 * 1024 * 1024) throw new Error("network response too large (>2MB)");
     const headers: Record<string, string> = {};
     res.headers.forEach((v, k) => { headers[k] = v; });
+    if (responseType === "base64") {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.length > 8 * 1024 * 1024) throw new Error("network response too large (>8MB)");
+      return { status: res.status, ok: res.ok, headers, bodyBase64: base64Encode(buf) };
+    }
+    const text = await res.text();
+    if (text.length > 2 * 1024 * 1024) throw new Error("network response too large (>2MB)");
     return { status: res.status, ok: res.ok, headers, bodyText: text };
   }
 

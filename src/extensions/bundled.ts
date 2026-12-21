@@ -124,7 +124,7 @@ export const BUNDLED_EXTENSIONS: BundledExtension[] = [
     "panel.css": liffSamplePanelCss,
     "panel.js": liffSamplePanelJs,
   }),
-  bundled("theme", "着せ替え（ローカルテーマ）", "ローカルテーマの適用・ランダム切替（ショップDLなし）", {
+  bundled("theme", "着せ替え（ローカルテーマ）", "ローカルテーマの適用・ランダム切替、LINE STORE商品URLからのダウンロード適用", {
     "manifest.json": themeManifest,
     "panel.html": themePanelHtml,
     "panel.css": themePanelCss,
