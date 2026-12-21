@@ -57,6 +57,7 @@ import {
   contactV3ToUserDto,
   EMOJI_REACTION,
   messageToDto,
+  REACTION_EMOJI,
   pictureUrl,
   profileToDto,
   squareMemberToUserDto,
@@ -2984,6 +2985,21 @@ export class LinejsBackend implements LineBackend {
       else if (chatMid) this.#emit({ type: "chat-updated", chatMid });
       return;
     }
+    if (type === "SEND_REACTION" || type === "NOTIFIED_SEND_REACTION") {
+      // 139 = own (echo of react()/cancelReaction, also other
+      // devices), 140 = someone else's. Format: see
+      // parseTalkReactionOperation. Mid-keyed replacement makes
+      // the optimistic update + this echo count once.
+      const event = parseTalkReactionOperation(
+        operation,
+        this.#base?.profile?.mid,
+      );
+      if (event) {
+        await this.#applyReactionUpdate(event.chatMid, event.messageId, (dto) =>
+          applyReactionEntry(dto, event.actorMid, event.entry));
+      }
+      return;
+    }
     if (
       type === "SEND_CHAT_CHECKED" ||
       type === "NOTIFIED_READ_MESSAGE" ||
@@ -3349,6 +3365,60 @@ export class LinejsBackend implements LineBackend {
       }
       return;
     }
+    if (type === "NOTIFIED_UPDATE_MESSAGE_STATUS" || type === "46") {
+      // Reaction status sync: payload.notifiedUpdateMessageStatus
+      // { squareChatMid, messageId, messageStatus { type:
+      // MESSAGE_REACTION (1), contents.messageReactionStatus {
+      // totalCount, countByReactionType, myReaction } } }.
+      const update = payload.notifiedUpdateMessageStatus;
+      const status = update?.messageStatus?.contents?.messageReactionStatus;
+      if (update?.squareChatMid && update?.messageId && status) {
+        const chatMid = update.squareChatMid;
+        const squareMid = this.#squareSync.chats.get(chatMid)?.squareMid;
+        const selfMember = squareMid
+          ? this.#squareSync.selfMember.get(squareMid)
+          : undefined;
+        const ownMid = this.#base?.profile?.mid ?? "";
+        await this.#applyReactionUpdate(chatMid, update.messageId, (dto) =>
+          reconcileSquareReactionStatus(
+            dto,
+            status as SquareReactionStatusLike,
+            selfMember ? [selfMember] : [],
+            ownMid,
+          ));
+      }
+      return;
+    }
+    if (type === "MUTATE_MESSAGE" || type === "41") {
+      // Full SquareMessage snapshot (mock: react reflection).
+      // Merge only reactions/text into the stored DTO; an unknown
+      // message is not inserted (mutate is not a new-message
+      // event) and read state is not clobbered.
+      const mutate = payload.mutateMessage;
+      const raw = mutate?.squareMessage?.message;
+      const chatMid = mutate?.squareChatMid ?? raw?.to;
+      if (raw && chatMid) {
+        const fresh = messageToDto(raw, { chatMid, e2eeState: "plain" });
+        await this.#applyReactionUpdate(chatMid, String(raw.id), (dto) => {
+          const next: MessageDto = { ...dto };
+          if (fresh.reactions?.length) next.reactions = fresh.reactions;
+          else delete next.reactions;
+          if (fresh.text !== undefined && !dto.unsent) next.text = fresh.text;
+          return next;
+        });
+      }
+      return;
+    }
+    if (
+      type === "NOTIFICATION_MESSAGE_REACTION" || type === "47"
+      || type === "NOTIFICATION_THREAD_MESSAGE_REACTION" || type === "55"
+    ) {
+      // Notification payloads only (squareChatMid/messageId/
+      // reactorName/type; 55 has no type, neither has a reactor
+      // mid): the count update arrives as event 46 above, so
+      // applying these too would double-count.
+      return;
+    }
     if (changed || detail.iconRefreshMid) {
       // Rename / icon / memberCount / mute / leave / delete folds
       // land in the DB records, then chat-updated reloads the lists
@@ -3403,6 +3473,42 @@ export class LinejsBackend implements LineBackend {
     } finally {
       this.#squareIconRefreshInFlight.delete(squareChatMid);
     }
+  }
+
+  /**
+   * Reaction event -> stored DTO + message-updated emit (the UI
+   * chip path). Unknown messages are ignored, matching
+   * CacheDb.updateMessage's design: there is no per-message fetch
+   * to chase, and the next history fetch carries Message.reactions
+   * (Talk) / the reaction status (Square) anyway. No emit when
+   * the transform changes nothing (replay / optimistic echo).
+   */
+  async #applyReactionUpdate(
+    chatMid: string,
+    messageId: string,
+    transform: (dto: MessageDto) => MessageDto,
+  ): Promise<void> {
+    const key = `${chatMid}:${messageId}`;
+    let cached = this.#dtoCache.get(key);
+    if (!cached) {
+      const db = await this.#cacheDb();
+      cached = (await db.getMessage(chatMid, messageId))?.dto;
+    }
+    if (!cached) return;
+    const updated = transform(cached);
+    if (JSON.stringify(updated.reactions ?? null)
+      === JSON.stringify(cached.reactions ?? null)
+      && updated.text === cached.text) {
+      return;
+    }
+    this.#dtoCache.set(key, updated);
+    const db = await this.#cacheDb();
+    await db.updateMessage(updated);
+    const stateChat = this.#squareSync.chats.get(chatMid);
+    if (stateChat?.lastMessage?.id === updated.id) {
+      stateChat.lastMessage = updated;
+    }
+    this.#emit({ type: "message-updated", message: updated });
   }
 
   async #emitUnsent(chatMid: string, messageId: string): Promise<void> {
@@ -3620,6 +3726,8 @@ const OPERATION_TYPE_BY_NUMBER: Record<number, string> = {
   133: "NOTIFIED_DELETE_OTHER_FROM_CHAT",
   137: "SEND_CHAT_HIDDEN",
   138: "CHAT_META_SYNC_ALL",
+  139: "SEND_REACTION",
+  140: "NOTIFIED_SEND_REACTION",
   158: "EDIT_MESSAGE",
   159: "NOTIFIED_EDIT_MESSAGE",
 };
@@ -3632,6 +3740,243 @@ export function operationTypeName(type: LINETypes.Operation["type"]): string {
 export function parseMidList(param: string | undefined): string[] {
   if (!param) return [];
   return param.split("\x1e").map((mid) => mid.trim()).filter(Boolean);
+}
+
+// ------------------------------------------------------------- reactions ---
+// Talk SEND_REACTION (139, own) / NOTIFIED_SEND_REACTION (140, other)
+// operation format, from the APK 26.18.2 processors is8/m4 (139) and
+// is8/l2 (140) plus their shared parser ms8/b$a:
+//   param1 = messageId (decimal string)
+//   param2 = JSON string {"chatMid": "...", "curr": {...}}
+//            curr absent/null = reaction cancelled.
+//            curr.predefinedReactionType = MessageReactionType int
+//              (2 NICE .. 7 OMG; the APK map im8/g3 has only these 6)
+//            curr.paidReactionType = {productId, emojiId,
+//              resourceType: "STATIC"|"ANIMATION", version}
+//              (sj3/f$a serializer field names)
+//   param3 = reactor mid (140 only; 139's actor is the profile)
+//   createdTime = reaction time
+// Square has no per-reactor sync event: NOTIFIED_UPDATE_MESSAGE_
+// STATUS (46) carries SquareMessageReactionStatus {totalCount,
+// countByReactionType, myReaction} (aggregate + own), while
+// NOTIFICATION_MESSAGE_REACTION (47) / _THREAD_ (55) are
+// notification payloads (reactorName only, 55 not even the type),
+// so counts are applied from 46 only -- applying 47 too would
+// double-count. MUTATE_MESSAGE (41) carries the full SquareMessage
+// (mock emits it on react; real-server use unverified), so its
+// reactions list replaces the stored one when present.
+
+export type ReactionEntry = NonNullable<MessageDto["reactions"]>[number];
+
+const REACTION_NAME_BY_NUMBER: Record<number, string> = {
+  2: "NICE", 3: "LOVE", 4: "FUN", 5: "AMAZING", 6: "SAD", 7: "OMG",
+};
+
+/** MessageReactionType (name, number or numeric string) -> UI emoji. */
+export function reactionEmojiOf(type: unknown): string | undefined {
+  if (typeof type === "number") {
+    const name = REACTION_NAME_BY_NUMBER[type];
+    return name ? REACTION_EMOJI[name] : undefined;
+  }
+  if (typeof type === "string") {
+    if (type in REACTION_EMOJI) return REACTION_EMOJI[type];
+    const num = Number(type);
+    if (Number.isInteger(num)) return reactionEmojiOf(num);
+  }
+  return undefined;
+}
+
+export interface TalkReactionEvent {
+  chatMid: string;
+  messageId: string;
+  actorMid: string;
+  /** New reaction entry, or null when cancelled. */
+  entry: ReactionEntry | null;
+}
+
+/**
+ * Parse a 139/140 operation. Returns null for anything that does
+ * not match the APK format (missing ids, unparseable JSON, unknown
+ * reaction kind) so the caller drops it instead of guessing.
+ */
+export function parseTalkReactionOperation(
+  operation: LINETypes.Operation,
+  selfMid: string | undefined,
+): TalkReactionEvent | null {
+  const type = operationTypeName(operation.type);
+  if (type !== "SEND_REACTION" && type !== "NOTIFIED_SEND_REACTION") return null;
+  const messageId = operation.param1;
+  const actorMid = type === "SEND_REACTION" ? selfMid : operation.param3;
+  if (!messageId || !actorMid || !operation.param2) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(operation.param2);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const { chatMid, curr } = parsed as { chatMid?: unknown; curr?: unknown };
+  if (typeof chatMid !== "string" || !chatMid) return null;
+  if (curr === undefined || curr === null) {
+    return { chatMid, messageId, actorMid, entry: null };
+  }
+  if (typeof curr !== "object") return null;
+  const currObj = curr as Record<string, unknown>;
+  const paid = currObj.paidReactionType as Record<string, unknown> | undefined;
+  if (paid && typeof paid === "object" && paid.productId && paid.emojiId) {
+    const productId = String(paid.productId);
+    const emojiId = String(paid.emojiId);
+    return {
+      chatMid,
+      messageId,
+      actorMid,
+      entry: {
+        mid: actorMid,
+        reaction: "",
+        paid: {
+          productId,
+          emojiId,
+          resourceType: paid.resourceType ? String(paid.resourceType) : undefined,
+          version: paid.version !== undefined ? Number(paid.version) : undefined,
+          imageUrl: `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${productId}/android/${emojiId}.png`,
+        },
+      },
+    };
+  }
+  const predefined = currObj.predefinedReactionType;
+  if (predefined !== undefined) {
+    // ALL (0) / UNDO (1) never appear in curr per the APK map;
+    // treat them as a cancel rather than inventing a chip.
+    if (predefined === 0 || predefined === 1 || predefined === "0" || predefined === "1"
+      || predefined === "ALL" || predefined === "UNDO") {
+      return { chatMid, messageId, actorMid, entry: null };
+    }
+    const emoji = reactionEmojiOf(predefined);
+    if (!emoji) return null;
+    return { chatMid, messageId, actorMid, entry: { mid: actorMid, reaction: emoji } };
+  }
+  return null;
+}
+
+/**
+ * Replace one actor's reaction (1 message = 1 reaction per user):
+ * the optimistic own update and the 139 echo, or a replayed 140,
+ * therefore never double-count. entry null removes the actor.
+ */
+export function applyReactionEntry(
+  dto: MessageDto,
+  actorMid: string,
+  entry: ReactionEntry | null,
+): MessageDto {
+  const others = (dto.reactions ?? []).filter((r) => r.mid !== actorMid);
+  const reactions = entry ? [...others, entry] : others;
+  const next: MessageDto = { ...dto };
+  if (reactions.length) next.reactions = reactions;
+  else delete next.reactions;
+  return next;
+}
+
+/** Placeholder mid for a Square reactor the aggregate status cannot name. */
+export const SQUARE_REACTION_PLACEHOLDER_PREFIX = "square-reaction:";
+
+export interface SquareReactionStatusLike {
+  totalCount?: number;
+  countByReactionType?: Record<string, number> | Map<unknown, number>;
+  myReaction?: {
+    type?: unknown;
+    reactor?: { squareMemberMid?: string };
+  } | null;
+  // Fid-keyed shape: linejs' MessageStatusContents union decoded
+  // messageReactionStatus as _any (raw {1: total, 2: counts,
+  // 3: myReaction {1: type, 2: reactor {1: squareMemberMid}}})
+  // until the type table named SquareMessageReactionStatus.
+  // Accept both so either vendor snapshot works.
+  1?: number;
+  2?: Record<string, number>;
+  3?: Record<string, unknown> | null;
+}
+
+/**
+ * Reconcile a Square message's reactions with the aggregate
+ * SquareMessageReactionStatus from event 46: counts per type are
+ * exact, own reaction comes from myReaction, known reactor mids
+ * are kept up to the count, and any remainder (reactors never
+ * seen individually) becomes placeholder entries so the chips
+ * show the server count. A later history fetch / MUTATE_MESSAGE
+ * with the real list replaces the placeholders. Paid entries
+ * (Talk-only; should not occur here) are left untouched.
+ */
+export function reconcileSquareReactionStatus(
+  dto: MessageDto,
+  status: SquareReactionStatusLike,
+  selfMids: string[],
+  ownMid: string,
+): MessageDto {
+  const totalCount = status.totalCount ?? status[1];
+  const rawMyReaction = status.myReaction ?? (status[3]
+    ? {
+        type: status[3][1],
+        reactor: {
+          squareMemberMid: (status[3][2] as Record<string, unknown> | undefined)
+            ?.squareMemberMid as string | undefined
+            ?? (status[3][2] as Record<string, unknown> | undefined)?.[1] as
+              string | undefined,
+        },
+      }
+    : undefined);
+  const counts = new Map<string, number>();
+  const rawCounts = status.countByReactionType ?? status[2];
+  const entries: [unknown, unknown][] = rawCounts instanceof Map
+    ? [...rawCounts.entries()]
+    : Object.entries(rawCounts ?? {});
+  for (const [key, value] of entries) {
+    const emoji = reactionEmojiOf(key);
+    const count = Number(value);
+    if (emoji && Number.isFinite(count) && count > 0) {
+      counts.set(emoji, (counts.get(emoji) ?? 0) + count);
+    }
+  }
+  if (!counts.size) {
+    // No per-type breakdown: only a zero total is unambiguous.
+    if (totalCount === 0 && !rawMyReaction) {
+      const next: MessageDto = { ...dto };
+      delete next.reactions;
+      return next;
+    }
+    return dto;
+  }
+  const myEmoji = rawMyReaction ? reactionEmojiOf(rawMyReaction.type) : undefined;
+  const ownMids = new Set([...selfMids, ownMid].filter(Boolean));
+  if (rawMyReaction?.reactor?.squareMemberMid) {
+    ownMids.add(rawMyReaction.reactor.squareMemberMid);
+  }
+  const existing = dto.reactions ?? [];
+  const paid = existing.filter((r) => r.paid);
+  const known = existing.filter(
+    (r) => !r.paid && !ownMids.has(r.mid)
+      && !r.mid.startsWith(SQUARE_REACTION_PLACEHOLDER_PREFIX),
+  );
+  const reactions: ReactionEntry[] = [...paid];
+  if (myEmoji && ownMid) reactions.push({ mid: ownMid, reaction: myEmoji });
+  for (const [emoji, count] of counts) {
+    let remaining = count - (myEmoji === emoji && ownMid ? 1 : 0);
+    for (const entry of known) {
+      if (remaining <= 0) break;
+      if (entry.reaction !== emoji) continue;
+      reactions.push(entry);
+      remaining--;
+    }
+    for (let i = 0; remaining > 0; i++, remaining--) {
+      reactions.push({
+        mid: `${SQUARE_REACTION_PLACEHOLDER_PREFIX}${emoji}:${i}`,
+        reaction: emoji,
+      });
+    }
+  }
+  const next: MessageDto = { ...dto };
+  if (reactions.length) next.reactions = reactions;
+  else delete next.reactions;
+  return next;
 }
 
 /** Displayed chat-detail fields differ (drives chat-updated emit). */
@@ -3681,6 +4026,10 @@ const SQUARE_EVENT_TYPE_BY_NUMBER: Record<number, string> = {
   33: "NOTIFIED_ADD_BOT",
   34: "NOTIFIED_REMOVE_BOT",
   38: "NOTIFIED_UPDATE_SQUARE_CHAT_MAX_MEMBER_COUNT",
+  41: "MUTATE_MESSAGE",
+  46: "NOTIFIED_UPDATE_MESSAGE_STATUS",
+  47: "NOTIFICATION_MESSAGE_REACTION",
+  55: "NOTIFICATION_THREAD_MESSAGE_REACTION",
 };
 
 export function squareEventTypeName(

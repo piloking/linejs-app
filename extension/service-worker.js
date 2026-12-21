@@ -33,33 +33,115 @@ async function rememberAppTab(tabId) {
   await chrome.storage.session.set({ [TAB_ID_KEY]: tabId }).catch(() => {});
 }
 
-// No "tabs" permission (kept minimal), so tab.url is not visible and the
-// app tab cannot be found by URL query. Instead the tab id is remembered
-// in storage.session: set when the worker opens the tab, and refreshed
-// from sender.tab on every message the app page sends (which also covers
-// an app tab the user opened manually). A stale id (tab closed) is
-// dropped when tabs.get fails or tabs.onRemoved fires.
+/** Drop the remembered id, unless a newer app tab replaced it meanwhile. */
+async function forgetAppTab(tabId) {
+  const stored = await chrome.storage.session.get(TAB_ID_KEY).catch(() => ({}));
+  if (stored?.[TAB_ID_KEY] === tabId) {
+    await chrome.storage.session.remove(TAB_ID_KEY).catch(() => {});
+  }
+}
+
+function isAppPageUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const app = new URL(appUrl());
+    return parsed.origin === app.origin &&
+      (parsed.pathname === app.pathname || parsed.pathname === "/");
+  } catch {
+    return false;
+  }
+}
+
+const PROBE_TIMEOUT_MS = 1000;
+const LOADING_RETRY_MS = 300;
+const LOADING_WAIT_MS = 3000;
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Liveness probe: only the app page answers get-state. A tab that was
+ * navigated to a web page has no receiver (no content script is
+ * injected), so tabs.sendMessage rejects there.
+ */
+async function probeAppTab(tabId) {
+  let timer;
+  try {
+    const res = await Promise.race([
+      chrome.tabs.sendMessage(tabId, { type: "linejs-app:get-state" }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("probe timeout")), PROBE_TIMEOUT_MS);
+      }),
+    ]);
+    return res?.ok === true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// No "tabs" permission (kept minimal), so tab.url is not visible for
+// ordinary web pages and the app tab cannot be found by URL query.
+// Instead the tab id is remembered in storage.session: set when the
+// worker opens the tab, and refreshed from sender.tab on every message
+// the app page sends (which also covers an app tab the user opened
+// manually).
+//
+// The remembered tab may no longer show the app (the user typed another
+// URL into its address bar), so existence alone is not enough: every
+// use re-verifies that the tab still is the app page, and forgets it
+// otherwise so a fresh app tab is opened instead of focusing the other
+// site. Verification, cheapest first:
+//   - tab.url, when visible (own extension pages / host-permitted
+//     hosts), decides directly;
+//   - a discarded/frozen tab cannot answer a probe, but focusing it
+//     reloads whatever it shows; it is kept rather than risking a
+//     duplicate app tab (two syncing backends);
+//   - otherwise the get-state probe above. While the tab is still
+//     loading (app page reloading, listener not registered yet) the
+//     probe is retried for a few seconds before giving up, so a reload
+//     does not spawn a duplicate either. A slow-loading other site
+//     delays the fallback open by the same few seconds at most.
+// A closed tab is dropped when tabs.get fails or tabs.onRemoved fires.
 async function findAppTab() {
   const stored = await chrome.storage.session.get(TAB_ID_KEY).catch(() => ({}));
   const storedId = stored?.[TAB_ID_KEY];
   if (storedId === undefined) return null;
-  const tab = await chrome.tabs.get(storedId).catch(() => null);
+  let tab = await chrome.tabs.get(storedId).catch(() => null);
   if (!tab) {
-    await chrome.storage.session.remove(TAB_ID_KEY).catch(() => {});
+    await forgetAppTab(storedId);
     return null;
   }
-  return tab;
+  const deadline = Date.now() + LOADING_WAIT_MS;
+  for (;;) {
+    if (tab.url) {
+      if (isAppPageUrl(tab.url)) return tab;
+      break;
+    }
+    if (tab.discarded || tab.frozen) return tab;
+    if (await probeAppTab(tab.id)) return tab;
+    if (tab.status !== "loading" || Date.now() >= deadline) break;
+    await delay(LOADING_RETRY_MS);
+    tab = await chrome.tabs.get(storedId).catch(() => null);
+    if (!tab) {
+      await forgetAppTab(storedId);
+      return null;
+    }
+  }
+  await forgetAppTab(storedId);
+  return null;
+}
+
+async function focusTab(tab) {
+  await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  if (tab.windowId !== undefined) {
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  }
 }
 
 async function focusOrOpenAppTab() {
   const existing = await findAppTab();
   if (existing) {
-    await chrome.tabs.update(existing.id, { active: true }).catch(() => {});
-    if (existing.windowId !== undefined) {
-      await chrome.windows
-        .update(existing.windowId, { focused: true })
-        .catch(() => {});
-    }
+    await focusTab(existing);
     return existing;
   }
   const tab = await chrome.tabs.create({ url: appUrl() });
@@ -132,17 +214,22 @@ async function popupAction(action) {
     : action === "square" ? "#/squares" : "#/chats";
   const existing = await findAppTab();
   if (existing) {
-    await focusOrOpenAppTab();
-    await chrome.tabs
+    await focusTab(existing);
+    const delivered = await chrome.tabs
       .sendMessage(existing.id, { type: "linejs-app:action", action, hash })
-      .catch(() => {});
-  } else {
-    // New tab: carry the action in the query so the app runs it on load
-    // (logout needs the backend; talk/settings/login are navigation).
-    const url = `${appUrl()}?popupAction=${encodeURIComponent(action)}${hash}`;
-    const tab = await chrome.tabs.create({ url });
-    await rememberAppTab(tab?.id);
+      .then(() => true)
+      .catch(() => false);
+    if (delivered) return { ok: true, state: await currentState() };
+    // The tab navigated away between verification and delivery: fall
+    // through and open a fresh app tab instead of leaving the user on
+    // the other site.
+    await forgetAppTab(existing.id);
   }
+  // New tab: carry the action in the query so the app runs it on load
+  // (logout needs the backend; talk/settings/login are navigation).
+  const url = `${appUrl()}?popupAction=${encodeURIComponent(action)}${hash}`;
+  const tab = await chrome.tabs.create({ url });
+  await rememberAppTab(tab?.id);
   return { ok: true, state: await currentState() };
 }
 
@@ -269,18 +356,18 @@ chrome.notifications.onClicked.addListener((notificationId) => {
   );
 });
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
-  const stored = await chrome.storage.session.get(TAB_ID_KEY).catch(() => ({}));
-  if (stored?.[TAB_ID_KEY] === tabId) {
-    await chrome.storage.session.remove(TAB_ID_KEY).catch(() => {});
-  }
-});
+chrome.tabs.onRemoved.addListener((tabId) => forgetAppTab(tabId));
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
-  // The sender is the app page: remember its tab so the action button and
-  // notification clicks can focus it instead of opening a duplicate.
-  if (sender.tab?.id !== undefined) void rememberAppTab(sender.tab.id);
+  // Remember the app page's tab so the action button and notification
+  // clicks can focus it instead of opening a duplicate. A sender URL
+  // that is not the app page (e.g. a future content script in a web
+  // tab) must not overwrite the tracked tab.
+  if (sender.tab?.id !== undefined &&
+      (sender.url === undefined || isAppPageUrl(sender.url))) {
+    void rememberAppTab(sender.tab.id);
+  }
   handleMessage(message).then(
     (result) => sendResponse(result),
     (e) => sendResponse({ ok: false, error: String(e?.message ?? e) }),

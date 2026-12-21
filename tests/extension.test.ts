@@ -95,9 +95,16 @@ function loadServiceWorker() {
     },
     tabs: {
       create: vi.fn(async (opts: object) => ({ id: 7, windowId: 42, ...opts })),
-      get: vi.fn(async (id: number) => ({ id, windowId: 42 })),
+      // No url: without the "tabs" permission a web page's URL is
+      // hidden; the worker must verify the app tab by probing it.
+      get: vi.fn(async (id: number) => ({ id, windowId: 42, status: "complete" })),
       update: vi.fn(async () => {}),
-      sendMessage: vi.fn(async () => { throw new Error("no receiver"); }),
+      // The app page answers get-state / action; tests simulating a
+      // tab navigated away replace this with a rejection (no receiver).
+      sendMessage: vi.fn(async (_id: number, message: { type?: string }) =>
+        message?.type === "linejs-app:get-state"
+          ? { ok: true, state: { unreadTalk: 0, unreadSquare: 0, loggedIn: false, syncStopped: false } }
+          : { ok: true }),
       onRemoved: on("tabs.onRemoved"),
     },
     storage: {
@@ -130,7 +137,7 @@ function loadServiceWorker() {
     clone: () => ({ ok: true, status: 200 }),
   }));
   const code = readFileSync(join(repoRoot, "extension/service-worker.js"), "utf8");
-  vm.runInNewContext(code, { chrome, caches, fetch: fetchFn, URL, console });
+  vm.runInNewContext(code, { chrome, caches, fetch: fetchFn, URL, console, setTimeout, clearTimeout });
   const sendMessage = (message: unknown) =>
     new Promise<unknown>((resolve) => {
       const keepAlive = listeners["runtime.onMessage"][0](
@@ -179,7 +186,7 @@ describe("extension service worker", () => {
     );
     // Let the async storage.session.set land.
     await vi.waitFor(() => expect(sendResponse).toHaveBeenCalled());
-    chrome.tabs.get.mockResolvedValue({ id: 99, windowId: 5 });
+    chrome.tabs.get.mockResolvedValue({ id: 99, windowId: 5, status: "complete" });
     await listeners["action.onClicked"][0]();
     expect(chrome.tabs.create).not.toHaveBeenCalled();
     expect(chrome.tabs.update).toHaveBeenCalledWith(99, { active: true });
@@ -402,5 +409,186 @@ describe("extension popup", () => {
     expect(chrome.tabs.create).toHaveBeenCalledWith({
       url: "chrome-extension://test-extension-id/index.html?popupAction=square#/squares",
     });
+  });
+});
+
+// Regression: the tracked app tab was navigated to another site from
+// the address bar; popup/notification/action must open a fresh app tab
+// instead of focusing that site. No "tabs" permission, so the worker
+// verifies by probing get-state (no receiver on a web page).
+describe("extension app-tab tracking after navigation", () => {
+  const noReceiver = async () => { throw new Error("Could not establish connection"); };
+
+  async function openThenNavigateAway() {
+    const ctx = loadServiceWorker();
+    await ctx.listeners["action.onClicked"][0]();
+    expect(ctx.chrome.tabs.create).toHaveBeenCalledTimes(1);
+    // User typed another URL into the app tab: probe gets no receiver,
+    // tab.url stays hidden without the "tabs" permission.
+    (ctx.chrome.tabs.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(noReceiver);
+    ctx.chrome.tabs.update.mockClear();
+    return ctx;
+  }
+
+  it("popup talk opens a fresh app tab instead of focusing the other site", async () => {
+    const { chrome, sendMessage } = await openThenNavigateAway();
+    await sendMessage({ type: "linejs-app:popup-action", action: "talk" });
+    expect(chrome.tabs.update).not.toHaveBeenCalledWith(7, { active: true });
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(2);
+    expect(chrome.tabs.create).toHaveBeenLastCalledWith({
+      url: "chrome-extension://test-extension-id/index.html?popupAction=talk#/chats",
+    });
+  });
+
+  it("notification and action clicks open a fresh app tab", async () => {
+    const { chrome, listeners } = await openThenNavigateAway();
+    await listeners["notifications.onClicked"][0]("n1" as never);
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(2);
+    expect(chrome.tabs.update).not.toHaveBeenCalled();
+    // The fresh tab is tracked again: navigating it away too and
+    // clicking the action opens another, never focuses the site.
+    await listeners["action.onClicked"][0]();
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(3);
+    expect(chrome.tabs.update).not.toHaveBeenCalled();
+  });
+
+  it("popup-state reports the app tab as not open after navigation", async () => {
+    const { sendMessage } = await openThenNavigateAway();
+    const res = await sendMessage({ type: "linejs-app:popup-state" }) as
+      { state: { appTabOpen: boolean } };
+    expect(res.state.appTabOpen).toBe(false);
+  });
+
+  it("stop after navigation persists the flag without messaging the site", async () => {
+    const { chrome, sendMessage } = await openThenNavigateAway();
+    const stopped = await sendMessage({ type: "linejs-app:popup-action", action: "stop" }) as
+      { state: { syncStopped: boolean; appTabOpen: boolean } };
+    expect(stopped.state).toMatchObject({ syncStopped: true, appTabOpen: false });
+    const sentTypes = (chrome.tabs.sendMessage as ReturnType<typeof vi.fn>).mock.calls
+      .map(([, message]) => (message as { type: string }).type);
+    expect(sentTypes).not.toContain("linejs-app:action");
+    // Resume likewise, then talk opens a fresh tab carrying the action.
+    await sendMessage({ type: "linejs-app:popup-action", action: "resume" });
+    await sendMessage({ type: "linejs-app:popup-action", action: "talk" });
+    expect(chrome.tabs.create).toHaveBeenLastCalledWith({
+      url: "chrome-extension://test-extension-id/index.html?popupAction=talk#/chats",
+    });
+  });
+
+  it("visible non-app tab.url decides without probing", async () => {
+    const { chrome, listeners } = loadServiceWorker();
+    await listeners["action.onClicked"][0]();
+    // Host-permitted host: url is visible even without "tabs".
+    chrome.tabs.get.mockResolvedValue(
+      { id: 7, windowId: 42, status: "complete", url: "https://legy-jp.line-apps.com/" } as never,
+    );
+    (chrome.tabs.sendMessage as ReturnType<typeof vi.fn>).mockClear();
+    chrome.tabs.update.mockClear();
+    await listeners["action.onClicked"][0]();
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(2);
+    expect(chrome.tabs.update).not.toHaveBeenCalled();
+    expect(chrome.tabs.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("visible app tab.url focuses even before the page answers", async () => {
+    const { chrome, listeners } = loadServiceWorker();
+    await listeners["action.onClicked"][0]();
+    chrome.tabs.get.mockResolvedValue({
+      id: 7, windowId: 42, status: "loading",
+      url: "chrome-extension://test-extension-id/index.html#/chats",
+    } as never);
+    (chrome.tabs.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(noReceiver);
+    await listeners["action.onClicked"][0]();
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.update).toHaveBeenCalledWith(7, { active: true });
+  });
+
+  it("app page reload: probe retried while loading, no duplicate tab", async () => {
+    const { chrome, listeners } = loadServiceWorker();
+    await listeners["action.onClicked"][0]();
+    chrome.tabs.get.mockResolvedValue({ id: 7, windowId: 42, status: "loading" } as never);
+    let probes = 0;
+    (chrome.tabs.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(
+      async () => {
+        probes += 1;
+        if (probes === 1) throw new Error("no receiver yet");
+        return { ok: true, state: {} };
+      },
+    );
+    await listeners["action.onClicked"][0]();
+    expect(probes).toBeGreaterThan(1);
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.update).toHaveBeenCalledWith(7, { active: true });
+  });
+
+  it("slow-loading other site: opens fresh tab once loading finishes", async () => {
+    const { chrome, listeners } = loadServiceWorker();
+    await listeners["action.onClicked"][0]();
+    chrome.tabs.get
+      .mockResolvedValueOnce({ id: 7, windowId: 42, status: "loading" } as never)
+      .mockResolvedValue({ id: 7, windowId: 42, status: "complete" } as never);
+    (chrome.tabs.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(noReceiver);
+    chrome.tabs.update.mockClear();
+    await listeners["action.onClicked"][0]();
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(2);
+    expect(chrome.tabs.update).not.toHaveBeenCalled();
+  });
+
+  it("discarded app tab is focused (reloads) instead of duplicated", async () => {
+    const { chrome, listeners } = loadServiceWorker();
+    await listeners["action.onClicked"][0]();
+    chrome.tabs.get.mockResolvedValue(
+      { id: 7, windowId: 42, status: "complete", discarded: true } as never,
+    );
+    (chrome.tabs.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(noReceiver);
+    await listeners["action.onClicked"][0]();
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.update).toHaveBeenCalledWith(7, { active: true });
+  });
+
+  it("action delivery racing a navigation opens a fresh tab", async () => {
+    const { chrome, sendMessage } = loadServiceWorker();
+    await sendMessage({ type: "linejs-app:popup-action", action: "talk" });
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    (chrome.tabs.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(
+      async (_id: number, message: { type?: string }) => {
+        if (message?.type === "linejs-app:get-state") return { ok: true, state: {} };
+        throw new Error("navigated away");
+      },
+    );
+    await sendMessage({ type: "linejs-app:popup-action", action: "settings" });
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(2);
+    expect(chrome.tabs.create).toHaveBeenLastCalledWith({
+      url: "chrome-extension://test-extension-id/index.html?popupAction=settings#/settings/basic",
+    });
+  });
+
+  it("sender.tab is remembered only for the app page", async () => {
+    const { chrome, listeners } = loadServiceWorker();
+    const sendFrom = async (sender: object) => {
+      const sendResponse = vi.fn();
+      listeners["runtime.onMessage"][0](
+        { type: "linejs-app:badge", count: 1 } as never,
+        sender as never,
+        sendResponse as never,
+      );
+      await vi.waitFor(() => expect(sendResponse).toHaveBeenCalled());
+    };
+    // A web-tab sender (e.g. a future content script) must not hijack
+    // the tracked tab.
+    await sendFrom({ id: "test-extension-id", url: "https://example.com/", tab: { id: 55, windowId: 5 } });
+    await listeners["action.onClicked"][0]();
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.update).not.toHaveBeenCalledWith(55, { active: true });
+    // The app page itself is remembered and focused.
+    await sendFrom({
+      id: "test-extension-id",
+      url: "chrome-extension://test-extension-id/index.html#/chats",
+      tab: { id: 99, windowId: 5 },
+    });
+    chrome.tabs.get.mockResolvedValue({ id: 99, windowId: 5, status: "complete" } as never);
+    await listeners["action.onClicked"][0]();
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.update).toHaveBeenCalledWith(99, { active: true });
   });
 });
