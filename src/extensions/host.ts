@@ -878,15 +878,22 @@ export class ExtensionHost {
     p: Record<string, unknown>,
   ): Promise<unknown> {
     const apps = record.manifest.liff?.apps ?? [];
+    // "*" declaration: any liffId, scopes capped by the declaration;
+    // the actual id goes through the per-request approval below.
     const declared = typeof p.liffId === "string"
-      ? apps.find((a) => a.liffId === p.liffId)
-      : apps.length === 1 ? apps[0] : undefined;
+      ? apps.find((a) => a.liffId === p.liffId) ??
+        apps.find((a) => a.liffId === "*")
+      : apps.length === 1 && apps[0].liffId !== "*" ? apps[0] : undefined;
     if (!declared) {
       throw new Error(
         typeof p.liffId === "string"
           ? `liffId not declared in manifest: ${p.liffId}`
           : "liffId is required (multiple apps declared)",
       );
+    }
+    const liffId = declared.liffId === "*" ? String(p.liffId) : declared.liffId;
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(liffId)) {
+      throw new Error(`invalid liffId: ${liffId}`);
     }
     const requestedScopes = Array.isArray(p.scopes) && p.scopes.length
       ? p.scopes.map(String)
@@ -907,11 +914,11 @@ export class ExtensionHost {
       : contextMid.startsWith("c") ? "グループ"
       : contextMid.startsWith("r") ? "複数人トーク"
       : "オープンチャット";
-    const remembered = hasLiffGrant(record.id, declared.liffId, requestedScopes, contextMid ?? "");
+    const remembered = hasLiffGrant(record.id, liffId, requestedScopes, contextMid ?? "");
     if (!remembered) {
       const input: LiffApprovalInput = {
         extName: record.manifest.name,
-        liffId: declared.liffId,
+        liffId: liffId,
         scopes: requestedScopes,
         contextMid,
         contextKind,
@@ -928,7 +935,7 @@ export class ExtensionHost {
             title: "LIFFトークンの要求",
             body: [
               `拡張機能「${record.manifest.name}」がLIFFトークンを要求しています。`,
-              `liffId: ${declared.liffId}`,
+              `liffId: ${liffId}`,
               `スコープ: ${requestedScopes.map((sc) => `${sc}（${LIFF_SCOPE_DESCRIPTIONS[sc] ?? sc}）`).join(", ")}`,
               contextMid ? `文脈: ${contextKind} ${contextMid}` : "文脈: なし",
               `渡す情報: accessToken${requestedScopes.includes("openid") ? "、idToken" : ""}、context JSON（type/userId/トークID等）${includeContextToken ? "、contextToken生文字列" : ""}`,
@@ -942,7 +949,7 @@ export class ExtensionHost {
       if (remember) {
         rememberLiffGrant({
           extId: record.id,
-          liffId: declared.liffId,
+          liffId: liffId,
           scopes: requestedScopes,
           contextMid: contextMid ?? "",
           grantedAt: Date.now(),
@@ -951,7 +958,7 @@ export class ExtensionHost {
     }
     let view;
     try {
-      view = await this.#backend.issueLiffView(declared.liffId, contextMid);
+      view = await this.#backend.issueLiffView(liffId, contextMid);
     } catch (e) {
       if (e instanceof LiffConsentRequiredError) {
         // Never consent silently: ask, open the consent page, and let
@@ -960,7 +967,7 @@ export class ExtensionHost {
           const open = await this.#ui.confirm(
             {
               title: "LIFFアプリの同意が必要です",
-              body: `「${record.manifest.name}」のLIFFアプリ（${declared.liffId}）はLINE側の同意が必要です。同意ページを開きますか？同意後に拡張が再要求します。`,
+              body: `「${record.manifest.name}」のLIFFアプリ（${liffId}）はLINE側の同意が必要です。同意ページを開きますか？同意後に拡張が再要求します。`,
             },
             record.manifest.name,
           );
@@ -975,9 +982,9 @@ export class ExtensionHost {
     const ownMid = await this.#backend.getProfile().then((pr) => pr.mid).catch(() => undefined);
     const context = buildLiffContext({ view, requested: contextReq, ownMid });
     logEvent("info", "liff",
-      `${record.id} liff token issued liffId=${declared.liffId} scopes=${requestedScopes.join(",")} context=${context.type}`);
+      `${record.id} liff token issued liffId=${liffId} scopes=${requestedScopes.join(",")} context=${context.type}`);
     return {
-      liffId: declared.liffId,
+      liffId: liffId,
       accessToken: view.accessToken,
       // idToken only when openid was requested (minimum disclosure).
       ...(requestedScopes.includes("openid") && view.idToken ? { idToken: view.idToken } : {}),

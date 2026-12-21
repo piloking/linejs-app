@@ -114,7 +114,7 @@ export const BUNDLED_EXTENSIONS: BundledExtension[] = [
     "panel.css": rawThriftPanelCss,
     "panel.js": rawThriftPanelJs,
   }),
-  bundled("liff-sample", "LIFFトークン サンプル", "liff.token権限とカスタムタブのサンプル（トークン+context JSON要求）", {
+  bundled("liff-sample", "LIFFトークン サンプル", "liff.token権限とカスタムタブのサンプル（liffId指定でトークン+context JSON要求、hashつきiframe表示）", {
     "manifest.json": liffSampleManifest,
     "panel.html": liffSamplePanelHtml,
     "panel.css": liffSamplePanelCss,

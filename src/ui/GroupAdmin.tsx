@@ -14,7 +14,6 @@ import {
   InviteLinkBox,
   MemberActionRow,
   asTicketText,
-  extractTicket,
   unsupported,
   useAdminAction,
   v097,
@@ -346,85 +345,81 @@ function asPreview(value: unknown): TicketPreview | null {
   };
 }
 
-export function GroupJoinByTicket({ backend, onJoined }: {
+/**
+ * Group join confirmation for an invitation ticket (ti/g/<ticket>),
+ * opened from paste/QR/message links via OPEN_INVITE_EVENT. The
+ * ticket is previewed on open (findChatByTicket); joining requires
+ * pressing 参加する (acceptChatInvitationByTicket) — never automatic.
+ * There is no dedicated link-input section anymore.
+ */
+export function GroupJoinByTicketDialog({ backend, ticket, onClose, onJoined }: {
   backend: LineBackend;
+  ticket: string;
+  onClose: () => void;
   onJoined?: (chatMid: string) => void;
 }) {
   const api = v097(backend);
   const { busy, error, notice, run } = useAdminAction();
-  const [link, setLink] = useState("");
   const [preview, setPreview] = useState<TicketPreview | null>(null);
   const [joined, setJoined] = useState(false);
 
-  if (!api.findChatByTicket && !api.acceptChatInvitationByTicket) return null;
-
-  const check = () => {
+  useEffect(() => {
     void run(async () => {
       if (!api.findChatByTicket) throw unsupported("招待リンクの確認");
-      const ticket = extractTicket(link);
-      if (!ticket) throw new Error("招待リンクを入力してください");
       const found = asPreview(await api.findChatByTicket(ticket));
       if (!found) throw new Error("グループが見つかりませんでした");
       setPreview(found);
-      setJoined(false);
     }, "確認できませんでした");
-  };
+    // Preview once per ticket (dialog is keyed by launch in app.tsx).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ticket]);
 
   const join = () => {
     if (!preview) return;
     void run(async () => {
       if (!api.acceptChatInvitationByTicket) throw unsupported("リンクからの参加");
-      await api.acceptChatInvitationByTicket(preview.chatMid, extractTicket(link));
+      await api.acceptChatInvitationByTicket(preview.chatMid, ticket);
       setJoined(true);
       onJoined?.(preview.chatMid);
     }, "参加できませんでした", `「${preview.name}」に参加しました`);
   };
 
   return (
-    <section class="admin-section" aria-label="グループ招待リンクから参加">
-      <h3 class="admin-section-title">グループ招待リンクから参加</h3>
-      <ActionMessages error={error} notice={notice} />
-      <label class="field">
-        <span>招待リンク</span>
-        <input
-          value={link}
-          aria-label="グループ招待リンク"
-          placeholder="https://line.me/R/ti/g/..."
-          disabled={busy}
-          onInput={(e) => {
-            setLink((e.currentTarget as HTMLInputElement).value);
-            setPreview(null);
-            setJoined(false);
-          }}
-        />
-      </label>
-      {!preview && (
-        <button
-          type="button"
-          class="btn btn-outline btn-small"
-          disabled={busy || !link.trim()}
-          onClick={check}
-        >
-          確認する
-        </button>
-      )}
-      {preview && !joined && (
+    <PopupShell
+      title="グループに参加"
+      onClose={onClose}
+      footer={(
         <>
-          <p>
-            「{preview.name}」
-            {preview.memberCount != null && `（${preview.memberCount}人）`}
-            に参加しますか？
-          </p>
-          <button
-            type="button"
-            class="btn btn-primary btn-small"
-            disabled={busy || !api.acceptChatInvitationByTicket}
-            onClick={join}
-          >
-            参加する
+          <button type="button" class="btn btn-outline button-cancel" disabled={busy} onClick={onClose}>
+            {joined ? "閉じる" : "キャンセル"}
           </button>
+          {preview && !joined && (
+            <button
+              type="button"
+              class="btn btn-primary button-confirm"
+              disabled={busy || !api.acceptChatInvitationByTicket}
+              onClick={join}
+            >
+              {busy ? "参加中..." : "参加する"}
+            </button>
+          )}
         </>
       )}
-    </section>
+    >
+      <ActionMessages error={error} notice={notice} />
+      {!api.findChatByTicket && (
+        <p class="muted">招待リンクからの参加はこのバックエンドで未対応です。</p>
+      )}
+      {api.findChatByTicket && !preview && !error && (
+        <p><Spinner /> 招待リンクを確認中…</p>
+      )}
+      {preview && !joined && (
+        <p>
+          「{preview.name}」
+          {preview.memberCount != null && `（${preview.memberCount}人）`}
+          に参加しますか？
+        </p>
+      )}
+    </PopupShell>
   );
 }

@@ -340,7 +340,7 @@ export interface SquareDto { mid: string; name: string; pictureUrl?: string; mem
 
 /**
  * Pre-join preview of a Square invitation ticket
- * (findSquareByInvitationTicketV2; PROFILE-SQUARE-ADMIN.md §8).
+ * (findSquareByInvitationTicket; PROFILE-SQUARE-ADMIN.md §8).
  * joinMethod.type: NONE = join immediately, APPROVAL = join request
  * (approvalMessage is the admin's question; the applicant's answer
  * is sent as joinSquareByTicket's options.approvalMessage and stored

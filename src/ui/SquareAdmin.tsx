@@ -665,15 +665,18 @@ const joinMethodLabel = (preview: SquareJoinPreview): string =>
  * join code. A backend without previewSquareByTicket shows 未対応
  * instead of falling back to the old direct-join form.
  */
-export function JoinSquareByTicketDialog({ backend, profile, onClose, onJoined }: {
+export function JoinSquareByTicketDialog({ backend, profile, initialTicket, onClose, onJoined }: {
   backend: LineBackend;
   profile: ProfileDto;
+  /** Ticket from a ti/g2 link (paste/QR/message): prefilled and
+   * previewed on open; joining still requires pressing 参加する. */
+  initialTicket?: string;
   onClose: () => void;
   onJoined?: () => void;
 }) {
   const api = v097(backend);
   const { busy, error, notice, setNotice, run } = useAdminAction();
-  const [link, setLink] = useState("");
+  const [link, setLink] = useState(initialTicket ? `https://line.me/ti/g2/${initialTicket}` : "");
   const [name, setName] = useState(profile.displayName.slice(0, 20));
   const [preview, setPreview] = useState<SquareJoinPreview | null>(null);
   const [previewTicket, setPreviewTicket] = useState("");
@@ -713,6 +716,12 @@ export function JoinSquareByTicketDialog({ backend, profile, onClose, onJoined }
       setJoinCode("");
     }, "確認できませんでした");
   };
+
+  useEffect(() => {
+    if (initialTicket) confirm();
+    // Preview once per ticket (dialog is keyed by launch in app.tsx).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTicket]);
 
   const join = () => {
     void run(async () => {

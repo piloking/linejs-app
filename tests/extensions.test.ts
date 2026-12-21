@@ -516,6 +516,26 @@ describe("panel html", () => {
     expect(html).toContain("lineext");
     expect(html).not.toContain('src="panel.js"');
     expect(html).not.toContain('href="panel.css"');
+    // No LIFF declaration: no frame-src relaxation.
+    expect(html).not.toContain("frame-src");
+  });
+
+  it("allows frame-src only for LIFF-declaring panels (liff-sample iframe)", async () => {
+    const bundled = BUNDLED_EXTENSIONS.find((b) => b.id === "liff-sample")!;
+    const files = await readZip(bundled.buildZip());
+    const record = {
+      id: "liff-sample", manifest: parseManifest(files), files,
+      enabled: true, options: {}, installedAt: 0, updatedAt: 0, order: 0,
+    } satisfies InstalledExtension;
+    const html = buildPanelHtml(record);
+    expect(html).toContain("frame-src https: http://127.0.0.1:* http://localhost:*");
+    expect(html).toContain("connect-src 'none'");
+    expect(html).toContain('id="liffFrame"');
+    expect(html).toContain("LIFFページを表示");
+    // liffId input defaults to the sample id; manifest declares "*"
+    // (any id, per-request approval).
+    expect(html).toContain('id="liffId" value="1656508316-k7jNojXm"');
+    expect(record.manifest.liff?.apps[0].liffId).toBe("*");
   });
 });
 

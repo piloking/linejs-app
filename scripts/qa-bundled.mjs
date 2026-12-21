@@ -353,8 +353,10 @@ try {
     Boolean(v?.ready), `running=${v?.running} ready=${v?.ready}`);
   }
   const frameUrls = page.frames().filter((f) => f !== page.mainFrame()).map((f) => f.url());
+  // Extra about:blank frame = liff-sample's hidden nested LIFF iframe.
   record("app", "guest documents are blob: via ext-sandbox.html (no srcdoc)",
-    frameUrls.length >= 12 && frameUrls.every((u) => u.startsWith("blob:")),
+    frameUrls.filter((u) => u.startsWith("blob:")).length >= 12 &&
+    frameUrls.every((u) => u.startsWith("blob:") || u === "about:blank"),
     `sandboxHits=${sandboxHits} frames=${frameUrls.length} urls=${[...new Set(frameUrls.map((u) => u.split(":")[0]))].join(",")}`);
   // Distinguish "guest inline scripts CSP-blocked" from "scripts ran but
   // the init-port handshake was lost": SDK defines window.lineext.

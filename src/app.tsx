@@ -25,7 +25,9 @@ import { AlbumsPage } from "./ui/Albums";
 import { Settings } from "./ui/Settings";
 import { ProfileEditDialog } from "./ui/ProfileEdit";
 import { LiffOverlay } from "./ui/Liff";
-import { OPEN_LIFF_EVENT, type LiffLaunch } from "./ui/links";
+import { OPEN_INVITE_EVENT, OPEN_LIFF_EVENT, type InviteLaunch, type LiffLaunch } from "./ui/links";
+import { GroupJoinByTicketDialog } from "./ui/GroupAdmin";
+import { JoinSquareByTicketDialog } from "./ui/SquareAdmin";
 import {
   PopupShell,
   ProfileModal,
@@ -89,6 +91,7 @@ export function App({ backend }: { backend: LineBackend }) {
   const [ownProfileOpen, setOwnProfileOpen] = useState(false);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [liffLaunch, setLiffLaunch] = useState<{ launch: LiffLaunch; chatMid?: string; seq: number } | null>(null);
+  const [inviteLaunch, setInviteLaunch] = useState<{ launch: InviteLaunch; seq: number } | null>(null);
   const [nameOverrides, setNameOverrides] = useState<Map<string, string>>(new Map());
   const panelContainerRef = useRef<HTMLDivElement>(null);
   const themeByExtRef = useRef(new Map<string, Record<string, string>>());
@@ -159,6 +162,19 @@ export function App({ backend }: { backend: LineBackend }) {
     };
     window.addEventListener(OPEN_LIFF_EVENT, onOpenLiff);
     return () => window.removeEventListener(OPEN_LIFF_EVENT, onOpenLiff);
+  }, []);
+
+  // Invitation links (ti/g group, ti/g2 open chat) from paste/QR/
+  // message links dispatch OPEN_INVITE_EVENT; the confirmation
+  // dialog previews and joins only on 参加する.
+  useEffect(() => {
+    const onOpenInvite = (e: Event) => {
+      const launch = (e as CustomEvent<InviteLaunch>).detail;
+      if (!launch?.ticket) return;
+      setInviteLaunch({ launch, seq: Date.now() });
+    };
+    window.addEventListener(OPEN_INVITE_EVENT, onOpenInvite);
+    return () => window.removeEventListener(OPEN_INVITE_EVENT, onOpenInvite);
   }, []);
 
   const profile = session?.status === "ready" ? session.profile : null;
@@ -1053,10 +1069,7 @@ export function App({ backend }: { backend: LineBackend }) {
               />
             )}
             {route.tab === "addFriend" && (
-              <AddFriend
-                backend={backend}
-                onJoinedGroup={(chatMid) => navigate(chatPath("chats", chatMid))}
-              />
+              <AddFriend />
             )}
             {route.tab === "squares" && route.squareChatMid ? (
               activeSquareChat ? (
@@ -1125,6 +1138,31 @@ export function App({ backend }: { backend: LineBackend }) {
         )}
       </div>
       {extOverlay}
+      {inviteLaunch && profile && inviteLaunch.launch.inviteKind === "group" && (
+        <GroupJoinByTicketDialog
+          key={inviteLaunch.seq}
+          backend={backend}
+          ticket={inviteLaunch.launch.ticket}
+          onClose={() => setInviteLaunch(null)}
+          onJoined={(chatMid) => {
+            setInviteLaunch(null);
+            navigate(chatPath("chats", chatMid));
+          }}
+        />
+      )}
+      {inviteLaunch && profile && inviteLaunch.launch.inviteKind === "square" && (
+        <JoinSquareByTicketDialog
+          key={inviteLaunch.seq}
+          backend={backend}
+          profile={profile}
+          initialTicket={inviteLaunch.launch.ticket}
+          onClose={() => setInviteLaunch(null)}
+          onJoined={() => {
+            setInviteLaunch(null);
+            navigate("#/squares");
+          }}
+        />
+      )}
       {liffLaunch && profile && (
         <LiffOverlay
           key={liffLaunch.seq}

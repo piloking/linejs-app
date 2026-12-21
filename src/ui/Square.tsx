@@ -24,7 +24,6 @@ import { notesPath, navigate, squareChatPath, squarePath, squaresPath } from "./
 import { Icon } from "./icons";
 import { TalkRoom, type IncomingEvent } from "./TalkRoom";
 import {
-  JoinSquareByTicketDialog,
   SquareAdminDialog,
   SquareProfileEditDialog,
 } from "./SquareAdmin";
@@ -54,7 +53,6 @@ interface SquaresListProps {
 
 export function SquaresList({ backend, profile, squares, squareChats, error, squareMid, activeChatMid, onRetry, onMarkReadChat, onTogglePinChat, localMutedMids, onToggleLocalMute, extHost }: SquaresListProps) {
   const [query, setQuery] = useState("");
-  const [joinOpen, setJoinOpen] = useState(false);
   const [adminSquare, setAdminSquare] = useState<SquareDto | null>(null);
   const [profileSquare, setProfileSquare] = useState<SquareDto | null>(null);
   const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
@@ -188,11 +186,6 @@ export function SquaresList({ backend, profile, squares, squareChats, error, squ
         ) : (
           <>
             <h1>{tt("menu.menubar.view.openchat", "オープンチャット")}</h1>
-            {backend && profile && (
-              <button type="button" class="btn btn-outline btn-small" onClick={() => setJoinOpen(true)}>
-                リンクから参加
-              </button>
-            )}
           </>
         )}
       </header>
@@ -278,14 +271,6 @@ export function SquaresList({ backend, profile, squares, squareChats, error, squ
           ))}
       </div>
       {menu && <RowContextMenu {...menu} onClose={() => setMenu(null)} />}
-      {joinOpen && backend && profile && (
-        <JoinSquareByTicketDialog
-          backend={backend}
-          profile={profile}
-          onClose={() => setJoinOpen(false)}
-          onJoined={onRetry}
-        />
-      )}
       {adminSquare && backend && (
         <SquareAdminDialog
           backend={backend}

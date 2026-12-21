@@ -2,19 +2,39 @@
   "manifestVersion": 1,
   "id": "liff-sample",
   "name": "LIFFトークン サンプル",
-  "version": "1.0.2",
-  "description": "liff.token権限とカスタムタブ（ui.customTab）のサンプル。manifest宣言のliffId/スコープ内でトークン+context JSONを要求します",
+  "version": "1.0.4",
+  "description": "liff.token権限とカスタムタブ（ui.customTab）のサンプル。liffIdを指定して（既定1656508316-k7jNojXm）トークン+context JSONを要求し、hashつきエンドポイントURLをパネル内iframeで表示します。指定idごとに実行時承認",
   "author": "piloking",
   "ui": {
-    "panel": { "entry": "panel.html", "title": "LIFFサンプル", "width": 420, "height": 560 },
+    "panel": {
+      "entry": "panel.html",
+      "title": "LIFFサンプル",
+      "width": 420,
+      "height": 560
+    },
     "customTabs": [
-      { "id": "liff", "label": "LIFF" }
+      {
+        "id": "liff",
+        "label": "LIFF"
+      }
     ]
   },
   "liff": {
     "apps": [
-      { "liffId": "1656508316-k7jNojXm", "scopes": ["profile", "openid", "chat_message.write"] }
+      {
+        "liffId": "*",
+        "scopes": [
+          "profile",
+          "openid",
+          "chat_message.write"
+        ]
+      }
     ]
   },
-  "scopes": ["ui.panel", "ui.customTab", "liff.token", "ui.toast"]
+  "scopes": [
+    "ui.panel",
+    "ui.customTab",
+    "liff.token",
+    "ui.toast"
+  ]
 }

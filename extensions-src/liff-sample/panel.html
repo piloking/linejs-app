@@ -3,15 +3,21 @@
 <head><meta charset="utf-8"><link rel="stylesheet" href="panel.css"></head>
 <body>
   <h1>LIFFトークン サンプル</h1>
-  <p class="muted">manifest宣言（1656508316-k7jNojXm / profile・openid・chat_message.write）の範囲で要求します。承認ダイアログが出ます。</p>
+  <p class="muted">指定したliffIdで要求します（スコープ上限 profile・openid・chat_message.write）。idごとに承認ダイアログが出ます。</p>
+  <label>liffId
+    <input id="liffId" value="1656508316-k7jNojXm" autocomplete="off">
+  </label>
   <label>文脈 chatMid（任意）
     <input id="chatMid" placeholder="c-group-dev / m-hobby-talk 等" autocomplete="off">
   </label>
   <label><input type="checkbox" id="includeContextToken"> contextToken生文字列も受け取る</label>
   <div class="controls">
     <button id="request" type="button">トークンを要求</button>
+    <button id="open" type="button">LIFFページを表示</button>
     <button id="badge" type="button">タブバッジ+1</button>
   </div>
+  <p class="muted">「LIFFページを表示」はissueLiffViewのエンドポイントURLにhash（access_token/context_token/id_token）を付け、パネル内iframeで実ページを表示します。contextTokenも受け取ります。</p>
+  <iframe id="liffFrame" title="LIFF" hidden></iframe>
   <pre id="result" aria-live="polite"></pre>
   <script src="panel.js"></script>
 </body>

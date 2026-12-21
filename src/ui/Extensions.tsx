@@ -172,7 +172,7 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
             {pending.manifest.liff?.apps && (
               <p class="muted">
                 LIFFアプリ宣言: {pending.manifest.liff.apps
-                  .map((a) => `${a.liffId}（${a.scopes.join(", ")}）`).join(" / ")}
+                  .map((a) => `${a.liffId === "*" ? "任意のliffId（指定ごとに実行時承認）" : a.liffId}（${a.scopes.join(", ")}）`).join(" / ")}
                 。実行時にも承認ダイアログが出ます。
               </p>
             )}

@@ -1099,6 +1099,13 @@ export class MockBackend implements LineBackend {
   async findChatByTicket(ticket: string): Promise<ChatDto | null> {
     this.requireReady();
     if (!ticket) return null;
+    // Age-verification requirement arrives as the thrift exception
+    // reason; the dialog shows it verbatim (mock seed).
+    if (ticket === "mock-group-ticket-age") {
+      throw new Error(
+        "年齢確認が完了していないため、このグループに参加できません。年齢確認を行ってください。",
+      );
+    }
     const chat = this.chats.find((c) => c.invitationTicket === ticket);
     if (chat) return clone(chat);
     // Joinable group that is not in the chat list yet (mock seed
@@ -1562,6 +1569,11 @@ export class MockBackend implements LineBackend {
   ): Promise<SquareJoinPreview> {
     this.requireReady();
     if (!ticket) throw new Error("招待チケットが空です (mock)");
+    if (ticket === "mock-square-ticket-age") {
+      throw new Error(
+        "年齢確認が完了していないため、このオープンチャットに参加できません。年齢確認を行ってください。",
+      );
+    }
     const seed = this.squareJoinSeed(ticket);
     if (seed) {
       return {

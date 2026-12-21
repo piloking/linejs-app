@@ -53,7 +53,23 @@ describe("resolveLink", () => {
       expect(byId.path).toBe("#/addFriend");
       expect(byId.prefillLineId).toBe("some.line.id");
     }
-    expect(resolveLink("line://ti/g/invite-token").kind).toBe("notice");
+    // Invitation tickets open the join confirmation dialog.
+    expect(resolveLink("line://ti/g/invite-token")).toEqual({
+      kind: "invite",
+      launch: { inviteKind: "group", ticket: "invite-token" },
+    });
+    expect(resolveLink("https://line.me/R/ti/g/invite-token")).toEqual({
+      kind: "invite",
+      launch: { inviteKind: "group", ticket: "invite-token" },
+    });
+    expect(resolveLink("https://line.me/ti/g2/square-token")).toEqual({
+      kind: "invite",
+      launch: { inviteKind: "square", ticket: "square-token" },
+    });
+    expect(resolveLink("line://ti/g2/square-token")).toEqual({
+      kind: "invite",
+      launch: { inviteKind: "square", ticket: "square-token" },
+    });
     const groupMid = `c${"0".repeat(31)}64`.slice(0, 33);
     expect(resolveLink(`line://ti/g/${groupMid}`).kind).toBe("route");
   });

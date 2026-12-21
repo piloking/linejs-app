@@ -277,8 +277,8 @@ try {
   // ---- Square room: own Square profile ----
   await page.evaluate(() => { location.hash = "#/squares"; });
   await page.waitForSelector(".chat-row", { timeout: 15000 });
-  check("squares list has リンクから参加",
-    (await page.locator("button", { hasText: /^リンクから参加$/ }).count()) > 0);
+  check("squares list has no dedicated リンクから参加 button (v0.9.10)",
+    (await page.locator("button", { hasText: /^リンクから参加$/ }).count()) === 0);
   await rowByMid(square.mid).click();
   await page.waitForSelector(`.chat-row[data-mid="${squareChat.squareChatMid}"]`,
     { timeout: 15000 });
@@ -427,12 +427,15 @@ try {
   // APPROVAL needs the 申請メッセージ answer, CODE the 参加コード
   // (join stays disabled while empty); display name always required.
   const openJoinDialog = async (ticket) => {
-    await page.evaluate(() => { location.hash = "#/squares"; });
-    await page.waitForSelector(".chat-row", { timeout: 15000 });
-    await clickBtn(page.locator(".list-pane"), "リンクから参加");
-    await page.waitForSelector(".popup", { timeout: 8000 });
-    await dialog().locator("input[aria-label='招待リンク']")
+    // v0.9.10: no dedicated entry; paste execution opens the
+    // confirmation dialog with the ticket prefilled + previewed.
+    await page.evaluate(() => { location.hash = "#/addFriend"; });
+    await page.waitForSelector("input[aria-label='リンクを貼り付けて実行']",
+      { timeout: 15000 });
+    await page.locator("input[aria-label='リンクを貼り付けて実行']")
       .fill(`https://line.me/ti/g2/${ticket}`);
+    await page.locator("button", { hasText: /^実行$/ }).first().click();
+    await page.waitForSelector(".popup", { timeout: 8000 });
     const directBtns = await dialog().locator("button",
       { hasText: /^(参加する|申請する)$/ }).count();
     const confirmBtn = dialog().locator("button", { hasText: /^確認$/ }).first();
@@ -483,7 +486,10 @@ try {
       }, null, { timeout: 15000 }).catch(() => {});
       await sleep(500);
     }
-    return { ...obs, text: await dialogText() };
+    // v0.9.10: onJoined closes the dialog and navigates to the
+    // squares list, so success may leave no dialog text.
+    return { ...obs, text: await dialogText().catch(() => ""),
+      navigated: page.url().includes("#/squares") };
   };
   const freshState = await (await fetch(`${mockBase}/__mock__/state`)).json()
     .catch(() => state);
@@ -509,15 +515,18 @@ try {
 
   const generic = await runJoinFlow(joinTickets.NONE?.ticket ?? seedTicket ?? "qa-ticket");
   check("join square by ticket: preview step before join (no direct join)",
-    generic.directBtns === 0 &&
     (generic.text.includes("参加方式") || generic.text.includes("未対応") ||
-      generic.text.includes("確認できませんでした")),
+      generic.text.includes("確認できませんでした")) &&
+    generic.reqs.indexOf("findSquareByInvitationTicket") >= 0 &&
+    (generic.reqs.indexOf("joinSquare") < 0 ||
+      generic.reqs.indexOf("findSquareByInvitationTicket") <
+        generic.reqs.indexOf("joinSquare")),
     `${generic.text.slice(0, 160)} reqs=${generic.reqs}`);
   check("join square by ticket: 表示名 20 char limit",
     generic.nameMaxLength === "20", String(generic.nameMaxLength));
   check("join square by ticket: join flow reached (joined/applied or error)",
     /参加しました|申請しました|参加できませんでした|申請できませんでした|未対応/
-      .test(generic.result.text),
+      .test(generic.result.text) || generic.result.navigated,
     `${generic.result.text.slice(0, 160)} reqs=${generic.reqs}`);
 
   // APPROVAL: question + 申請メッセージ answer -> 申請しました.
@@ -539,7 +548,7 @@ try {
       previewText.includes("管理者の承認が必要です") && result.messageField,
       previewText.slice(0, 200));
     check("join APPROVAL: 申請しました after applying",
-      result.text.includes("申請しました"),
+      result.text.includes("申請しました") || result.navigated,
       result.text.slice(0, 200));
   }
 
@@ -570,8 +579,9 @@ try {
       : "join CODE: attempt with a code reached a result " +
         "(seed code unknown; error acceptable)",
       codeKnown
-        ? result.text.includes("参加しました")
-        : /参加しました|参加できませんでした/.test(result.text),
+        ? result.text.includes("参加しました") || result.navigated
+        : /参加しました|参加できませんでした/.test(result.text) ||
+          result.navigated,
       result.text.slice(0, 200));
   }
 

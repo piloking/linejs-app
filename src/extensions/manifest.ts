@@ -157,7 +157,9 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
     }
   }
 
-  // liff declaration (allowlist for the liff.token scope)
+  // liff declaration (allowlist for the liff.token scope).
+  // liffId "*" declares any liffId (scope cap only); the actual id
+  // is then approved per request at runtime (liff-sample).
   if (m.liff !== undefined) {
     const liff = m.liff as { apps?: unknown };
     if (typeof liff !== "object" || liff === null || !Array.isArray(liff.apps) || liff.apps.length > 16) {
@@ -165,7 +167,8 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
     } else {
       const seenIds = new Set<string>();
       for (const app of liff.apps as { liffId?: unknown; scopes?: unknown }[]) {
-        if (typeof app?.liffId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(app.liffId)) {
+        if (typeof app?.liffId !== "string" ||
+          (app.liffId !== "*" && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(app.liffId))) {
           fail("liff.apps[].liffId の形式が不正です");
         } else if (seenIds.has(app.liffId)) fail(`liff.apps[].liffId が重複しています: ${app.liffId}`);
         else seenIds.add(app.liffId);

@@ -23,9 +23,16 @@ export interface LiffLaunch {
   query?: string;
 }
 
+export interface InviteLaunch {
+  /** group: ti/g/<ticket>; square: ti/g2/<ticket> (open chat). */
+  inviteKind: "group" | "square";
+  ticket: string;
+}
+
 export type LinkAction =
   | { kind: "external"; href: string }
   | { kind: "liff"; launch: LiffLaunch }
+  | { kind: "invite"; launch: InviteLaunch }
   | { kind: "route"; path: string; notice?: string; prefillLineId?: string }
   | { kind: "draft"; text: string }
   | { kind: "notice"; message: string };
@@ -34,6 +41,10 @@ export const PENDING_DRAFT_KEY = "linejs-app:pending-draft";
 export const PENDING_LINE_ID_KEY = "linejs-app:pending-line-id";
 /** window CustomEvent the app shell listens for to open the LIFF overlay. */
 export const OPEN_LIFF_EVENT = "linejs-app:open-liff";
+/** window CustomEvent the app shell listens for to open the invite
+ * join confirmation dialog (group ti/g, open-chat ti/g2). Joining
+ * always requires the confirmation screen; never automatic. */
+export const OPEN_INVITE_EVENT = "linejs-app:open-invite";
 
 const LIFF_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{2,}$/;
 
@@ -187,10 +198,15 @@ function resolveLineUri(url: URL): LinkAction {
         };
       }
       if ((a === "g" || a === "g2") && b) {
-        if (MID_RE.test(b)) {
+        if (a === "g" && MID_RE.test(b)) {
           return { kind: "route", path: `#/chats/${encodeURIComponent(b)}` };
         }
-        return notice("グループ招待リンクの受付は未対応です（自動参加はしません）");
+        // Invitation ticket: open the join confirmation dialog
+        // (preview -> 参加する). Never joins automatically.
+        return {
+          kind: "invite",
+          launch: { inviteKind: a === "g" ? "group" : "square", ticket: b },
+        };
       }
       return unsupported(tt("menu.menubar.friend.addFriend", "友だち追加"));
     }
@@ -368,6 +384,12 @@ export function handleLink(raw: string, onNotice?: (text: string) => void): void
     case "liff": {
       window.dispatchEvent(
         new CustomEvent<LiffLaunch>(OPEN_LIFF_EVENT, { detail: action.launch }),
+      );
+      return;
+    }
+    case "invite": {
+      window.dispatchEvent(
+        new CustomEvent<InviteLaunch>(OPEN_INVITE_EVENT, { detail: action.launch }),
       );
       return;
     }

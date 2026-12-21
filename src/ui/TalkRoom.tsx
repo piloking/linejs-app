@@ -22,7 +22,7 @@ import { FlexMessageView } from "./FlexMessage";
 import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
 import { Icon } from "./icons";
 import { ReactionIcons, ReactionImage, ReactionListPopup, STANDARD_REACTIONS } from "./reactions";
-import { useVirtualList } from "./virtual";
+import { logScrollDebug, useVirtualList } from "./virtual";
 import { clearDraft, loadDraft, saveDraft } from "./ui-cache";
 import { ConfirmDialog, v097, type AdminChat } from "./admin-common";
 import {
@@ -970,6 +970,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     keys: messageKeys,
     estimateHeight: estimateMessageHeight,
     stickBottomRef,
+    debugLabel: "talk",
     onNearTop: () => { void loadOlderRef.current(); },
     onScrollState: ({ atBottom: bottom }) => {
       stickBottomRef.current = bottom;
@@ -1256,7 +1257,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       `[data-message-id="${CSS.escape(targetId)}"]`,
     ) ?? null;
     const finish = (el: HTMLElement) => {
+      const before = container?.scrollTop ?? 0;
       el.scrollIntoView({ block: "center", behavior: "auto" });
+      if (container) logScrollDebug("talk", container, `jump-scrollIntoView id=${targetId}`, before);
       shakeMessage(targetId);
     };
     stickBottomRef.current = false;
@@ -1269,10 +1272,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     if (rowIndex < 0 || !container) return false;
     let offset = 0;
     for (let i = 0; i < rowIndex; i++) offset += virtual.heightOf(i);
+    const beforeJump = container.scrollTop;
     container.scrollTop = Math.max(
       0,
       offset - container.clientHeight / 2 + virtual.heightOf(rowIndex) / 2,
     );
+    logScrollDebug("talk", container, `jump-offset id=${targetId} row=${rowIndex}`, beforeJump);
     let tries = 0;
     const retry = () => {
       const rendered = findEl();
@@ -2473,7 +2478,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             }}
             onFocus={(e) => {
               const el = e.currentTarget as HTMLDivElement;
-              setTimeout(() => el.scrollIntoView({ block: "nearest" }), 250);
+              setTimeout(() => {
+                const container = scrollElRef.current;
+                const before = container?.scrollTop ?? 0;
+                el.scrollIntoView({ block: "nearest" });
+                if (container) logScrollDebug("talk", container, "composer-focus-scrollIntoView", before);
+              }, 250);
             }}
           />
         </div>

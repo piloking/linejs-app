@@ -105,6 +105,8 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 `liff: {apps: [{liffId, scopes: ["profile","openid",...]}]}` を
 宣言する（インストール承認に表示）。実行時APIの引数はこの宣言の
 範囲内でのみ有効（宣言外の liffId / スコープは拒否）。
+`liffId: "*"` は任意の liffId を許可する宣言で、スコープ上限だけを
+決める。実際の id は要求ごとに実行時承認（記憶も id ごと）。
 
 ### 実行形態の決定規則
 
@@ -334,6 +336,11 @@ const token = await lineext.liff.requestToken({
 //     chatMid?, squareChatMid?, liffId},  // getContext()相当JSON
 //   contextToken?(要求時のみ), endpointUrl, appName, channelId}
 // featureToken は渡さない。
+// endpointUrl + hash（access_token/context_token/id_token）を
+// パネル内iframeに表示すれば実LIFFページを開ける（liff-sampleの
+// 「LIFFページを表示」）。liff宣言のある拡張のパネルCSPだけ
+// frame-src https:（+localhost http、mock用）を許可する。
+// フレーミングヘッダで拒否されるページは表示できない。
 ```
 
 ## 5. 同梱拡張
@@ -357,7 +364,7 @@ const token = await lineext.liff.requestToken({
 | Markdown有効化 | `markdown`（Worker） | ui.render | 描画は host 側サブセット |
 | midコピー / midでユーザー検索 | `mid-tools`（panel） | ui.button, ui.panel, clipboard.write, friends.read, ui.toast | 検索は友だち+自分のみ |
 | 生thriftデータ表示 | `raw-thrift`（panel） | ui.button, ui.panel, debug.raw, clipboard.write, ui.toast | 全locationの追加メニューから起動。JSONツリー・検索・コピー・DL、binary hex/base64切替 |
-| LIFFトークン サンプル | `liff-sample`（panel） | ui.panel, ui.customTab, liff.token, ui.toast | カスタムタブ実演込み。1656508316-k7jNojXm宣言 |
+| LIFFトークン サンプル | `liff-sample`（panel） | ui.panel, ui.customTab, liff.token, ui.toast | カスタムタブ実演込み。liffId指定可（既定1656508316-k7jNojXm、`"*"`宣言でidごと実行時承認）、hashつきiframe表示 |
 
 ## 6. スマホUI
 

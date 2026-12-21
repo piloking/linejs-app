@@ -21,6 +21,31 @@
 /** Distance from the bottom (px) within which follow (re)attaches. */
 export const STICK_BOTTOM_PX = 48;
 
+// Scroll-bug investigation logging (2026-12-21): every JS-driven
+// scrollTop change and total-height (scrollHeight) change in a
+// debug-labelled list goes to console.log with a [scroll-debug]
+// prefix so it can be filtered. Manual user scrolling is not
+// logged; only programmatic changes are, and only when the value
+// actually moves (stick-to-bottom re-asserts every render).
+const fmtPx = (n: number) => Math.round(n * 10) / 10;
+
+/** Log one programmatic scrollTop change (before -> current). */
+export function logScrollDebug(
+  label: string,
+  el: HTMLElement,
+  tag: string,
+  beforeTop: number,
+): void {
+  const afterTop = el.scrollTop;
+  if (Math.abs(afterTop - beforeTop) < 0.01) return;
+  console.log(
+    `[scroll-debug] ${label} ${tag} scrollTop ${fmtPx(beforeTop)} -> ${fmtPx(afterTop)}` +
+    ` (Δ${fmtPx(afterTop - beforeTop)}) scrollHeight=${el.scrollHeight}` +
+    ` clientHeight=${el.clientHeight}` +
+    ` distBottom=${fmtPx(el.scrollHeight - afterTop - el.clientHeight)}`,
+  );
+}
+
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 
 export interface VirtualRange {
@@ -84,6 +109,12 @@ export interface VirtualListOptions {
   onNearTop?: () => void;
   nearTopPx?: number;
   onScrollState?: (state: { scrollTop: number; atBottom: boolean }) => void;
+  /**
+   * When set, programmatic scrollTop / total-height changes are
+   * logged to console.log as `[scroll-debug] <label> ...`
+   * (scroll-bug investigation; chat rooms only).
+   */
+  debugLabel?: string;
 }
 
 export interface VirtualList {
@@ -97,7 +128,7 @@ export interface VirtualList {
 }
 
 export function useVirtualList(options: VirtualListOptions): VirtualList {
-  const { keys, estimateHeight, overscanPx = 600, stickBottomRef, onNearTop, nearTopPx = 240, anchorPrepend = true } = options;
+  const { keys, estimateHeight, overscanPx = 600, stickBottomRef, onNearTop, nearTopPx = 240, anchorPrepend = true, debugLabel } = options;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const measuredRef = useRef(new Map<string, number>());
   const [measureVersion, setMeasureVersion] = useState(0);
@@ -113,6 +144,16 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
 
   const distToBottom = (el: HTMLDivElement) =>
     el.scrollHeight - el.scrollTop - el.clientHeight;
+
+  // Programmatic scrollTop assignment with [scroll-debug] logging.
+  const setScrollTopDebug = useCallback(
+    (el: HTMLDivElement, value: number, tag: string) => {
+      const before = el.scrollTop;
+      el.scrollTop = value;
+      if (debugLabel) logScrollDebug(debugLabel, el, tag, before);
+    },
+    [debugLabel],
+  );
 
   // Set follow state and notify onScrollState when it flips.
   const setStick = useCallback((el: HTMLDivElement, stick: boolean) => {
@@ -148,10 +189,33 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
 
   const range = computeRange(offsets, scrollTop, viewportHeight, overscanPx);
 
-  const scrollToBottom = useCallback(() => {
+  const scrollToBottom = useCallback((tag = "scrollToBottom") => {
     const el = containerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, []);
+    if (el) setScrollTopDebug(el, el.scrollHeight, tag);
+  }, [setScrollTopDebug]);
+
+  // [scroll-debug] total-height (spacer / scrollHeight) changes,
+  // tagged by cause: key count change (append/prepend) vs measured
+  // height updates. Layout effect so el.scrollHeight is post-render.
+  const prevTotalRef = useRef<{ total: number; keys: number; measure: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!debugLabel) return;
+    const total = range.totalHeight;
+    const prev = prevTotalRef.current;
+    prevTotalRef.current = { total, keys: keys.length, measure: measureVersion };
+    if (!prev || Math.abs(total - prev.total) < 0.01) return;
+    const causes: string[] = [];
+    if (keys.length !== prev.keys) causes.push(`keys ${prev.keys}->${keys.length}`);
+    if (measureVersion !== prev.measure) causes.push(`measure v${prev.measure}->v${measureVersion}`);
+    const el = containerRef.current;
+    console.log(
+      `[scroll-debug] ${debugLabel} totalHeight ${fmtPx(prev.total)} -> ${fmtPx(total)}` +
+      ` (Δ${fmtPx(total - prev.total)}) cause=${causes.join("+") || "estimate"}` +
+      (el
+        ? ` scrollTop=${fmtPx(el.scrollTop)} scrollHeight=${el.scrollHeight} clientHeight=${el.clientHeight}`
+        : " (no container)"),
+    );
+  }, [debugLabel, range.totalHeight, keys.length, measureVersion]);
 
   // Prepend anchoring: when new keys appear before the previous first
   // key, shift scrollTop by their height so the same content stays put.
@@ -161,17 +225,21 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
     if (anchorPrepend && el && prev.length && keys.length > prev.length) {
       const firstPrevIndex = keys.indexOf(prev[0]);
       if (firstPrevIndex > 0) {
-        el.scrollTop += offsetsRef.current[firstPrevIndex];
+        setScrollTopDebug(
+          el,
+          el.scrollTop + offsetsRef.current[firstPrevIndex],
+          `prepend-anchor (+${firstPrevIndex} keys, +${fmtPx(offsetsRef.current[firstPrevIndex])}px)`,
+        );
       }
     }
     prevKeysRef.current = keys;
-  }, [keys, anchorPrepend]);
+  }, [keys, anchorPrepend, setScrollTopDebug]);
 
   // Stick to bottom on append / height change while pinned. Never
   // while the user is dragging (scrollbar/touch): the gesture-end
   // settle decides follow from the final position.
   useLayoutEffect(() => {
-    if (stickBottomRef?.current && !interactingRef.current) scrollToBottom();
+    if (stickBottomRef?.current && !interactingRef.current) scrollToBottom("stick-bottom");
   }, [keys.length, offsets, stickBottomRef, scrollToBottom]);
 
   const itemObserverRef = useRef<ResizeObserver | null>(null);
@@ -181,6 +249,8 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
       itemObserverRef.current = new ResizeObserver((entries) => {
         let changed = false;
         let aboveDelta = 0;
+        let totalDelta = 0;
+        let changedCount = 0;
         const el = containerRef.current;
         const currentScrollTop = el?.scrollTop ?? 0;
         for (const entry of entries) {
@@ -192,6 +262,8 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
           measuredRef.current.set(key, height);
           if (assumed === undefined || Math.abs(assumed - height) > 0.5) {
             changed = true;
+            changedCount++;
+            if (assumed !== undefined) totalDelta += height - assumed;
             // Anchor: growth/shrinkage above the viewport shifts content.
             const index = keysRef.current.indexOf(key);
             if (index >= 0 && offsetsRef.current[index] < currentScrollTop && assumed !== undefined) {
@@ -200,15 +272,24 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
           }
         }
         if (changed) {
+          if (debugLabel) {
+            console.log(
+              `[scroll-debug] ${debugLabel} measure entries=${entries.length} changed=${changedCount}` +
+              ` totalDelta=${fmtPx(totalDelta)} aboveDelta=${fmtPx(aboveDelta)}` +
+              (el
+                ? ` scrollTop=${fmtPx(el.scrollTop)} scrollHeight=${el.scrollHeight} clientHeight=${el.clientHeight}`
+                : " (no container)"),
+            );
+          }
           if (el && aboveDelta !== 0 && !stickBottomRef?.current) {
-            el.scrollTop += aboveDelta;
+            setScrollTopDebug(el, el.scrollTop + aboveDelta, "measure-anchor");
           }
           setMeasureVersion((v) => v + 1);
         }
       });
     }
     return itemObserverRef.current;
-  }, [stickBottomRef]);
+  }, [stickBottomRef, debugLabel, setScrollTopDebug]);
 
   const measureRef = useCallback(
     (key: string) => (el: HTMLElement | null) => {
@@ -238,9 +319,9 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
     setViewportHeight(el.clientHeight);
     setScrollTop(el.scrollTop);
     if (optionsRef.current.stickBottomRef?.current) {
-      el.scrollTop = el.scrollHeight;
+      setScrollTopDebug(el, el.scrollHeight, "scrollRef-init-bottom");
     }
-  }, []);
+  }, [setScrollTopDebug]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -320,10 +401,21 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
     el.addEventListener("keydown", onKeyDown);
     let resizeObserver: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
+      let prevClientHeight = el.clientHeight;
       resizeObserver = new ResizeObserver(() => {
+        const label = optionsRef.current.debugLabel;
+        if (label && el.clientHeight !== prevClientHeight) {
+          console.log(
+            `[scroll-debug] ${label} viewport clientHeight ${prevClientHeight} -> ${el.clientHeight}` +
+            ` scrollTop=${fmtPx(el.scrollTop)} scrollHeight=${el.scrollHeight}`,
+          );
+        }
+        prevClientHeight = el.clientHeight;
         setViewportHeight(el.clientHeight);
         if (optionsRef.current.stickBottomRef?.current && !interactingRef.current) {
+          const before = el.scrollTop;
           el.scrollTop = el.scrollHeight;
+          if (label) logScrollDebug(label, el, "container-resize-bottom", before);
         }
       });
       resizeObserver.observe(el);

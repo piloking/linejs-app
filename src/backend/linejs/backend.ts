@@ -161,6 +161,25 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Thrift exception reason (TalkException/SquareException `reason`),
+ * verbatim. linejs carries it in InternalError.data and in the
+ * message JSON; the age-verification requirement for invite tickets
+ * arrives only as this text, so surface it as-is instead of a
+ * generic failure label.
+ */
+function thriftReason(error: unknown): string | undefined {
+  const data = (error as { data?: { reason?: unknown } })?.data;
+  if (typeof data?.reason === "string" && data.reason) return data.reason;
+  return undefined;
+}
+
+/** Rethrow with the thrift reason as the message when present. */
+function throwThriftReason(error: unknown): never {
+  const reason = thriftReason(error);
+  throw reason ? new Error(reason) : error;
+}
+
 function isAuthRejection(error: unknown): boolean {
   const text = `${(error as { name?: string })?.name ?? ""} ${errorMessage(error)}`;
   return /NOT_AUTHORIZED|NotAuthorized|MUST_REFRESH|INVALID_TOKEN|AUTHENTICATION_FAILED|401|403/i.test(text);
@@ -2105,9 +2124,12 @@ export class LinejsBackend implements LineBackend {
       });
       if (!res.chat?.chatMid) return null;
       return chatToDto(res.chat);
-    } catch {
-      // Invalid/expired ticket surfaces as a TalkException; the
-      // contract shape for that is null.
+    } catch (e) {
+      // TalkException: its reason is the user-facing text (e.g. the
+      // age-verification requirement) — show it verbatim. Only a
+      // reason-less failure collapses to null (not found).
+      const reason = thriftReason(e);
+      if (reason) throw new Error(reason);
       return null;
     }
   }
@@ -3317,23 +3339,25 @@ export class LinejsBackend implements LineBackend {
 
   /**
    * Ticket -> Square + Chat + joinMethod (§8.2/§8.4):
-   * findSquareByInvitationTicketV2, the current app's resolver.
+   * findSquareByInvitationTicket (g2 resolver; not the V2 form).
    * Square.joinMethod.value.approvalValue.message is the admin's
    * approval question (not the applicant's answer).
    */
   async #findSquareByTicket(ticket: string) {
     const base = this.#requireReady();
     if (!ticket) throw new Error("招待チケットが空です");
-    const found = await base.square.findSquareByInvitationTicketV2({
-      request: { invitationTicket: ticket },
-    });
+    const found = await base.square
+      .findSquareByInvitationTicket({
+        request: { invitationTicket: ticket },
+      })
+      .catch(throwThriftReason);
     if (!found.square?.mid) throw new Error("招待リンクが無効です");
     return found;
   }
 
   #squareJoinPreview(
     found: Awaited<
-      ReturnType<BaseClient["square"]["findSquareByInvitationTicketV2"]>
+      ReturnType<BaseClient["square"]["findSquareByInvitationTicket"]>
     >,
   ): SquareJoinPreview {
     const square = found.square;

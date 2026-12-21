@@ -91,6 +91,12 @@ export function buildPanelHtml(record: InstalledExtension): string {
     "img-src data: blob:",
     "font-src data:",
     "connect-src 'none'",
+    // LIFF-declaring extensions may embed the LIFF endpoint page in
+    // an iframe (hash carries the tokens; liff-sample). Localhost
+    // http is for the mock endpoint. Other extensions stay frameless.
+    ...(record.manifest.liff?.apps?.length
+      ? ["frame-src https: http://127.0.0.1:* http://localhost:*"]
+      : []),
     "form-action 'none'",
     "base-uri 'none'",
   ].join("; ");
