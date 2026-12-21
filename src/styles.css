@@ -1886,6 +1886,19 @@ button.announce-item-tap .announce-item-text { display: block; }
   background-repeat: repeat;
   background-position: center;
 }
+/* Vertical (desktop) main nav: solid color only, no theme
+   background image. The horizontal mobile bar keeps the image. */
+@media (min-width: 761px) {
+  .rail { background-image: none; width: 76px; padding-left: 10px; padding-right: 10px; }
+  .rail-tab, .rail-profile { width: 56px; height: 56px; }
+  .nav-list-item .rail-icon,
+  .nav-list-item .rail-tab .ui-icon,
+  .nav-list-item .rail-icon-img,
+  .nav-list-item .custom-tab-icon,
+  .nav-list-item .custom-tab-icon-fallback {
+    width: 50px !important; height: 50px !important;
+  }
+}
 .rail-tab { color: var(--gnb-text); }
 .rail-tab:hover { background: var(--gnb-hover-bg); }
 .rail-tab.active { color: var(--gnb-text-selected); background: var(--gnb-active-bg); }
