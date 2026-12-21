@@ -174,6 +174,13 @@ export interface InstalledExtension {
   order: number;
   /** Bundled extension id when installed from the bundled set. */
   bundled?: boolean;
+  /**
+   * Web extension guest (external page embedding the host iframe via
+   * lineextweb.js). Such records live only in memory: never persisted
+   * to the store, never shown in the installed-extension UI. `id` is
+   * `web:${origin}:${manifest.id}` and `files` is empty.
+   */
+  web?: { origin: string };
 }
 
 export type HookName = "beforeSend" | "beforeMarkRead" | "renderMessage" | "displayName";

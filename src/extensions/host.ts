@@ -15,7 +15,7 @@ import {
   type LiffContextRequest,
 } from "./liff";
 import { sanitizeRaw } from "./raw";
-import { coerceOption, defaultOptions, parseManifest } from "./manifest";
+import { coerceOption, defaultOptions, parseManifest, validateWebManifest } from "./manifest";
 import {
   toLineChat,
   toLineContact,
@@ -36,6 +36,7 @@ import {
   type ButtonContext,
   type DisplayNameResult,
   type ExtCustomTab,
+  type ExtManifest,
   type ExtEventType,
   type GuestMessage,
   type GuestTransport,
@@ -252,8 +253,15 @@ export class ExtensionHost {
     if (this.#running.get(extId)?.hooks.has("displayName")) this.#changed();
   }
 
+  /**
+   * Installed extensions in install order. Web guests are excluded:
+   * they are not installed, and must not surface in the settings UI,
+   * buttonsFor/customTabs, ensureRunning or updateBundled.
+   */
   records(): InstalledExtension[] {
-    return [...this.#records.values()].sort((a, b) => a.order - b.order);
+    return [...this.#records.values()]
+      .filter((r) => !r.web)
+      .sort((a, b) => a.order - b.order);
   }
   isRunning(id: string): boolean { return this.#running.has(id); }
 
@@ -286,12 +294,7 @@ export class ExtensionHost {
       // guests on a dead host; the new host owns them.
       if (this.#disposed) return;
       for (const record of records) this.#records.set(record.id, record);
-      this.#unsubscribe = this.#backend.subscribe((event) => this.#onBackendEvent(event));
-      // Log subscription for debug.logs extensions (entries are masked
-      // at capture time in debug/log.ts).
-      this.#unsubscribeLog = logStore.subscribe((entry) => {
-        this.broadcastEvent("log.entry", entry);
-      });
+      this.#ensureSubscribed();
       for (const record of this.records()) {
         if (record.enabled) this.#startOne(record);
       }
@@ -305,10 +308,28 @@ export class ExtensionHost {
   dispose(): void {
     this.#disposed = true;
     this.#unsubscribe?.();
+    this.#unsubscribe = null;
     this.#unsubscribeLog?.();
+    this.#unsubscribeLog = null;
     for (const timer of this.#retryTimers.values()) clearTimeout(timer);
     this.#retryTimers.clear();
     for (const id of [...this.#running.keys()]) this.#stopOne(id);
+  }
+
+  /**
+   * Backend-event and log subscriptions, shared by start() and
+   * attachWebGuest(): a web guest may connect before start() ran
+   * (host iframe embedded by an external page), and its events must
+   * flow from then on. Idempotent.
+   */
+  #ensureSubscribed(): void {
+    if (this.#disposed || this.#unsubscribe) return;
+    this.#unsubscribe = this.#backend.subscribe((event) => this.#onBackendEvent(event));
+    // Log subscription for debug.logs extensions (entries are masked
+    // at capture time in debug/log.ts).
+    this.#unsubscribeLog = logStore.subscribe((entry) => {
+      this.broadcastEvent("log.entry", entry);
+    });
   }
 
   /**
@@ -365,6 +386,7 @@ export class ExtensionHost {
   ): Promise<InstalledExtension> {
     const manifest = parseManifest(files);
     const existing = this.#records.get(manifest.id);
+    if (existing?.web) throw new Error(`web extension cannot be installed over: ${manifest.id}`);
     const options = { ...defaultOptions(manifest), ...(existing?.options ?? {}) };
     // Drop option values that no longer validate against the new manifest.
     for (const key of Object.keys(options)) {
@@ -396,6 +418,7 @@ export class ExtensionHost {
   async setEnabled(id: string, enabled: boolean): Promise<void> {
     const record = this.#records.get(id);
     if (!record) throw new Error(`extension not installed: ${id}`);
+    if (record.web) throw new Error(`web extension cannot be enabled/disabled: ${id}`);
     record.enabled = enabled;
     await this.#store.put(record);
     this.#resetFailures(id);
@@ -419,6 +442,9 @@ export class ExtensionHost {
   }
 
   async uninstall(id: string): Promise<void> {
+    if (this.#records.get(id)?.web) {
+      throw new Error(`web extension cannot be uninstalled: ${id}`);
+    }
     this.#dynamicTabs.delete(id);
     for (const key of [...this.#tabBadges.keys()]) {
       if (key.startsWith(`${id}:`)) this.#tabBadges.delete(key);
@@ -439,8 +465,88 @@ export class ExtensionHost {
     const record = this.#records.get(id);
     if (!record) throw new Error(`extension not installed: ${id}`);
     record.options[key] = coerceOption(record.manifest, key, value);
-    await this.#store.put(record);
+    if (record.web) {
+      // Web records are not persisted as installed extensions; only
+      // their option values survive, in the kv store.
+      await this.#store.kvSet(id, "__webOptions", record.options);
+    } else {
+      await this.#store.put(record);
+    }
     this.#sendEvent(id, "options.changed", { options: record.options });
+    this.#changed();
+  }
+
+  // ------------------------------------------------------- web guest ----
+
+  /**
+   * Attach a web extension guest (external page via lineextweb.js,
+   * already approved by the user on the host page). The record is
+   * memory-only: never store.put, excluded from records(). Options
+   * start from the manifest defaults merged with the values saved
+   * under kv "__webOptions" (invalid saved values are dropped).
+   * Attaching the same origin+manifest id again stops and replaces
+   * the previous guest. Works before start(): backend/log
+   * subscriptions begin here.
+   */
+  async attachWebGuest(input: {
+    manifest: ExtManifest;
+    origin: string;
+    transport: GuestTransport;
+  }): Promise<InstalledExtension> {
+    if (this.#disposed) throw new Error("extension host is disposed");
+    const manifest = validateWebManifest(input.manifest);
+    const extId = `web:${input.origin}:${manifest.id}`;
+    const options = { ...defaultOptions(manifest) };
+    try {
+      const saved = await this.#store.kvGet(extId, "__webOptions");
+      if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+        for (const [key, value] of Object.entries(saved as Record<string, unknown>)) {
+          try { options[key] = coerceOption(manifest, key, value); }
+          catch { /* drop values that no longer validate */ }
+        }
+      }
+    } catch (e) {
+      console.error(`[lineext] web options load failed for ${extId}`, e);
+      logEvent("warn", "ext", `${extId} web options load failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (this.#disposed) throw new Error("extension host is disposed");
+    const existing = this.#records.get(extId);
+    if (existing && !existing.web) {
+      throw new Error(`extension id conflicts with an installed extension: ${extId}`);
+    }
+    if (existing) {
+      this.#stopOne(extId);
+      this.#resetFailures(extId);
+    }
+    const now = Date.now();
+    const record: InstalledExtension = {
+      id: extId,
+      manifest,
+      files: {},
+      enabled: true,
+      options,
+      installedAt: existing?.installedAt ?? now,
+      updatedAt: now,
+      order: existing?.order
+        ?? Math.max(0, ...[...this.#records.values()].map((r) => r.order + 1)),
+      web: { origin: input.origin },
+    };
+    this.#records.set(extId, record);
+    this.#ensureSubscribed();
+    this.#startWebGuest(record, input.transport);
+    logEvent("info", "ext", `${extId} web guest attached (scopes: ${manifest.scopes.join(",")})`);
+    this.#changed();
+    return record;
+  }
+
+  /** Detach a web guest: stop it and forget the record entirely. */
+  detachWebGuest(extId: string): void {
+    const record = this.#records.get(extId);
+    if (!record?.web) return;
+    this.#stopOne(extId);
+    this.#resetFailures(extId);
+    this.#records.delete(extId);
+    logEvent("info", "ext", `${extId} web guest detached`);
     this.#changed();
   }
 
@@ -448,6 +554,7 @@ export class ExtensionHost {
 
   #startOne(record: InstalledExtension, pendingClicks: PendingClick[] = []): void {
     if (this.#disposed || !record.enabled || this.#running.has(record.id)) return;
+    if (record.web) return; // web guests bring their own transport (attachWebGuest)
     let transport: GuestTransport;
     try {
       transport = this.#createTransport(record);
@@ -475,6 +582,29 @@ export class ExtensionHost {
       console.error(`[lineext] ${record.id} did not announce guest-ready; restarting`);
       const pending = this.#stopOne(record.id, true);
       this.#noteFailure(record, "応答がありません（guest-ready未受信）", pending);
+      this.#changed();
+    }, this.#guestReadyTimeoutMs);
+  }
+
+  /**
+   * Register a web guest on its caller-provided transport. Same
+   * guest-ready watchdog as #startOne, but a timeout only stops the
+   * guest: the external page owns its lifecycle, so there is no
+   * restart and no queued clicks.
+   */
+  #startWebGuest(record: InstalledExtension, transport: GuestTransport): void {
+    const running: Running = {
+      record, transport, hooks: new Set(), hookWaiters: new Map(),
+      ready: false, startedAt: Date.now(), readyTimer: null, pendingClicks: [],
+    };
+    this.#running.set(record.id, running);
+    transport.onMessage((msg) => { void this.#onGuestMessage(record.id, msg); });
+    transport.post({ kind: "init", manifest: record.manifest, options: record.options });
+    running.readyTimer = setTimeout(() => {
+      if (this.#running.get(record.id) !== running || running.ready) return;
+      console.error(`[lineext] ${record.id} did not announce guest-ready; stopping web guest`);
+      logEvent("warn", "ext", `${record.id} web guest-ready timeout; stopping (no restart)`);
+      this.#stopOne(record.id);
       this.#changed();
     }, this.#guestReadyTimeoutMs);
   }
@@ -544,6 +674,7 @@ export class ExtensionHost {
   /** Restart a running extension (e.g. after option change that needs it). */
   restart(id: string): void {
     const record = this.#records.get(id);
+    if (record?.web) throw new Error(`web extension cannot be restarted: ${id}`);
     if (!record?.enabled) return;
     this.#stopOne(id);
     this.#resetFailures(id);
@@ -561,6 +692,14 @@ export class ExtensionHost {
       // reload), so the transferred port is dead and cannot be reused.
       // Restart the guest instead of leaving a zombie "running" entry.
       const record = running.record;
+      if (record.web) {
+        // The external page went away; there is nothing to restart.
+        console.error(`[lineext] ${extId} web guest lost; stopping`);
+        logEvent("warn", "ext", `${extId} web guest lost; stopping`);
+        this.#stopOne(extId);
+        this.#changed();
+        return;
+      }
       if (!record.enabled || this.#disposed) return;
       const now = Date.now();
       const recent = (this.#lostRestarts.get(extId) ?? []).filter((t) => now - t < 60000);
@@ -1360,9 +1499,11 @@ export class ExtensionHost {
   }
 
   #hookRunners(name: HookName): Running[] {
-    return this.records()
-      .map((r) => this.#running.get(r.id))
-      .filter((r): r is Running => Boolean(r?.hooks.has(name)));
+    // Running-based (not records()) so web guests' beforeSend /
+    // beforeMarkRead hooks apply too; install order via record.order.
+    return [...this.#running.values()]
+      .filter((r) => r.hooks.has(name))
+      .sort((a, b) => a.record.order - b.record.order);
   }
 
   /** Run beforeSend hooks in install order. */

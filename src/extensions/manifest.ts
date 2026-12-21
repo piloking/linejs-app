@@ -29,6 +29,34 @@ export function parseManifest(files: Record<string, Uint8Array>): ExtManifest {
 }
 
 export function validateManifest(value: unknown, files: Record<string, Uint8Array>): ExtManifest {
+  return validateManifestInternal(value, files);
+}
+
+/**
+ * Scopes a web extension (external page via lineextweb.js) may not
+ * request: they all presuppose the host app's own UI surface, which a
+ * web guest does not have.
+ */
+export const WEB_FORBIDDEN_SCOPES: readonly Scope[] = [
+  "ui.panel", "ui.button", "ui.customTab", "ui.theme", "ui.tabs", "ui.render",
+];
+
+/**
+ * Validate a web-extension manifest (lineext.init({ manifest })).
+ * Same base rules as a packaged extension, minus everything tied to
+ * package files or the host UI: no main/icon, no ui.panel/buttons/
+ * customTabs, and no WEB_FORBIDDEN_SCOPES. options, network (with
+ * networkHosts) and liff.token (with liff.apps) work as usual.
+ */
+export function validateWebManifest(value: unknown): ExtManifest {
+  return validateManifestInternal(value, null);
+}
+
+function validateManifestInternal(
+  value: unknown,
+  files: Record<string, Uint8Array> | null,
+): ExtManifest {
+  const web = files === null;
   const errors: string[] = [];
   const fail = (msg: string) => { errors.push(msg); };
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -47,12 +75,18 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
     if (typeof path !== "string" || !path) { fail(`${label} が必要です`); return undefined; }
     const pathError = validateEntryPath(path);
     if (pathError) { fail(`${label} のパスが不正です: ${path} (${pathError})`); return undefined; }
-    if (!(path in files)) { fail(`${label} のファイルが zip 内にありません: ${path}`); return undefined; }
+    if (files && !(path in files)) { fail(`${label} のファイルが zip 内にありません: ${path}`); return undefined; }
     return path;
   };
 
-  if (m.icon !== undefined) checkFileRef(m.icon, "icon");
-  if (m.main !== undefined) checkFileRef(m.main, "main");
+  if (web) {
+    // A web guest is the external page itself; there is no package.
+    if (m.icon !== undefined) fail("web版では icon は指定できません");
+    if (m.main !== undefined) fail("web版では main は指定できません");
+  } else {
+    if (m.icon !== undefined) checkFileRef(m.icon, "icon");
+    if (m.main !== undefined) checkFileRef(m.main, "main");
+  }
 
   // ui
   let hasPanel = false;
@@ -60,7 +94,8 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
     if (typeof m.ui !== "object" || m.ui === null) fail("ui はオブジェクトです");
     else {
       const ui = m.ui as Record<string, unknown>;
-      if (ui.panel !== undefined) {
+      if (ui.panel !== undefined && web) fail("web版では ui.panel は指定できません");
+      else if (ui.panel !== undefined) {
         hasPanel = true;
         const panel = ui.panel as Record<string, unknown>;
         if (typeof panel !== "object" || panel === null) fail("ui.panel はオブジェクトです");
@@ -75,7 +110,8 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
           }
         }
       }
-      if (ui.customTabs !== undefined) {
+      if (ui.customTabs !== undefined && web) fail("web版では ui.customTabs は指定できません");
+      else if (ui.customTabs !== undefined) {
         if (!Array.isArray(ui.customTabs) || ui.customTabs.length > 4) {
           fail("ui.customTabs は4件以内の配列です");
         } else {
@@ -94,7 +130,8 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
           }
         }
       }
-      if (ui.buttons !== undefined) {
+      if (ui.buttons !== undefined && web) fail("web版では ui.buttons は指定できません");
+      else if (ui.buttons !== undefined) {
         if (!Array.isArray(ui.buttons) || ui.buttons.length > 32) fail("ui.buttons は32件以内の配列です");
         else {
           const seen = new Set<string>();
@@ -112,7 +149,7 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
       }
     }
   }
-  if (!hasPanel && m.main === undefined) {
+  if (!web && !hasPanel && m.main === undefined) {
     fail("ui.panel が無い場合は main（Workerエントリ）が必須です");
   }
 
@@ -126,6 +163,11 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
       else seen.add(scope as string);
     }
     const scopes = seen as Set<Scope>;
+    if (web) {
+      for (const scope of WEB_FORBIDDEN_SCOPES) {
+        if (scopes.has(scope)) fail(`web版では ${scope} スコープは使えません（本体UI前提のため）`);
+      }
+    }
     const ui = (m.ui ?? {}) as Record<string, unknown>;
     if (hasPanel && !scopes.has("ui.panel")) fail("ui.panel を使う場合は ui.panel スコープが必要です");
     if (Array.isArray(ui.buttons) && ui.buttons.length > 0 && !scopes.has("ui.button")) {
@@ -208,7 +250,7 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
   }
 
   // package contents
-  for (const path of Object.keys(files)) {
+  for (const path of Object.keys(files ?? {})) {
     const ext = path.split(".").pop()?.toLowerCase() ?? "";
     if (!ALLOWED_EXTENSIONS.has(ext)) fail(`許可されていないファイル形式です: ${path}`);
   }

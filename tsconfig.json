@@ -21,6 +21,7 @@
     "tests",
     "vite.config.ts",
     "vite.bookmarklet.config.ts",
+    "vite.webhost.config.ts",
     "types"
   ]
 }

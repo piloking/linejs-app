@@ -6,3 +6,4 @@ dist/
 *.local
 dist-bookmarklet/
 dist-extension/
+dist-webhost/

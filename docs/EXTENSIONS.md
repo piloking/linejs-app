@@ -8,6 +8,16 @@ linejs-app に、zip で配布できる拡張機能を読み込む仕組み。
 host API 経由でのみ LINE 操作を行う。token・E2EE鍵には触れない。
 最初の実装対象として K2ge3Air（LINE Tweak）の機能群を同梱拡張として実装した。
 
+外部ウェブページから同じ API を使うウェブ版もある:
+`<script src="https://piloking.github.io/linejs-app/lineextweb.js">` を
+読み込んで `lineext.init(manifest)` を呼ぶと、画面なし iframe の
+ホストページが承認ダイアログ（呼び出し元オリジン・拡張名・スコープ）を
+出し、承認後に同じ `lineext.*` API が使える。ページ自体が UI になる
+ため、`ui.panel` / `ui.button` / `ui.customTab` / `ui.theme` /
+`ui.tabs` / `ui.render` スコープと `main` / `icon` / `ui.*` 宣言は
+使えない（`ui.toast` / `ui.confirm` はホストのオーバーレイで動く）。
+実装方法は [WEB-EXTENSIONS.md](WEB-EXTENSIONS.md) を参照。
+
 ## 1. パッケージ形式
 
 zip ファイル（拡張子 `.lineext.zip`）:
@@ -183,7 +193,8 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 型定義: `types/lineext.d.ts`（Pages配信:
 https://piloking.github.io/linejs-app/lineext.d.ts ）。
 manifest/options、talk/square/note/ui/storage/liff等の全API、
-イベント封筒、ボタンlocation、hookを含む。JS+JSDocでは
+イベント封筒、ボタンlocation、hookを含む。ウェブ版の
+`lineext.init` / `LineExt.WebManifest` / `LineExt.InitOptions` も含む。JS+JSDocでは
 `/// <reference path="./lineext.d.ts" />` で参照する。
 LINEオブジェクト（Message等）は `@evex-dev/linejs-types` の形で、
 d.ts自体は同パッケージに依存せず構造的に宣言する（保証フィールド+

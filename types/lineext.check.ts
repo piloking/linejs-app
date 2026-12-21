@@ -18,6 +18,29 @@ const manifest: LineExt.Manifest = {
 };
 void manifest;
 
+// Web extension (lineextweb.js): no main/icon/ui fields, web scopes only.
+const webManifest: LineExt.WebManifest = {
+  manifestVersion: 1,
+  id: "sample-web",
+  name: "sample web",
+  version: "1.0.0",
+  scopes: ["talk.read", "talk.write", "talk.events", "storage", "ui.toast"],
+  networkHosts: ["api.example.com"],
+  options: { flag: { type: "boolean", label: "flag", default: true } },
+};
+
+async function checkWeb(): Promise<void> {
+  const initOptions: LineExt.InitOptions = { timeoutMs: 0 };
+  const { manifest: approved, options } = await lineext.init(
+    webManifest, initOptions,
+  );
+  void approved.id;
+  void options;
+  const chats = await lineext.talk.listChats();
+  void chats[0]?.chatMid;
+}
+void checkWeb;
+
 async function check(): Promise<void> {
   const { options } = await lineext.ready();
   void options;

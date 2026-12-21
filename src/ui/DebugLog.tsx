@@ -9,6 +9,12 @@ import {
   revokeAllLiffGrants,
   revokeLiffGrant,
 } from "../extensions/liff";
+import {
+  loadWebGrants,
+  revokeAllWebGrants,
+  revokeWebGrant,
+  webGrantKey,
+} from "../extensions/web";
 import { tt } from "./format";
 
 const LEVELS: LogLevel[] = ["debug", "info", "warn", "error"];
@@ -32,6 +38,7 @@ export function DebugLogPage() {
   const [consoleOutput, setConsoleOutput] = useState(logStore.consoleOutput);
   const [notice, setNotice] = useState("");
   const [grants, setGrants] = useState(loadLiffGrants);
+  const [webGrants, setWebGrants] = useState(loadWebGrants);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => logStore.subscribe(() => setEntries(logStore.entries())), []);
@@ -182,6 +189,38 @@ export function DebugLogPage() {
       {grants.length > 0 && (
         <button type="button" class="btn btn-ghost btn-small"
           onClick={() => { revokeAllLiffGrants(); setGrants([]); }}>
+          すべて取り消す
+        </button>
+      )}
+
+      <h3>Web拡張の権限の記憶</h3>
+      <p class="muted">
+        外部Webページ（lineextweb.js）からの拡張権限要求で「次回から確認しない」を選んだ承認の一覧です。取り消すと次回から再確認します。
+      </p>
+      {webGrants.length === 0 && <p class="muted">記憶された承認はありません</p>}
+      {webGrants.map((g) => {
+        const key = webGrantKey(g.origin, g.extId);
+        return (
+          <div key={key} class="ext-row">
+            <div class="ext-row-main">
+              <div>{g.name}（{g.extId}）</div>
+              <div class="muted">
+                {g.origin} / {g.scopes.join(", ")}
+                {g.networkHosts.length > 0 && ` / networkHosts: ${g.networkHosts.join(", ")}`}
+                {g.liffApps.length > 0 &&
+                  ` / LIFF: ${g.liffApps.map((a) => `${a.liffId}（${a.scopes.join(", ")}）`).join(", ")}`}
+              </div>
+            </div>
+            <button type="button" class="btn btn-outline btn-small"
+              onClick={() => { revokeWebGrant(key); setWebGrants(loadWebGrants()); }}>
+              取り消す
+            </button>
+          </div>
+        );
+      })}
+      {webGrants.length > 0 && (
+        <button type="button" class="btn btn-ghost btn-small"
+          onClick={() => { revokeAllWebGrants(); setWebGrants([]); }}>
           すべて取り消す
         </button>
       )}
