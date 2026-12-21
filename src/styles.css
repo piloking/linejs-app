@@ -1,9 +1,10 @@
 /* linejs-app UI styles. Design tokens from the real LINE app APK
-   (APP-UI.md, binary AXML restored): linegreen #4cc764, own-bubble
-   #9de693, talk background #8cabd8, mention #457ed7, linegray
-   scale; radii/font from the official Chrome extension. Values
-   only — no CSS copied wholesale. Dark theme / custom themes
-   override the vars. */
+   (APP-UI.md, binary AXML restored): linegreen #4cc764, talk
+   background #8cabd8, mention #457ed7, linegray scale; bubble
+   colors/radius/tail/max-width from the official Chrome
+   extension reply form (#efefef / own #c3f69d, 17.5px, 12px
+   tail, 690px). Values only — no CSS copied wholesale. Dark
+   theme / custom themes override the vars. */
 :root {
   --green: #4cc764;
   --green-dark: #3fa653;
@@ -17,8 +18,10 @@
   --border-soft: #efefef;
   --border-strong: #c8c8c8;
   --link: #4270ed;
-  --bubble-other: #ffffff;
-  --bubble-own: #9de693;
+  /* Bubble colors unified with the official-extension reply form
+     (UI-STRUCTURE.md): other #efefef, own #c3f69d. */
+  --bubble-other: #efefef;
+  --bubble-own: #c3f69d;
   --danger: #ff3a44;
   --radius: 5px;
   --radius-lg: 10px;
@@ -189,13 +192,13 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .system-msg span { background: rgba(0, 0, 0, 0.28); color: #fff; border-radius: 12px; padding: 4px 14px; font-size: 12px; display: inline-block; max-width: 85%; }
 .msg-row { display: flex; gap: 8px; margin: 8px 0; align-items: flex-start; }
 .msg-row.own { justify-content: flex-end; }
-.msg-col { max-width: min(70%, 560px); display: flex; flex-direction: column; }
+.msg-col { max-width: min(85%, 690px); display: flex; flex-direction: column; }
 .msg-row.own .msg-col { align-items: flex-end; }
 .msg-sender { font-size: 12px; color: rgba(255, 255, 255, 0.95); margin-bottom: 3px; text-shadow: 0 1px 2px rgba(0,0,0,0.3); }
 .msg-line { display: flex; align-items: flex-end; gap: 6px; }
 .bubble { padding: 9px 13px; border-radius: 18px; line-height: 1.55; word-break: break-word; white-space: pre-wrap; box-shadow: 0 1px 2px rgba(0,0,0,0.12); }
-.bubble-other { background: var(--bubble-other); border-top-left-radius: 6px; }
-.bubble-own { background: var(--bubble-own); border-top-right-radius: 6px; }
+.bubble-other { background: var(--bubble-other) }
+.bubble-own { background: var(--bubble-own) }
 .bubble-sticker { background: transparent; box-shadow: none; padding: 0; }
 .sticker-img { width: 140px; height: 140px; object-fit: contain; display: block; }
 .msg-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; color: rgba(255,255,255,0.95); font-size: 11px; text-shadow: 0 1px 2px rgba(0,0,0,0.35); flex: none; }
@@ -691,8 +694,6 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   padding: 8px 12px; border-radius: var(--radius-bubble);
   font-size: var(--message-font-size); line-height: 1.45;
 }
-.bubble-other { border-top-left-radius: var(--radius); }
-.bubble-own { border-top-right-radius: var(--radius); }
 .msg-meta { font-size: 11px; }
 .sticker-view, .media-view-button { padding: 0; line-height: 0; border-radius: var(--radius-lg); }
 .media-actions { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -1018,7 +1019,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 /* v0.8.0: APK-measured sizes (APP-UI.md §6) + overlay context menus.
    Desktop keeps the Chrome-extension layout; sizes/colors follow
    the real app where they do not conflict. */
-.bubble { padding: 6px 12px 8px; }
+.bubble { padding: 10px 12px; position: relative; }
 .composer { min-height: 51px; background: #fafafa; }
 [data-theme="dark"] .composer { background: var(--bg); }
 .composer-btn { width: 36px; height: 36px; }
@@ -1366,8 +1367,8 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
    official dark theme is unconfirmed, so dark values derive from the
    existing theme tokens. */
 :root {
-  --reply-bg: #efefef;
-  --reply-bg-own: #c3f69d;
+  --reply-bg: var(--bubble-other);
+  --reply-bg-own: var(--bubble-own);
   --reply-preview: #1f1f1f80;
   --reply-divider: #0000001a;
   --reply-bar-bg: #efefef99;
@@ -1381,7 +1382,6 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   --reply-bar-bg: color-mix(in srgb, var(--bg-sub) 60%, transparent);
   --reply-target-border: var(--border-soft);
 }
-.msg-col:has(> .msg-line > .bubble-reply) { max-width: min(85%, 690px); }
 .bubble.bubble-reply {
   display: inline-flex; flex-direction: column;
   max-width: 690px; padding: 0; position: relative;
@@ -1389,14 +1389,15 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   white-space: normal;
 }
 .bubble.bubble-reply.bubble-own { background: var(--reply-bg-own); }
-/* Bubble tail (official icon_tale.svg mask, 12px, top corner). */
-.bubble.bubble-reply::before {
+/* Bubble tail (official icon_tale.svg mask, 12px, top corner) —
+   normal and reply bubbles alike; sticker/media/flex have none. */
+.bubble:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker)::before {
   content: ""; position: absolute; top: 0; left: -3px;
-  width: 12px; height: 12px; background: var(--reply-bg);
+  width: 12px; height: 12px; background: var(--bubble-other);
   clip-path: path("M12 0 L4 0 C7 3 10 7 12 12 Z");
 }
-.bubble.bubble-reply.bubble-own::before {
-  left: auto; right: -3px; background: var(--reply-bg-own);
+.bubble.bubble-own:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker)::before {
+  left: auto; right: -3px; background: var(--bubble-own);
   transform: scaleX(-1);
 }
 .reply-origin {

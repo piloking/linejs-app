@@ -196,6 +196,40 @@ try {
   const seedUnsentText = "取消済みseedメッセージ（モック）";
   check("seed UNSENT history message: body hidden (no extension)",
     await waitBody("送信を取り消しました") && !(await bodyText()).includes(seedUnsentText));
+  // Bubble look unified with official reply form.
+  const bubbleStyles = await page.evaluate(() => {
+    const pick = (sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      const before = getComputedStyle(el, "::before");
+      return { bg: cs.backgroundColor, radius: cs.borderTopLeftRadius,
+        pad: cs.padding, tail: before.content, tailW: before.width,
+        colMax: getComputedStyle(el.closest(".msg-col")).maxWidth };
+    };
+    return { other: pick(".bubble-other:not(.bubble-sticker)"),
+      own: pick(".bubble-own:not(.bubble-sticker)") };
+  });
+  check("other bubble #efefef / radius 17.5px / padding 10px 12px / tail 12px",
+    bubbleStyles.other?.bg === "rgb(239, 239, 239)" &&
+    bubbleStyles.other?.radius === "17.5px" &&
+    bubbleStyles.other?.pad === "10px 12px" &&
+    bubbleStyles.other?.tailW === "12px", JSON.stringify(bubbleStyles.other));
+  check("own bubble #c3f69d / radius 17.5px / tail 12px",
+    bubbleStyles.own?.bg === "rgb(195, 246, 157)" &&
+    bubbleStyles.own?.radius === "17.5px" &&
+    bubbleStyles.own?.tailW === "12px", JSON.stringify(bubbleStyles.own));
+  const darkStyles = await page.evaluate(() => {
+    document.documentElement.dataset.theme = "dark";
+    const bg = (sel) => getComputedStyle(document.querySelector(sel)).backgroundColor;
+    const out = { other: bg(".bubble-other:not(.bubble-sticker)"),
+      own: bg(".bubble-own:not(.bubble-sticker)") };
+    delete document.documentElement.dataset.theme;
+    return out;
+  });
+  check("dark theme bubbles use dark tokens (other #2a2a2a / own #2f7d3b)",
+    darkStyles.other === "rgb(42, 42, 42)" && darkStyles.own === "rgb(47, 125, 59)",
+    JSON.stringify(darkStyles));
   const talkText = uniq("Talk");
   const injected = await inject("/__mock__/inject-message",
     { from: hana.mid, to: selfMid, text: talkText });
