@@ -9,6 +9,7 @@
 // with the usual confirm popup (trusted=false).
 import type { ChatappDto, LineBackend } from "../backend/types";
 import { OPEN_LIFF_EVENT, type LiffLaunch } from "./links";
+import { currentRouteContext, type RouteContext } from "./router";
 
 export const POLL_CHANNEL_ID = "1477715170";
 export const POLL_FALLBACK_LIFF_ID = "1477715170-Pl2JnXpR";
@@ -59,14 +60,20 @@ export function resetPollLiffCache(): void {
  * Open the poll LIFF in the overlay. API-resolved launches are
  * LINE-provided, so they open without the confirm popup
  * (trusted=true); the hardcoded fallback keeps the confirm.
- * Context (chat vs squareChat) comes from the current route in
- * app.tsx, i.e. the room the menu was opened from.
+ * Context is inferred from the route at click time
+ * (#/chats/c... / #/squares/s.../m...), or passed explicitly by
+ * the room menu; it is fixed before the async liffId lookup so a
+ * route change during resolution cannot retarget the poll. The
+ * poll URI's ?chatId= value is encrypted, never a chatMid.
  */
-export async function openPollLiff(backend: LineBackend): Promise<void> {
+export async function openPollLiff(
+  backend: LineBackend, context?: RouteContext,
+): Promise<void> {
+  const fixedContext = context ?? currentRouteContext();
   const liffId = await resolvePollLiffId(backend);
   const launch: LiffLaunch = liffId
-    ? { liffId, trusted: true }
-    : { liffId: POLL_FALLBACK_LIFF_ID };
+    ? { liffId, trusted: true, context: fixedContext }
+    : { liffId: POLL_FALLBACK_LIFF_ID, context: fixedContext };
   window.dispatchEvent(
     new CustomEvent<LiffLaunch>(OPEN_LIFF_EVENT, { detail: launch }),
   );

@@ -1984,7 +1984,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             )}
             {(kind === "square" || chat?.type === "group" || chat?.type === "room") && (
               <button type="button" role="menuitem"
-                onClick={() => { setHeaderMenu(false); void openPollLiff(backend); }}>
+                onClick={() => {
+                  setHeaderMenu(false);
+                  void openPollLiff(backend, kind === "square"
+                    ? { squareChatMid: chatMid, squareMid }
+                    : { chatMid });
+                }}>
                 投票
               </button>
             )}

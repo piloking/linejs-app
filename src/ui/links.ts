@@ -13,7 +13,7 @@
 // with noopener; javascript:/data:/etc. never open. Flex
 // message/postback actions stay unsent (existing policy).
 
-import { chatFocusPath, navigate, squareChatFocusPath, squareCoverPath, squareCreatePath } from "./router";
+import { chatFocusPath, currentRouteContext, navigate, squareChatFocusPath, squareCoverPath, squareCreatePath, type RouteContext } from "./router";
 import { tt } from "./format";
 
 export interface LiffLaunch {
@@ -26,6 +26,12 @@ export interface LiffLaunch {
    * opens without the confirm popup. Sender-supplied links never
    * set this. */
   trusted?: boolean;
+  /** Room context inferred from the route at click time. Present
+   * (possibly empty) when the launcher fixed it; the app shell
+   * then does not re-infer from whatever route is current when
+   * the overlay opens. URI query ids (e.g. poll ?chatId=) are
+   * encrypted values, never context mids. */
+  context?: RouteContext;
 }
 
 export interface InviteLaunch {
@@ -575,7 +581,7 @@ export function uriHookKind(raw: string): UriHookKind | null {
 export interface UriHookRunner {
   hasUriHooks(): boolean;
   beforeOpenUri(
-    uri: string, kind: UriHookKind,
+    uri: string, kind: UriHookKind, context?: RouteContext,
   ): Promise<"pass" | "block" | "panel">;
 }
 
@@ -608,7 +614,12 @@ export function handleLink(
   return (async () => {
     let verdict: "pass" | "block" | "panel" = "pass";
     try {
-      verdict = await runner.beforeOpenUri(raw.trim(), kind);
+      // Context comes from the route the link was opened in
+      // (#/chats/c..., #/squares/s.../m...), never from URI query
+      // values: e.g. the poll LIFF's ?chatId= is encrypted.
+      verdict = await runner.beforeOpenUri(
+        raw.trim(), kind, currentRouteContext(),
+      );
     } catch {
       verdict = "pass"; // a broken runner must not swallow the link
     }
@@ -645,7 +656,9 @@ function executeLink(raw: string, onNotice?: (text: string) => void): void {
     }
     case "liff": {
       window.dispatchEvent(
-        new CustomEvent<LiffLaunch>(OPEN_LIFF_EVENT, { detail: action.launch }),
+        new CustomEvent<LiffLaunch>(OPEN_LIFF_EVENT, {
+          detail: { ...action.launch, context: currentRouteContext() },
+        }),
       );
       return;
     }

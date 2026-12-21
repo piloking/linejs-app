@@ -313,7 +313,7 @@ lineext.hook("renderMessage", ({ chatMid, message, squareMessage, unsent }) =>
 // だけなので、text を返せばそのまま描画+バッジになる。
 // message.updated イベントの message も同様に本文を含む。
 lineext.hook("displayName", ({ kind, mid, name }) => ({ name: "別名" }))
-lineext.hook("beforeOpenUri", async ({ uri, kind }) =>
+lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   ({ action: "pass" } | { action: "block" } | { action: "panel" }))
   // uri.hook スコープ。対象は line://（lineb:// 含む）・liff://・
   // https://line.me/R/...・LIFF恒久リンク
@@ -321,6 +321,11 @@ lineext.hook("beforeOpenUri", async ({ uri, kind }) =>
   // リンククリックのみで、通常の http(s) リンクは対象外。
   // kind は "line" | "liff"（liff.line.me 含む）|
   // "lineMe"、uri は正規化前のクリックされたURIそのもの。
+  // context はクリック時の現在ルートから推測した文脈
+  // （#/chats/c... → {chatMid}、#/squares/s.../m... →
+  // {squareMid, squareChatMid}、トーク外は空/なし）。
+  // URIクエリの値は文脈に使わない（投票LIFFの ?chatId= は
+  // 暗号化済みの値で chatMid ではない）。
   // pass（undefined・タイムアウト・例外・未知の action も含む）は
   // 次の拡張へ、最後まで pass なら通常処理で開く。block は開かない。
   // panel は開かずに自拡張の panel を host が開く（panel 未宣言なら

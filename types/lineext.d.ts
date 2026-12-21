@@ -428,6 +428,18 @@ declare namespace LineExt {
         /** The URI as clicked (trimmed), before normalization. */
         uri: string;
         kind: "line" | "liff" | "lineMe";
+        /**
+         * Room context inferred from the current route at click
+         * time (#/chats/c... -> chatMid, #/squares/s.../m... ->
+         * squareMid + squareChatMid; empty/absent outside a talk).
+         * URI query values are never context (e.g. the poll
+         * LIFF's ?chatId= is encrypted, not a chatMid).
+         */
+        context?: {
+          chatMid?: string;
+          squareMid?: string;
+          squareChatMid?: string;
+        };
       };
       result: {
         /**

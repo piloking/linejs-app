@@ -48,7 +48,17 @@ async function login() {
   await page.waitForSelector(".rail", { timeout: 15000 });
 }
 
-async function openPollFromMenu(label) {
+async function iframeContextClaims() {
+  const src = await page.locator(".liff-overlay iframe").first()
+    .getAttribute("src").catch(() => null);
+  if (!src) return null;
+  const token = new URL(src).hash.match(/context_token=([^&]+)/)?.[1];
+  if (!token) return null;
+  const payload = decodeURIComponent(token).split(".")[1];
+  return JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+}
+
+async function openPollFromMenu(label, expected) {
   await page.locator(".button-more").first().click();
   await page.waitForSelector(".room-header-menu", { timeout: 10000 });
   const item = page.locator(".room-header-menu button", { hasText: "投票" });
@@ -61,6 +71,13 @@ async function openPollFromMenu(label) {
     && !text.includes("表示する"), text.slice(0, 120));
   check(`${label}: poll liffId shown`, text.includes("1477715170-Pl2JnXpR"),
     text.slice(0, 120));
+  // Context is inferred from the room route at click time; the
+  // mock contextToken claims carry it (groupId / squareChatId).
+  const claims = await iframeContextClaims();
+  check(`${label}: route-inferred context`, !!claims
+    && claims.type === expected.type
+    && claims[expected.key] === expected.mid,
+    JSON.stringify(claims));
   await page.locator(".liff-overlay button", { hasText: "閉じる" }).first().click();
   await sleep(500);
 }
@@ -72,7 +89,8 @@ try {
   await page.evaluate(() => { location.hash = "#/chats/c-group-dev"; });
   await page.waitForSelector(".room-scroll", { timeout: 15000 });
   await sleep(800);
-  await openPollFromMenu("group");
+  await openPollFromMenu("group",
+    { type: "group", key: "groupId", mid: "c-group-dev" });
 
   // Open chat room (squareChat context).
   await page.evaluate(() => { location.hash = "#/squares"; });
@@ -87,7 +105,10 @@ try {
       await page.waitForSelector(".room-scroll", { timeout: 15000 }).catch(() => {});
       await sleep(800);
       if (await page.locator(".button-more").count()) {
-        await openPollFromMenu("square");
+        const hash = await page.evaluate(() => location.hash);
+        const squareChatMid = hash.split("/").filter(Boolean).at(-1);
+        await openPollFromMenu("square",
+          { type: "squareChat", key: "squareChatId", mid: squareChatMid });
       }
     }
   }

@@ -33,6 +33,7 @@ import {
   ScopeError,
   type BeforeMarkReadResult,
   type BeforeOpenUriKind,
+  type BeforeOpenUriPayload,
   type BeforeOpenUriResult,
   type BeforeSendResult,
   type ButtonContext,
@@ -1756,10 +1757,12 @@ export class ExtensionHost {
    */
   async beforeOpenUri(
     uri: string, kind: BeforeOpenUriKind,
+    context?: BeforeOpenUriPayload["context"],
   ): Promise<"pass" | "block" | "panel"> {
     for (const running of this.#hookRunners("beforeOpenUri")) {
       const result = await this.#invokeHook<BeforeOpenUriResult>(
-        running, "beforeOpenUri", { uri, kind },
+        running, "beforeOpenUri",
+        { uri, kind, ...(context ? { context } : {}) },
       );
       if (result?.action === "block") return "block";
       if (result?.action === "panel") {
