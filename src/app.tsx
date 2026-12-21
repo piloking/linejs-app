@@ -20,6 +20,7 @@ import { AddFriend, ChatsList, FriendsList } from "./ui/Lists";
 import { Icon, type IconName } from "./ui/icons";
 import { TalkRoom, type IncomingEvent } from "./ui/TalkRoom";
 import { SquareRoom, SquaresList } from "./ui/Square";
+import { SquareCreatePage } from "./ui/SquareCreate";
 import { NotesPage } from "./ui/Notes";
 import { AlbumsPage } from "./ui/Albums";
 import { Settings } from "./ui/Settings";
@@ -1095,7 +1096,14 @@ export function App({ backend }: { backend: LineBackend }) {
             {route.tab === "addFriend" && (
               <AddFriend />
             )}
-            {route.tab === "squares" && route.squareChatMid ? (
+            {route.tab === "squares" && route.squareView === "create" && profile ? (
+              <SquareCreatePage
+                backend={backend}
+                profile={profile}
+                octid={route.squareCreateOctid}
+                onCreated={() => void loadSquares()}
+              />
+            ) : route.tab === "squares" && route.squareChatMid ? (
               activeSquareChat ? (
                 <SquareRoom
                   key={route.squareChatMid}

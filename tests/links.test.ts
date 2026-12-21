@@ -86,7 +86,19 @@ describe("resolveLink", () => {
 
   it("square/group/note routes", () => {
     expect(resolveLink("line://square/main")).toEqual({ kind: "route", path: "#/squares" });
-    expect(resolveLink("line://square/join?squareMid=x").kind).toBe("notice");
+    expect(resolveLink("line://square/join?ticket=abc")).toEqual({
+      kind: "invite",
+      launch: { inviteKind: "square", ticket: "abc" },
+    });
+    expect(resolveLink("line://square/join?emid=xyz").kind).toBe("notice");
+    expect(resolveLink("line://square/createSquare?octid=ref-1")).toEqual({
+      kind: "route",
+      path: "#/squares/create?octid=ref-1",
+    });
+    expect(resolveLink("line://square/createSquare")).toEqual({
+      kind: "route",
+      path: "#/squares/create",
+    });
     const chatMid = `m${"a".repeat(32)}`;
     const squareMid = `s${"d".repeat(32)}`;
     // Square notes need the Square itself (squareMid) plus a chat
@@ -256,5 +268,54 @@ describe("normalizePastedLineLink (paste / QR scan)", () => {
   it("normalized naver forms resolve through the line:// handler", () => {
     const normalized = normalizePastedLineLink("https://qr.line.naver.jp/R/nv/chat");
     expect(resolveLink(normalized!)).toEqual({ kind: "route", path: "#/chats" });
+  });
+});
+
+describe("line:// handler coverage (LINE-URI.md)", () => {
+  it("maps mappable hosts to in-app routes", () => {
+    const groupMid = `c${"b".repeat(32)}`;
+    const squareMid = `s${"d".repeat(32)}`;
+    const chatMid = `m${"a".repeat(32)}`;
+    expect(resolveLink(`line://group/albums?homeId=${groupMid}`))
+      .toEqual({ kind: "route", path: `#/albums/${groupMid}` });
+    expect(resolveLink(`line://moa/albums?chatMid=${groupMid}&albumId=al1`))
+      .toEqual({ kind: "route", path: `#/albums/${groupMid}/al1` });
+    expect(resolveLink(`line://square/home?squareMid=${squareMid}&squareChatMid=${chatMid}`))
+      .toEqual({ kind: "route", path: `#/squares/${squareMid}/${chatMid}` });
+    expect(resolveLink("line://nv/addfriends")).toEqual({ kind: "route", path: "#/addFriend" });
+    for (const raw of [
+      "line://nearby", "line://birthdaylist", "line://manualrepair?category=x",
+      "line://registration", "line://call/contacts", "line://home/profile",
+    ]) {
+      expect(resolveLink(raw).kind, raw).toBe("route");
+    }
+  });
+
+  it("unmappable hosts give a reasoned notice, never silent failure", () => {
+    for (const raw of [
+      "line://square/livetalk", "line://square/report", "line://square/summary",
+      "line://group/create", "line://calendar/list", "line://servicelist",
+      "line://browserhistory", "line://newsSearch?q=x", "line://meeting/list",
+      "line://live/player", "line://emoji/123", "line://sticker/download?id=",
+      "line://msg/image/x", "line://unknownhost/path",
+    ]) {
+      const action = resolveLink(raw);
+      expect(action.kind, raw).toBe("notice");
+      if (action.kind === "notice") expect(action.message.length).toBeGreaterThan(5);
+    }
+  });
+
+  it("dangerous schemes/hosts are never opened", () => {
+    for (const raw of [
+      "line://jpki?transactionId=x", "line://pnp/agreement",
+      "line://premium/lyp/subscribe?success_url=https://example.com",
+      "https://access.line.me/oauth2/v2.1/login?x=1",
+      "https://business-account.line.me/",
+      "https://touch.line.me/",
+      "https://lin.ee/abc",
+      "https://u.lin.ee/abc",
+    ]) {
+      expect(resolveLink(raw).kind, raw).toBe("notice");
+    }
   });
 });

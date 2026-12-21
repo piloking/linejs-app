@@ -48,6 +48,8 @@ import type {
   SendOptions,
   SessionState,
   SquareChatDto,
+  SquareCreateInput,
+  SquareCreateResult,
   SquareDto,
   SquareJoinPreview,
   StickerPackageDto,
@@ -3487,6 +3489,54 @@ export class LinejsBackend implements LineBackend {
       this.#emitSquareUpdated(squareMid);
     }
     return { squareMid, squareChatMid: joinedChatMid, membershipState };
+  }
+
+  /**
+   * Create an OpenChat via linejs SquareService.createSquare.
+   * octid (line://square/createSquare?octid=...) is a referral id
+   * with no field in CreateSquareRequest, so it is carried in the
+   * input but not sent (and never logged).
+   */
+  async createSquare(input: SquareCreateInput): Promise<SquareCreateResult> {
+    const base = this.#requireReady();
+    const name = input.name.trim();
+    const displayName = input.displayName.trim();
+    if (!name) throw new Error("オープンチャット名を入力してください");
+    if (!displayName) throw new Error("表示名を入力してください");
+    if (input.joinMethodType === "CODE") {
+      throw new Error("コード制での作成は未対応です（参加コードを設定できません）");
+    }
+    let created;
+    try {
+      created = await base.square.createSquare({
+        squareName: name,
+        displayName,
+        description: input.description?.trim() || undefined,
+        searchable: input.searchable ?? false,
+        squareJoinMethodType: input.joinMethodType ?? "NONE",
+      });
+    } catch (e) {
+      throwThriftReason(e);
+    }
+    const squareMid = created.square?.mid;
+    if (!squareMid) throw new Error("作成結果にオープンチャットが含まれていません");
+    const squareChatMid = created.squareChat?.squareChatMid;
+    if (created.creator?.squareMemberMid) {
+      await this.#persistSquareMember(created.creator);
+      this.#squareSync.selfMember.set(squareMid, created.creator.squareMemberMid);
+    }
+    applyFetchedSquare(
+      this.#squareSync,
+      created.square,
+      created.status?.memberCount,
+    );
+    if (created.squareChat) {
+      applyFetchedSquareChat(this.#squareSync, created.squareChat);
+    }
+    await this.#persistSquareSync().catch(() => {});
+    if (squareChatMid) this.#emit({ type: "chat-updated", chatMid: squareChatMid });
+    this.#emitSquareUpdated(squareMid);
+    return { squareMid, squareChatMid };
   }
 
   /**

@@ -20,7 +20,7 @@ import {
   chatLastMessageText,
   compareSquareChats,
 } from "../backend/types";
-import { notesPath, navigate, squareChatPath, squarePath, squaresPath } from "./router";
+import { notesPath, navigate, squareChatPath, squareCreatePath, squarePath, squaresPath } from "./router";
 import { Icon } from "./icons";
 import { TalkRoom, type IncomingEvent } from "./TalkRoom";
 import {
@@ -186,6 +186,13 @@ export function SquaresList({ backend, profile, squares, squareChats, error, squ
         ) : (
           <>
             <h1>{tt("menu.menubar.view.openchat", "オープンチャット")}</h1>
+            <button
+              type="button"
+              class="btn btn-outline btn-small"
+              onClick={() => navigate(squareCreatePath())}
+            >
+              オープンチャットを作成
+            </button>
           </>
         )}
       </header>

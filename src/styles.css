@@ -1653,3 +1653,8 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   border-bottom: 1px solid var(--border-soft);
 }
 .invite-banner span { flex: 1; min-width: 140px; }
+.square-create { flex: 1; overflow-y: auto; padding: 24px; max-width: 560px; }
+.square-create h2 { margin-top: 0; }
+.square-create .field-check { flex-direction: row; align-items: center; gap: 8px; }
+.square-create-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.error-text { color: var(--danger, #d32f2f); }

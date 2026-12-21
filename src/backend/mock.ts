@@ -35,6 +35,8 @@ import {
   type SendOptions,
   type SessionState,
   type SquareChatDto,
+  type SquareCreateInput,
+  type SquareCreateResult,
   type SquareDto,
   type SquareJoinPreview,
   type StickerPackageDto,
@@ -1765,6 +1767,28 @@ export class MockBackend implements LineBackend {
     );
     this.emit({ type: "chat-updated", chatMid: squareChatMid });
     return { squareMid, squareChatMid, membershipState: "JOINED" };
+  }
+
+  async createSquare(input: SquareCreateInput): Promise<SquareCreateResult> {
+    this.requireReady();
+    const name = input.name.trim();
+    const displayName = input.displayName.trim();
+    if (!name) throw new Error("オープンチャット名を入力してください (mock)");
+    if (!displayName) throw new Error("表示名を入力してください (mock)");
+    if (input.joinMethodType === "CODE") {
+      throw new Error("コード制での作成は未対応です (mock)");
+    }
+    // octid is a referral id with no wire field; accepted and
+    // dropped here exactly like the real backend (never logged).
+    const n = ++this.seq;
+    const squareMid = `s-created-${n}`;
+    const squareChatMid = `m-created-${n}`;
+    this.materializeJoinedSquare(squareMid, squareChatMid, name, displayName);
+    const registry = this.squareRegistry.get(squareMid) ?? [];
+    const self = registry.find((m) => m.isSelf || m.mid === SELF.mid);
+    if (self) self.role = "ADMIN";
+    this.emit({ type: "chat-updated", chatMid: squareChatMid });
+    return { squareMid, squareChatMid };
   }
 
   async getLeftMembersScheme(squareMid?: string): Promise<string | null> {
