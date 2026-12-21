@@ -1417,8 +1417,11 @@ export class ExtensionHost {
   async #networkFetch(record: InstalledExtension, p: Record<string, unknown>): Promise<unknown> {
     const url = new URL(str(p.url, "url"));
     const isLocalhost = url.hostname === "127.0.0.1" || url.hostname === "localhost";
-    if (url.protocol !== "https:" && !(isLocalhost && url.protocol === "http:")) {
-      throw new Error("network.fetch requires https (http only for localhost)");
+    // dl.shop.line.naver.jp は https の証明書エラー回避のため http を許可する
+    // （テーマZIP取得用。networkHosts 宣言は別途必須）。
+    const isHttpAllowedHost = url.hostname === "dl.shop.line.naver.jp";
+    if (url.protocol !== "https:" && !((isLocalhost || isHttpAllowedHost) && url.protocol === "http:")) {
+      throw new Error("network.fetch requires https (http only for localhost / dl.shop.line.naver.jp)");
     }
     const hosts = record.manifest.networkHosts ?? [];
     const allowed = hosts.some((h) =>
