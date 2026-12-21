@@ -21,6 +21,7 @@ import { Icon } from "./icons";
 import { EmptyState, ErrorBox, Spinner } from "./components";
 import { errText, formatDateLabel, formatTime, tt } from "./format";
 import { loadMediaBlob, MediaViewer, saveMedia } from "./Media";
+import { albumZipFileName, buildAlbumZip } from "./album-zip";
 import { albumPath, albumsPath, navigate } from "./router";
 
 interface Props {
@@ -115,6 +116,7 @@ export function AlbumsPage({
   const [renaming, setRenaming] = useState(false);
   const [nameInput, setNameInput] = useState("");
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [zipProgress, setZipProgress] = useState<{ done: number; total: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const album = albums?.find((a) => a.albumId === albumId);
@@ -224,6 +226,37 @@ export function AlbumsPage({
     }, tt("album.addpopup.desc.retry", "コンテンツを追加できませんでした"));
   };
 
+  const downloadZip = () => {
+    const items = media ?? [];
+    if (!albumId || !items.length || zipProgress) return;
+    setNotice("");
+    setZipProgress({ done: 0, total: items.length });
+    void (async () => {
+      try {
+        const result = await buildAlbumZip(
+          items,
+          async (item) => (await loadMediaBlob(viewerBackend, mediaMessage(item))).blob,
+          (done, total) => setZipProgress({ done, total }),
+        );
+        const url = URL.createObjectURL(result.blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = albumZipFileName(album?.title ?? "");
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        setNotice(
+          result.failed
+            ? `${result.included}件をZIPでダウンロードしました（${result.failed}件取得失敗）`
+            : `${result.included}件をZIPでダウンロードしました`,
+        );
+      } catch (e) {
+        setNotice(`ZIPダウンロードできませんでした: ${errText(e)}`);
+      } finally {
+        setZipProgress(null);
+      }
+    })();
+  };
+
   const removeMedia = (item: AlbumMediaDto) => {
     if (!albumId || !window.confirm("このコンテンツをアルバムから削除しますか？")) return;
     void run(async () => {
@@ -317,6 +350,17 @@ export function AlbumsPage({
                 (e.currentTarget as HTMLInputElement).value = "";
               }}
             />
+            <button
+              type="button"
+              class="btn btn-outline btn-small album-zip-download"
+              disabled={busy || !obsEnabled || !items.length || zipProgress !== null}
+              title={obsEnabled ? undefined : "OBS無効のためダウンロードできません（設定 > 接続設定）"}
+              onClick={downloadZip}
+            >
+              {zipProgress
+                ? `ZIP作成中 ${zipProgress.done}/${zipProgress.total}`
+                : "ZIPダウンロード"}
+            </button>
             <button
               type="button"
               class="btn btn-outline btn-small"
