@@ -38,7 +38,7 @@
     "scripting",
     "declarativeNetRequestWithHostAccess"
   ],
-  "version": "0.9.22",
+  "version": "0.9.23",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0W6FRHwB0sxXg06IAXbpx+Z8hUZ9EOvi+bMCXScL7OXKSu32JQ9TxPFtdW7mpMVLs/zJ/N5+uuIdnKV2fxYCsNUcodZT/M1ahkCBt7IRNpfBtQ5cJjeLTavuSrTjLjFpFs7LdDg1fkGp1URSw/80P9Pvslme+qsCEtP7EuYFmjliRQpfFyhMCrlkxmznWeNtmhc0Mxzd+Z+1L9+KVMdEnqVlcOZKW2aA0o3MAkfVpIR2FjbTe/rnFlULk77mTtlgbkW/LlGCrCDVD3ZXAZzd8FCcGeETPCx+wq4Zwmv7jYK7C3MTng8vc2URJDxWJ66f3Sw5dbWVFa9+lRlZzdD1OQIDAQAB",
   "update_url": "https://piloking.github.io/linejs-app/updates.xml",
   "optional_host_permissions": [
