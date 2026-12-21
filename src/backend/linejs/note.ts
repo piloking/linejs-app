@@ -21,6 +21,7 @@ import {
   type NoteInput,
   type NoteScope,
 } from "../types";
+import { pictureUrl } from "./dto";
 
 /**
  * Square note methods in their current linejs signature
@@ -107,6 +108,9 @@ export class NoteAdapter {
           : authorMid
             ? authorMid
             : ""),
+      ...(pictureUrl(post.authorPictureUrl)
+        ? { authorPictureUrl: pictureUrl(post.authorPictureUrl) }
+        : {}),
       createdAt: post.createdTime,
       updatedAt: post.updatedTime || post.createdTime,
       likeCount: post.likeCount,
@@ -133,6 +137,9 @@ export class NoteAdapter {
           : authorMid
             ? authorMid
             : ""),
+      ...(pictureUrl(comment.authorPictureUrl)
+        ? { authorPictureUrl: pictureUrl(comment.authorPictureUrl) }
+        : {}),
       text: comment.text,
       createdAt: comment.createdTime,
     };

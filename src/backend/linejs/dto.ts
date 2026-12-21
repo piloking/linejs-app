@@ -257,9 +257,43 @@ export function buildDecorationMetadata(
   return metadata;
 }
 
+/**
+ * Note share detection: contentType POSTNOTIFICATION (16) whose
+ * contentMetadata carries note evidence (serviceType SN/NOTE/NT or
+ * a postId). Real Square note share (2026-12-22): serviceType "SN",
+ * postEndUrl "line://square/post?squareMid=...&postId=...&
+ * sourceType=TALKROOM_HOME", metadata.text is the note preview and
+ * the message text is a "{{...}}" placeholder. Album shares share
+ * the contentType (serviceType AB + albumId) and stay system
+ * messages for now; note metadata may also carry cafeId, so
+ * cafeId alone is not album evidence (vyline mappers.ts
+ * parsePostNotification). Returns the note target, or null when
+ * this is not a note share.
+ */
+export function noteShareOf(
+  contentType: LINETypes.ContentType,
+  metadata: Record<string, string>,
+): { homeId?: string; postId?: string } | null {
+  if (contentType !== "POSTNOTIFICATION" && contentType !== 16) return null;
+  const serviceType = String(metadata.serviceType ?? metadata.SERVICE_TYPE ?? "").toUpperCase();
+  let params: URLSearchParams | null = null;
+  const postEndUrl = metadata.postEndUrl ?? metadata.POST_END_URL;
+  if (postEndUrl) {
+    try { params = new URL(postEndUrl, "https://line.me").searchParams; }
+    catch { params = null; }
+  }
+  const postId = metadata.postId ?? metadata.POST_ID ?? metadata.noteId
+    ?? metadata.NOTE_ID ?? params?.get("postId") ?? undefined;
+  if (!postId && serviceType !== "NOTE" && serviceType !== "NT" && serviceType !== "SN") return null;
+  const homeId = metadata.chatId ?? metadata.homeId ?? metadata.HOME_ID
+    ?? params?.get("homeId") ?? params?.get("squareMid") ?? params?.get("chatId") ?? undefined;
+  return { homeId: homeId || undefined, postId: postId || undefined };
+}
+
 export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions): MessageDto {
   const metadata = raw.contentMetadata ?? {};
-  const kind = messageKind(raw.contentType);
+  const note = noteShareOf(raw.contentType, metadata);
+  const kind = note ? "note" : messageKind(raw.contentType);
   const dto: MessageDto = {
     id: String(raw.id),
     chatMid: options.chatMid,
@@ -277,7 +311,14 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
   // 2026-12-21); Square uses SquareMessage.state=UNSENT instead
   // (options.unsent). Either way the body, when present, is kept.
   if (options.unsent || metadata.UNSENT === "true") dto.unsent = true;
+  if (note) dto.note = note;
   if (raw.text) dto.text = raw.text;
+  // Note share: metadata.text is the preview; raw.text is a
+  // "{{...}}" placeholder, never shown.
+  if (note) {
+    if (metadata.text) dto.text = metadata.text;
+    else if (dto.text && /^\{\{.*\}\}$/.test(dto.text.trim())) delete dto.text;
+  }
   if (kind === "location" && raw.location) {
     const loc = raw.location as { title?: string; address?: string };
     dto.text = dto.text ?? loc.title ?? loc.address;

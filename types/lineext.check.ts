@@ -18,19 +18,28 @@ const manifest: LineExt.Manifest = {
 };
 void manifest;
 
-// Web extension (lineextweb.js): no main/icon/ui fields, web scopes only.
+// Web extension (lineextweb.js): panel/buttons/customTabs included,
+// no main / ui.panel.entry (the page itself is entry and panel).
 const webManifest: LineExt.WebManifest = {
   manifestVersion: 1,
   id: "sample-web",
   name: "sample web",
   version: "1.0.0",
-  scopes: ["talk.read", "talk.write", "talk.events", "storage", "ui.toast"],
+  scopes: [
+    "talk.read", "talk.write", "talk.events", "storage",
+    "ui.panel", "ui.button", "ui.customTab",
+  ],
+  ui: {
+    panel: { title: "sample", width: 360, height: 480 },
+    buttons: [{ id: "open", location: "chatMenu", label: "開く" }],
+    customTabs: [{ id: "tab", label: "タブ" }],
+  },
   networkHosts: ["api.example.com"],
   options: { flag: { type: "boolean", label: "flag", default: true } },
 };
 
 async function checkWeb(): Promise<void> {
-  const initOptions: LineExt.InitOptions = { timeoutMs: 0 };
+  const initOptions: LineExt.InitOptions = { hostOrigins: ["https://example.com"] };
   const { manifest: approved, options } = await lineext.init(
     webManifest, initOptions,
   );

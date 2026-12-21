@@ -49,7 +49,10 @@ interface ChromeLiffLike {
     unregisterContentScripts?: (filter: { ids: string[] }) => Promise<void>;
   };
   declarativeNetRequest?: {
-    updateDynamicRules?: (options: {
+    // tabIds conditions are session-scoped only; dynamic rules
+    // reject them ("Rule with id 9101 specifies a value for
+    // \"tabIds\" ... only supported for session-scoped rules").
+    updateSessionRules?: (options: {
       removeRuleIds?: number[];
       addRules?: unknown[];
     }) => Promise<void>;
@@ -157,7 +160,7 @@ export function LiffOverlay({
       await chrome?.scripting?.unregisterContentScripts?.({ ids: [BRIDGE_SCRIPT_ID] });
     } catch { /* not registered */ }
     try {
-      await chrome?.declarativeNetRequest?.updateDynamicRules?.({
+      await chrome?.declarativeNetRequest?.updateSessionRules?.({
         removeRuleIds: [DNR_RULE_ID],
       });
     } catch { /* no rule */ }
@@ -246,7 +249,7 @@ export function LiffOverlay({
       }]);
       // Strip framing headers for this tab + origin sub_frame loads only.
       const tab = await chrome?.tabs?.getCurrent?.().catch(() => undefined);
-      await chrome?.declarativeNetRequest?.updateDynamicRules?.({
+      await chrome?.declarativeNetRequest?.updateSessionRules?.({
         removeRuleIds: [DNR_RULE_ID],
         addRules: [{
           id: DNR_RULE_ID,

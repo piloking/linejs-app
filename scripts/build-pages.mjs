@@ -24,10 +24,9 @@
 //   docs/linejs-app-<ver>.crx + docs/linejs-app-extension-<ver>.zip
 //     Chrome extension downloads (copied from releases/, built by
 //     `npm run build:crx` first; old versions stay like bundles)
-//   docs/host.html + docs/linejs-web-host.js
-//     web extension host page + bundle (site/host.html,
-//     dist-webhost/ from `npm run build:webhost`)
-//   docs/lineextweb.js       web extension client (web/lineextweb.js)
+//   docs/lineextweb.js       web extension client (web/lineextweb.js);
+//                            extension pages load it and are installed
+//                            into linejs-app from their URL
 //   docs/WEB-EXTENSIONS.md   web extension docs (already in docs/;
 //                            copied only for a different --out)
 // Served as https://piloking.github.io/linejs-app/…
@@ -70,13 +69,9 @@ copyFileSync(join(repoRoot, "types", "lineext.d.ts"), join(outDir, "lineext.d.ts
 console.log("copied lineext.d.ts (extension API types)");
 console.log("copied linejs-app.js (fixed-name latest bundle)");
 
-// Web extension host + client. External pages load lineextweb.js,
-// which embeds host.html (linejs-web-host.js) in a hidden iframe;
-// all three must sit side by side on Pages.
+// Web extension client + docs. Extension pages load lineextweb.js
+// from Pages and are installed into linejs-app from their URL.
 for (const [src, name, hint] of [
-  [join(repoRoot, "site", "host.html"), "host.html", "site/host.html is missing"],
-  [join(repoRoot, "dist-webhost", "linejs-web-host.js"), "linejs-web-host.js",
-    "run `npm run build:webhost` first (or `npm run build:pages`)"],
   [join(repoRoot, "web", "lineextweb.js"), "lineextweb.js",
     "web/lineextweb.js is missing"],
   [join(repoRoot, "docs", "WEB-EXTENSIONS.md"), "WEB-EXTENSIONS.md",

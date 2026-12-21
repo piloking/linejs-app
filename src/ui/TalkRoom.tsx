@@ -19,6 +19,8 @@ import {
 import { isExtensionRuntime } from "../state/runtime";
 import { loadLocalMutedChats, toggleLocalMutedChat } from "../state/local-mute";
 import { FlexMessageView } from "./FlexMessage";
+import { navigate, notePath, notesPath } from "./router";
+import type { NoteScope } from "../backend/types";
 import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
 import { Icon } from "./icons";
 import { ReactionIcons, ReactionImage, ReactionListPopup, STANDARD_REACTIONS } from "./reactions";
@@ -266,7 +268,7 @@ interface Props {
 
 const KIND_LABEL = (): Record<string, string> => ({
   image: tt("chat.popup.btn.pasteAsImage", "画像"), video: tt("chat.video.tooltip", "動画"), audio: tt("chat.audio.tooltip", "音声"), file: tt("common.label.file", "ファイル"),
-  location: tt("chat.save.location", "位置情報"), contact: tt("chat.contact.label", "連絡先"), call: tt("setting.tab.voip", "通話"), unknown: tt("talk.chatlist.msgsSearchHeader.title", "メッセージ"),
+  location: tt("chat.save.location", "位置情報"), contact: tt("chat.contact.label", "連絡先"), call: tt("setting.tab.voip", "通話"), note: tt("talk.menu.notes", "ノート"), unknown: tt("talk.chatlist.msgsSearchHeader.title", "メッセージ"),
 });
 
 /**
@@ -345,6 +347,9 @@ export function replyQuotePreview(quoted: MessageDto, senderName: string, isMine
       break;
     case "flex":
       preview.text = quoted.flex?.altText ?? quoted.text;
+      break;
+    case "note":
+      preview.text = quoted.text ?? `[${KIND_LABEL().note}]`;
       break;
     case "system":
       break; // CHATEVENT: no preview line.
@@ -957,6 +962,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       return dateH + 44 + Math.ceil(row.length / 2) * 133 + reactionH;
     }
     if (m.kind === "system") return dateH + 36;
+    if (m.kind === "note") return dateH + 96 + reactionH + replyH;
     if (m.kind === "sticker") return dateH + 150 + reactionH + replyH;
     if (m.kind === "flex") return dateH + 280 + reactionH + replyH;
     if (m.kind === "image" || m.kind === "video") return dateH + 240 + reactionH + replyH;
@@ -1657,6 +1663,30 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           <Icon name="errorItem" size={16} /> {m.e2eeState === "no-key" ? "復号鍵がなく、このメッセージを表示できません。" : "このメッセージを復号できませんでした。"}
           {m.text ? <span class="e2ee-raw">{m.text}</span> : null}
         </span>
+      );
+    }
+    if (m.kind === "note") {
+      const openNote = () => {
+        const homeId = m.note?.homeId;
+        let scope: NoteScope;
+        if (homeId?.startsWith("s") || kind === "square") {
+          scope = {
+            kind: "square",
+            squareMid: homeId?.startsWith("s") ? homeId : (squareMid ?? ""),
+            // Return context: current Square chat, or the squareMid
+            // itself when tapped from a Talk room.
+            chatMid: kind === "square" ? chatMid : (homeId?.startsWith("s") ? homeId : chatMid),
+          };
+        } else {
+          scope = { kind: "group", chatMid: homeId ?? chatMid };
+        }
+        navigate(m.note?.postId ? notePath(scope, m.note.postId) : notesPath(scope));
+      };
+      return (
+        <button type="button" class="note-share-card" onClick={openNote} aria-label="ノートを開く">
+          <span class="note-share-head"><Icon name="note" size={16} /> {tt("talk.menu.notes", "ノート")}</span>
+          <span class="note-share-text">{m.text || "ノートを共有しました"}</span>
+        </button>
       );
     }
     if (m.kind === "flex" && m.flex) {

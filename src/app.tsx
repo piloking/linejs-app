@@ -14,7 +14,7 @@ import {
 import { loadSettings, loadUi, saveUi, type UiSettings } from "./state/settings";
 import { loadLocalMutedChats, toggleLocalMutedChat, useLocalMutedChats } from "./state/local-mute";
 import { setLocale } from "./i18n";
-import { albumsPath, chatPath, navigate, notesPath, squareChatPath, useRoute, type MainTab } from "./ui/router";
+import { albumsPath, chatPath, navigate, notesPath, squareChatPath, squarePath, useRoute, type MainTab } from "./ui/router";
 import { Login } from "./ui/Login";
 import { AddFriend, ChatsList, FriendsList } from "./ui/Lists";
 import { Icon, type IconName } from "./ui/icons";
@@ -909,6 +909,9 @@ export function App({ backend }: { backend: LineBackend }) {
     const scope = route.noteScope;
     if (!scope) { navigate("#/chats"); return; }
     if (scope.kind === "group") { navigate(chatPath("chats", scope.chatMid)); return; }
+    // No return chat context (note opened from squareMid+postId
+    // alone): back to the Square itself.
+    if (scope.chatMid === scope.squareMid) { navigate(squarePath(scope.squareMid)); return; }
     navigate(squareChatPath(scope.squareMid, scope.chatMid));
   };
 

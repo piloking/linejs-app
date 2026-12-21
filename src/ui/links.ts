@@ -213,15 +213,16 @@ function resolveLineUri(url: URL): LinkAction {
     case "square": {
       const chatMid = param("squareChatMid") ?? param("chatMid");
       if (a === "note" || a === "post") {
-        // Square notes belong to the Square itself: both the
-        // squareMid (home) and a squareChatMid (return context) are
-        // required. With only the chat mid the Square cannot be
-        // guessed, so land on the Square list with a notice.
+        // Square notes belong to the Square itself. squareMid
+        // (home) + postId is enough to open the note (real
+        // postEndUrl form); squareChatMid is only return context
+        // and defaults to the squareMid segment when absent.
+        // With only the chat mid the Square cannot be guessed.
         const squareMid = param("squareMid") ?? param("homeId");
-        if (chatMid && SQUARE_CHAT_MID_RE.test(chatMid)
-          && squareMid && SQUARE_MID_RE.test(squareMid)) {
+        if (squareMid && SQUARE_MID_RE.test(squareMid)) {
           const postId = param("postId") ?? param("noteId");
-          const base = `#/notes/square/${encodeURIComponent(squareMid)}/${encodeURIComponent(chatMid)}`;
+          const ctx = chatMid && SQUARE_CHAT_MID_RE.test(chatMid) ? chatMid : squareMid;
+          const base = `#/notes/square/${encodeURIComponent(squareMid)}/${encodeURIComponent(ctx)}`;
           return { kind: "route", path: postId ? `${base}/${encodeURIComponent(postId)}` : base };
         }
         return {
@@ -240,7 +241,9 @@ function resolveLineUri(url: URL): LinkAction {
     case "group": {
       const homeId = param("homeId") ?? param("groupId") ?? b;
       if (a === "posts" && homeId && MID_RE.test(homeId)) {
-        return { kind: "route", path: `#/notes/group/${encodeURIComponent(homeId)}` };
+        const postId = param("postId") ?? param("noteId");
+        const base = `#/notes/group/${encodeURIComponent(homeId)}`;
+        return { kind: "route", path: postId ? `${base}/${encodeURIComponent(postId)}` : base };
       }
       if ((a === "home" || a === "member" || !a) && homeId && MID_RE.test(homeId)) {
         return { kind: "route", path: `#/chats/${encodeURIComponent(homeId)}` };

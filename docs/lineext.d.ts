@@ -51,7 +51,7 @@ declare namespace LineExt {
     id: string;
     location: ButtonLocation;
     label: string;
-    /** Path of an image file inside the zip. */
+    /** Zip: path inside the package. Web: https icon URL. */
     icon?: string;
   }
 
@@ -103,23 +103,12 @@ declare namespace LineExt {
 
   // ---------------------------------------------------- web extension --
   /**
-   * Scopes usable from a web extension (lineextweb.js). The linejs-app
-   * UI scopes ui.panel / ui.button / ui.customTab / ui.theme / ui.tabs /
-   * ui.render are not available on the web (no panel, buttons, custom
-   * tabs, theme, tab control, or message rendering to decorate).
-   * ui.toast / ui.confirm do work: the host shows them in its overlay.
-   */
-  type WebScope = Exclude<
-    Scope,
-    "ui.panel" | "ui.button" | "ui.customTab"
-    | "ui.theme" | "ui.tabs" | "ui.render"
-  >;
-
-  /**
-   * Manifest passed to lineext.init() by a web extension. Same shape
-   * as Manifest minus the package/UI fields: main, icon, ui.panel,
-   * ui.buttons and ui.customTabs cannot be used on the web (init
-   * rejects a manifest that carries them). The page itself is the UI.
+   * Manifest declared via lineext.init() by a web extension page
+   * (installed into linejs-app from its URL). Same as Manifest —
+   * panel/buttons/customTabs and every scope work — minus the
+   * package fields: no main (the page itself is the entry), no
+   * ui.panel.entry (the page itself is the panel), and icon /
+   * button icons are https URLs instead of package paths.
    */
   interface WebManifest {
     manifestVersion: 1;
@@ -128,7 +117,14 @@ declare namespace LineExt {
     version: string;
     description?: string;
     author?: string;
-    scopes: WebScope[];
+    /** https icon URL. */
+    icon?: string;
+    ui?: {
+      panel?: { title: string; width?: number; height?: number };
+      buttons?: Button[];
+      customTabs?: CustomTab[];
+    };
+    scopes: Scope[];
     /** LIFF apps this extension may use (liff.token scope). */
     liff?: { apps: { liffId: string; scopes: string[] }[] };
     /** Allowed hosts for network.fetch (exact host or "*.example.com"). */
@@ -138,17 +134,12 @@ declare namespace LineExt {
 
   interface InitOptions {
     /**
-     * Host page URL. Default: host.html in the same directory as the
-     * loaded lineextweb.js script.
+     * Extra origins allowed to act as the linejs-app host (self-hosted
+     * linejs-app, bookmarklet host page, dev). The Pages origin, the
+     * Chrome extension origin, and http://localhost / 127.0.0.1 are
+     * always allowed.
      */
-    hostUrl?: string;
-    /**
-     * Overall init budget in ms (host load + approval dialog + login
-     * when needed). Default 300000 (5 minutes). 0 or Infinity waits
-     * indefinitely for approval; a host page that never loads is
-     * still reported after 30s.
-     */
-    timeoutMs?: number;
+    hostOrigins?: string[];
   }
 
   // ------------------------------------------------------ LINE objects --
@@ -319,11 +310,7 @@ declare namespace LineExt {
     detail?: string;
   }
 
-  /**
-   * Event type -> payload. Scope gating per docs/EXTENSIONS.md.
-   * Web extensions never receive button.clicked / panel.opened /
-   * panel.closed / tab.clicked (no buttons, panel, or custom tabs).
-   */
+  /** Event type -> payload. Scope gating per docs/EXTENSIONS.md. */
   interface EventMap {
     "message.received": { chatMid: string; message: Message };
     "message.read": {
@@ -353,9 +340,9 @@ declare namespace LineExt {
   type EventType = keyof EventMap;
 
   // ------------------------------------------------------------- hooks --
-  // renderMessage / displayName need the ui.render scope and are not
-  // available to web extensions. beforeSend / beforeMarkRead are, but
-  // they only intercept sends/read-marks made from the host UI;
+  // renderMessage / displayName need the ui.render scope.
+  // beforeSend / beforeMarkRead only intercept sends/read-marks
+  // made from the host UI;
   // extension API calls bypass hooks (see docs/EXTENSIONS.md).
   interface HookMap {
     beforeSend: {
@@ -403,24 +390,18 @@ declare namespace LineExt {
 
   interface Api {
     /**
-     * Web extensions only (lineextweb.js): connect to linejs-app.
-     * Embeds the host page in a hidden iframe; the host shows an
-     * approval dialog (caller origin, extension name, scopes) and,
-     * when needed, a login screen, in a full-screen overlay.
-     * Resolves with the same {manifest, options} as ready() once
-     * approved; rejects on invalid manifest, host load failure, or
-     * timeout. Every failure removes the host iframe (a client-side
-     * manifest error is detected before embedding, so no iframe is
-     * created at all); a useless iframe is never left behind. If
-     * the user denies approval, the host iframe is likewise
-     * removed and this promise never settles (nor do queued or
-     * later API calls / ready()). One init per page: calling again
-     * with the same manifest returns the same promise, a different
-     * manifest rejects (reload the page to retry, including after
-     * a denial). API calls, event subscriptions and hook
-     * registrations made before init completes are queued; if init
-     * rejects, queued calls reject with it. Not present in
-     * zip-extension guests.
+     * Web extensions only (lineextweb.js): declare the manifest and
+     * wait for linejs-app. The page is installed from its URL in
+     * linejs-app (設定 > 拡張機能); linejs-app loads it in a hidden
+     * iframe (shown as the panel when ui.panel is declared), checks
+     * the presented manifest against the approved one, and connects
+     * a MessagePort. Resolves with the same {manifest, options} as
+     * ready() once connected; rejects when the manifest is invalid
+     * or outside the approval (reinstall to re-approve). Opened
+     * standalone (not embedded by linejs-app) it never resolves.
+     * One init per page: same manifest returns the same promise, a
+     * different one rejects. API calls / subscriptions / hooks made
+     * before init completes are queued. Not present in zip guests.
      */
     init(
       manifest: WebManifest, options?: InitOptions,
@@ -515,17 +496,17 @@ declare namespace LineExt {
       toast(text: string): Promise<null>;
       /** ui.confirm; resolves true when the user accepts. (web: host overlay) */
       confirm(input: { title: string; body?: string }): Promise<boolean>;
-      /** ui.panel; not available to web extensions. */
+      /** ui.panel scope. */
       openPanel(): Promise<null>;
       closePanel(): Promise<null>;
       /** ui.theme; CSS variables applied to the app root. Not on the web. */
       setTheme(variables: Record<string, string>): Promise<null>;
       clearTheme(): Promise<null>;
-      /** ui.tabs; not available to web extensions. */
+      /** ui.tabs scope. */
       setTabsVisibility(
         visibility: Record<string, boolean>,
       ): Promise<null>;
-      /** ui.customTab; not available to web extensions. */
+      /** ui.customTab scope. */
       addTab(tab: CustomTab): Promise<null>;
       removeTab(tabId: string): Promise<null>;
       setTabBadge(tabId: string, count: number): Promise<null>;

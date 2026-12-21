@@ -134,7 +134,7 @@ export interface ChatDto {
 
 export type MessageKind =
   | "text" | "sticker" | "image" | "video" | "audio" | "file"
-  | "location" | "contact" | "call" | "system" | "flex" | "unknown";
+  | "location" | "contact" | "call" | "system" | "flex" | "note" | "unknown";
 
 /** One run of message text after MENTION / REPLACE interpretation. */
 export interface TextDecoration {
@@ -183,6 +183,12 @@ export interface MessageDto {
   decorations?: TextDecoration[];
   /** Flex Message payload (contentType FLEX); contents is sender JSON. */
   flex?: { altText: string; contents: unknown };
+  /**
+   * Note share (contentType POSTNOTIFICATION with note metadata).
+   * Rendered as a normal message; tapping opens the note.
+   * homeId is the note home (group chatMid or squareMid).
+   */
+  note?: { homeId?: string; postId?: string };
 }
 
 export interface MessagePage {
@@ -223,6 +229,7 @@ export function messageSummaryText(message: MessageDto): string | undefined {
     case "location": return "[位置情報]";
     case "contact": return "[連絡先]";
     case "call": return "[通話]";
+    case "note": return "[ノート]";
     default: return undefined;
   }
 }
@@ -451,6 +458,8 @@ export interface NoteDto {
   text: string;
   authorMid: string;
   authorName: string;
+  /** Author profile image URL (userInfo.pictureUrl), when present. */
+  authorPictureUrl?: string;
   createdAt: number;
   updatedAt: number;
   likeCount: number;
@@ -488,6 +497,7 @@ export interface NoteCommentDto {
   postId: string;
   authorMid: string;
   authorName: string;
+  authorPictureUrl?: string;
   text: string;
   createdAt: number;
 }

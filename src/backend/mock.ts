@@ -132,6 +132,7 @@ interface SeedMessage {
   readByCount?: number;
   decorations?: MessageDto["decorations"];
   flex?: MessageDto["flex"];
+  note?: MessageDto["note"];
   /** Index (within the same seed list) of the quoted original. */
   replyToIndex?: number;
   /** Raw quoted-original id (e.g. an unloaded/missing original). */
@@ -555,18 +556,25 @@ export class MockBackend implements LineBackend {
       const { comments, hasMedia, ...rest } = note;
       const dto: NoteDto = {
         ...rest,
+        authorPictureUrl: `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="104" height="104"><rect width="100%" height="100%" fill="#06c755"/><text x="50%" y="66%" font-size="44" text-anchor="middle" fill="white">${note.authorName.charAt(0)}</text></svg>`)}`,
         postId,
         chatMid: noteHomeId(scope),
         commentCount: comments.length,
-        comments: comments.map((c) => ({ ...c, commentId: this.nextId("comment"), postId })),
+        comments: comments.map((c) => ({
+          ...c,
+          authorPictureUrl: `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="104" height="104"><rect width="100%" height="100%" fill="#457ed7"/><text x="50%" y="66%" font-size="44" text-anchor="middle" fill="white">${c.authorName.charAt(0)}</text></svg>`)}`,
+          commentId: this.nextId("comment"),
+          postId,
+        })),
         hasMedia: hasMedia ?? false,
       };
       const key = noteScopeKey(scope);
       this.notes.set(key, [...(this.notes.get(key) ?? []), dto]);
+      return postId;
     };
     const nameOf = (mid: string) =>
       mid === SELF.mid ? SELF.displayName : (FRIENDS.find((f) => f.mid === mid)?.displayName ?? mid);
-    seedNote(
+    const groupNotePostId = seedNote(
       { kind: "group", chatMid: "c-group-dev" },
       {
         text: "明日のレビューの議題\n\n1. リリース日程の確認\n2. 未解決の不具合の棚卸し\n3. 次スプリントの担当決め",
@@ -642,7 +650,7 @@ export class MockBackend implements LineBackend {
         comments: [],
       },
     );
-    seedNote(
+    const squareNotePostId = seedNote(
       { kind: "square", chatMid: "m-hobby-talk", squareMid: "s-hobby" },
       {
         text: "週末登山の持ち物リスト\n\n水 1L、雨具、ヘッドライト、行動食。集合は駅前に8時です。",
@@ -658,6 +666,26 @@ export class MockBackend implements LineBackend {
         ],
       },
     );
+
+    // Note-share messages (POSTNOTIFICATION form): normal message
+    // with note preview, tap opens the note. Square form is the
+    // real shape (serviceType SN); group form is the same DTO.
+    const groupMsgs = this.messages.get("c-group-dev")!;
+    groupMsgs.push(this.makeMessage("c-group-dev", {
+      fromMid: "u-misaki", kind: "note", minutesAgo: 20,
+      text: "明日のレビューの議題",
+      note: { homeId: "c-group-dev", postId: groupNotePostId },
+    }, now));
+    groupMsgs.sort((a, b) => a.createdAt - b.createdAt);
+    this.refreshChatSummary("c-group-dev");
+    const squareMsgs = this.squareMessages.get("m-hobby-talk")!;
+    squareMsgs.push(this.makeMessage("m-hobby-talk", {
+      fromMid: "u-aoi", kind: "note", minutesAgo: 30,
+      text: "週末登山の持ち物リスト",
+      note: { homeId: "s-hobby", postId: squareNotePostId },
+    }, now));
+    squareMsgs.sort((a, b) => a.createdAt - b.createdAt);
+    this.refreshSquareSummary("m-hobby-talk");
 
     // --- Album seed: group (開発チーム) + 1:1 (佐藤 葵) albums with
     // placeholder SVG media so grid/viewer/delete are exercisable.
@@ -2345,6 +2373,7 @@ export class MockBackend implements LineBackend {
     if (seed.unsent) message.unsent = true;
     if (seed.decorations) message.decorations = clone(seed.decorations);
     if (seed.flex) message.flex = clone(seed.flex);
+    if (seed.note) message.note = clone(seed.note);
     if (seed.reactions) message.reactions = clone(seed.reactions);
     if (seed.readByCount !== undefined) message.readByCount = seed.readByCount;
     return message;

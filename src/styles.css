@@ -193,8 +193,11 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .load-older .btn { background: rgba(255, 255, 255, 0.85); color: #333; }
 .date-separator { text-align: center; margin: 18px 0 12px; }
 .date-separator span { background: rgba(0, 0, 0, 0.28); color: #fff; border-radius: 12px; padding: 4px 14px; font-size: 12px; }
+.note-share-card { display: flex; flex-direction: column; gap: 4px; text-align: left; background: transparent; border: 0; padding: 0; color: inherit; cursor: pointer; max-width: 320px; }
+.note-share-head { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; }
+.note-share-text { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .system-msg { text-align: center; margin: 10px 0; }
-.system-msg span { background: rgba(0, 0, 0, 0.28); color: #fff; border-radius: 12px; padding: 4px 14px; font-size: 12px; display: inline-block; max-width: 85%; }
+.system-msg > span { background: rgba(0, 0, 0, 0.28); color: #fff; border-radius: 12px; padding: 4px 14px; font-size: 12px; display: inline-block; max-width: 85%; }
 .msg-row { display: flex; gap: 8px; margin: 8px 0; align-items: flex-start; }
 .msg-row.own { justify-content: flex-end; }
 .msg-col { max-width: min(85%, 690px); display: flex; flex-direction: column; }
@@ -361,6 +364,8 @@ a.note-link-preview:hover { border-color: var(--green); }
 .ext-options-body { padding: 4px 0 8px; }
 .ext-option { margin-bottom: 12px; }
 .ext-file-input { min-height: 44px; padding: 8px 0; max-width: 100%; }
+.ext-url-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ext-url-row input { flex: 1; min-width: 220px; min-height: 40px; padding: 6px 10px; }
 .ext-touch-btn { min-height: 40px; }
 .ext-modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px; }
 .ext-modal { background: var(--bg); color: var(--text); border-radius: 16px; box-shadow: var(--shadow); padding: 22px; width: 100%; max-width: 520px; max-height: calc(100dvh - 32px); overflow-y: auto; }

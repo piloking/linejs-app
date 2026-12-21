@@ -1,6 +1,8 @@
-// lineextweb.js — linejs-app extension API client for external web pages.
+// lineextweb.js — linejs-app web extension client.
 //
-// Usage:
+// A web extension is a web page (.html) that loads this script and
+// declares its manifest:
+//
 //   <script src="https://piloking.github.io/linejs-app/lineextweb.js"></script>
 //   <script>
 //     lineext.init({
@@ -8,22 +10,23 @@
 //       id: "my-web-ext",
 //       name: "My Web Extension",
 //       version: "1.0.0",
-//       scopes: ["talk.read", "talk.events"],
+//       scopes: ["talk.read", "ui.panel", "ui.button"],
+//       ui: {
+//         panel: { title: "My Panel", width: 360, height: 480 },
+//         buttons: [{ id: "open", location: "chatMenu", label: "開く" }],
+//       },
 //     }).then(() => lineext.talk.listChats());
 //   </script>
 //
-// init() embeds the linejs-app host page (host.html next to this script,
-// or options.hostUrl) in a hidden iframe. The host shows an approval
-// dialog (caller origin, extension name, scopes) in a full-screen
-// overlay; on approval it transfers a MessagePort and this client
-// exposes the same API as the zip-extension guest SDK. On denial the
-// iframe is removed and the init promise is left unsettled. Every
-// other failure (invalid manifest, host load failure, timeout, host
-// error) also removes the iframe — a client-side manifest error is
-// detected before embedding, so no iframe is created at all — and
-// rejects the init promise. A useless iframe is never left behind.
-// (src/extensions/sdk.ts) over that port. Unlike the guest SDK, this
-// client does not remove fetch/XMLHttpRequest/etc. from the page.
+// The page is installed from linejs-app (設定 > 拡張機能 > URLから
+// インストール): linejs-app loads the page in an iframe, collects
+// the manifest presented here, and after the user approves the
+// scopes it keeps the page resident like a normal extension —
+// hidden iframe, shown as the panel when ui.panel is declared,
+// buttons/customTabs rendered by the host. init() resolves once
+// linejs-app connects (MessagePort); the same lineext.* API as zip
+// extensions is then available. Opened standalone (not installed /
+// not embedded by linejs-app), init() never resolves.
 //
 // Specification: docs/WEB-EXTENSIONS.md
 // Types: types/lineext.d.ts (LineExt.WebManifest / LineExt.InitOptions)
@@ -34,46 +37,16 @@
   // Loading the script twice must not reset an in-flight init.
   if (globalThis.lineext && globalThis.lineext.__webClient) return;
 
-  const DEFAULT_HOST_URL =
-    "https://piloking.github.io/linejs-app/host.html";
-  // Overall init budget (host load + approval dialog + possible login).
-  const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
-  // The host page must announce itself well before that; if it does not,
-  // it failed to load (404, CSP frame-src, network) and waiting for an
-  // approval that can never appear is pointless.
-  const READY_TIMEOUT_MS = 30 * 1000;
-
-  // Scopes / manifest fields that only make sense inside the linejs-app
-  // UI and are not available to web extensions.
-  const UNSUPPORTED_SCOPES = [
-    "ui.panel", "ui.button", "ui.customTab",
-    "ui.theme", "ui.tabs", "ui.render",
+  // Origins allowed to act as the linejs-app host. Without this, any
+  // site embedding the page could pose as the host and harvest API
+  // call contents. Extra origins (self-hosted linejs-app, bookmarklet
+  // host page, dev) can be added via init(manifest, { hostOrigins }).
+  const DEFAULT_HOST_ORIGINS = [
+    "https://piloking.github.io",
+    "chrome-extension://fhfgppnobeaaphipihfaaibnhhijcnpf",
   ];
-
-  // Captured at load time: document.currentScript is only set while
-  // this script executes.
-  const scriptSrc = (() => {
-    try {
-      if (document.currentScript && document.currentScript.src) {
-        return document.currentScript.src;
-      }
-      // Dynamically inserted / module-loaded: find our own tag.
-      const tags = document.querySelectorAll('script[src*="lineextweb.js"]');
-      for (const tag of tags) {
-        if (/\/lineextweb\.js(?:[?#]|$)/.test(tag.src)) return tag.src;
-      }
-    } catch { /* fall through to the default */ }
-    return null;
-  })();
-
-  function defaultHostUrl() {
-    if (scriptSrc) {
-      try {
-        return new URL("host.html", scriptSrc).href;
-      } catch { /* fall through */ }
-    }
-    return DEFAULT_HOST_URL;
-  }
+  const isLocalOrigin = (origin) =>
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 
   // ------------------------------------------------------------ state --
   let port = null;
@@ -85,22 +58,19 @@
   let initInfo = null;            // {manifest, options} from the host
   const readyWaiters = [];        // {resolve, reject}
 
-  let initState = null; // {manifestKey, promise, resolve, reject, ...}
+  let initState = null; // {manifestKey, manifest, hostOrigins, promise, ...}
   let failure = null;   // Error once init has failed for good
-  let denied = false;   // user denied approval: iframe removed, the
-                        // init promise (and queued calls) never settle
+  let hostOrigin = null; // verified linejs-app parent origin
 
   function send(msg) {
     if (port) port.postMessage(msg);
-    else if (!failure && !denied) queued.push(msg);
-    // After a failed init there is nowhere to send; calls are rejected
-    // in call() and hook registrations simply never fire. After a
-    // denial everything simply never settles.
+    else if (!failure) queued.push(msg);
+    // After a failed init there is nowhere to send; calls are
+    // rejected in call() and hook registrations never fire.
   }
 
   function call(method, params) {
     if (failure) return Promise.reject(failure);
-    if (denied) return new Promise(() => {});
     return new Promise((resolve, reject) => {
       const id = nextId++;
       pending.set(id, { resolve, reject });
@@ -116,7 +86,6 @@
       for (const waiter of readyWaiters.splice(0)) waiter.resolve(msg);
       if (initState && !initState.settled) {
         initState.settled = true;
-        clearInitTimers(initState);
         initState.resolve(msg);
       }
     } else if (msg.kind === "result") {
@@ -149,6 +118,17 @@
     port.postMessage({ kind: "guest-ready" });
   }
 
+  function failInit(error) {
+    if (!initState || initState.settled) return;
+    initState.settled = true;
+    failure = error;
+    queued.length = 0;
+    for (const entry of pending.values()) entry.reject(error);
+    pending.clear();
+    for (const waiter of readyWaiters.splice(0)) waiter.reject(error);
+    initState.reject(error);
+  }
+
   // ------------------------------------------------------------- init --
   function stableKey(value) {
     if (value === null || typeof value !== "object") return JSON.stringify(value);
@@ -157,6 +137,9 @@
     return "{" + keys.map((k) => JSON.stringify(k) + ":" + stableKey(value[k])).join(",") + "}";
   }
 
+  // Shallow client-side check so authoring mistakes surface at once;
+  // the host validates strictly and rejects the connection (init
+  // rejects) on anything else.
   function validateManifest(manifest) {
     const errors = [];
     if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
@@ -166,142 +149,79 @@
     if (typeof manifest.id !== "string" || !manifest.id) errors.push("id が必要です");
     if (typeof manifest.name !== "string" || !manifest.name) errors.push("name が必要です");
     if (typeof manifest.version !== "string" || !manifest.version) errors.push("version が必要です");
-    if (!Array.isArray(manifest.scopes)) {
-      errors.push("scopes は配列である必要があります");
-    } else {
-      for (const scope of manifest.scopes) {
-        if (UNSUPPORTED_SCOPES.includes(scope)) {
-          errors.push(`スコープ ${scope} はウェブ版では使えません`);
-        }
-      }
+    if (!Array.isArray(manifest.scopes)) errors.push("scopes は配列である必要があります");
+    if (manifest.main !== undefined) {
+      errors.push("main はウェブ版では使えません（ページ自体がエントリです）");
     }
-    if (manifest.main !== undefined) errors.push("main はウェブ版では使えません");
-    if (manifest.icon !== undefined) errors.push("icon はウェブ版では使えません");
-    const ui = manifest.ui;
-    if (ui && typeof ui === "object") {
-      if (ui.panel !== undefined) errors.push("ui.panel はウェブ版では使えません");
-      if (ui.buttons !== undefined) errors.push("ui.buttons はウェブ版では使えません");
-      if (ui.customTabs !== undefined) errors.push("ui.customTabs はウェブ版では使えません");
+    const panel = manifest.ui && manifest.ui.panel;
+    if (panel && panel.entry !== undefined) {
+      errors.push("ui.panel.entry はウェブ版では使えません（ページ自体がパネルです）");
     }
     return errors;
   }
 
-  function setOverlay(iframe, visible) {
-    const style = iframe.style;
-    style.position = "fixed";
-    style.left = "0";
-    style.top = "0";
-    style.border = "0";
-    style.margin = "0";
-    style.padding = "0";
-    style.background = "transparent";
-    if (visible) {
-      style.right = "0";
-      style.bottom = "0";
-      style.width = "100%";
-      style.height = "100%";
-      style.visibility = "visible";
-      style.pointerEvents = "auto";
-      style.zIndex = "2147483647";
-    } else {
-      // Hidden but alive: 0 size, not display:none, so the host page
-      // keeps running (events, connection) while invisible.
-      style.right = "auto";
-      style.bottom = "auto";
-      style.width = "0";
-      style.height = "0";
-      style.visibility = "hidden";
-      style.pointerEvents = "none";
-      style.zIndex = "auto";
-    }
+  let manifestPresented = false;
+  function presentManifest() {
+    // Once per document: host-ready can arrive more than once
+    // (hello reply + iframe load), and a second presentation would
+    // look like a page reload to the host.
+    if (manifestPresented) return;
+    if (!initState || initState.settled || port || !hostOrigin) return;
+    manifestPresented = true;
+    window.parent.postMessage(
+      { kind: "lineext-web:manifest", manifest: initState.manifest },
+      hostOrigin,
+    );
   }
 
-  function clearInitTimers(state) {
-    if (state.readyTimer) clearTimeout(state.readyTimer);
-    if (state.timeoutTimer) clearTimeout(state.timeoutTimer);
-    state.readyTimer = null;
-    state.timeoutTimer = null;
-  }
-
-  // Remove the host iframe and any pending mount, so no failure
-  // path leaves a useless iframe (or a listener that would mount
-  // one later) in the page.
-  function removeIframe(state) {
-    if (state.mountListener) {
-      document.removeEventListener("DOMContentLoaded", state.mountListener);
-      state.mountListener = null;
+  // Host handshake. The host announces itself (host-ready) after
+  // loading this page in its iframe; only then is the manifest
+  // presented, and only to a verified host origin. Connect/rejected
+  // are likewise accepted only from that parent + origin.
+  window.addEventListener("message", (event) => {
+    if (window.parent === window || event.source !== window.parent) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.kind === "lineext-web:host-ready") {
+      const allowed = DEFAULT_HOST_ORIGINS.includes(event.origin) ||
+        isLocalOrigin(event.origin) ||
+        (initState && initState.hostOrigins.includes(event.origin));
+      if (!allowed) return;
+      hostOrigin = event.origin;
+      presentManifest();
+    } else if (msg.kind === "lineext-web:connect") {
+      if (!hostOrigin || event.origin !== hostOrigin || port) return;
+      const transferred = event.ports && event.ports[0];
+      if (!transferred) {
+        failInit(new Error("ホストからMessagePortが渡されませんでした"));
+        return;
+      }
+      acceptPort(transferred);
+    } else if (msg.kind === "lineext-web:rejected") {
+      if (!hostOrigin || event.origin !== hostOrigin) return;
+      failInit(new Error(
+        typeof msg.error === "string" && msg.error
+          ? msg.error
+          : "linejs-app に接続できませんでした",
+      ));
     }
-    if (state.iframe) {
-      state.iframe.remove();
-      state.iframe = null;
-    }
-  }
-
-  function failInit(state, error) {
-    if (state.settled) return;
-    state.settled = true;
-    clearInitTimers(state);
-    failure = error;
-    window.removeEventListener("message", state.onWindowMessage);
-    removeIframe(state);
-    if (port) {
-      // Approved and port transferred, but init never completed
-      // (e.g. overall timeout): drop the port with the iframe.
-      try { port.close(); } catch { /* already gone */ }
-      port = null;
-    }
-    // Everything queued behind init fails with it.
-    queued.length = 0;
-    for (const entry of pending.values()) entry.reject(error);
-    pending.clear();
-    for (const waiter of readyWaiters.splice(0)) waiter.reject(error);
-    state.reject(error);
-  }
-
-  // User denied the approval dialog: remove the host iframe and stop
-  // there. The init promise is deliberately left unsettled (no
-  // rejection for the page to observe), and queued / later API calls
-  // and ready() likewise never settle.
-  function denyInit(state) {
-    if (state.settled) return;
-    state.settled = true;
-    denied = true;
-    clearInitTimers(state);
-    window.removeEventListener("message", state.onWindowMessage);
-    removeIframe(state);
-    queued.length = 0;
-    pending.clear();
-    readyWaiters.length = 0;
-  }
-
-  function errorFromHost(error, fallback) {
-    if (typeof error === "string" && error) return new Error(error);
-    if (error && typeof error.message === "string" && error.message) {
-      return new Error(error.message);
-    }
-    return new Error(fallback);
-  }
+  });
 
   function init(manifest, options) {
     const manifestKey = stableKey(manifest);
     if (initState) {
       // One init per page: the same manifest returns the same promise,
-      // a different one is rejected (reload the page to start over,
-      // including after a denial or failure).
+      // a different one is rejected.
       if (initState.manifestKey === manifestKey) return initState.promise;
       return Promise.reject(new Error(
         "lineext.init は1ページに1回だけ呼べます（異なるmanifestでの再呼び出し）",
       ));
     }
-
     const state = {
       manifestKey,
+      manifest,
+      hostOrigins: (options && options.hostOrigins) || [],
       settled: false,
-      iframe: null,
-      mountListener: null,
-      readyTimer: null,
-      timeoutTimer: null,
-      onWindowMessage: null,
       promise: null,
       resolve: null,
       reject: null,
@@ -314,149 +234,35 @@
 
     const errors = validateManifest(manifest);
     if (errors.length) {
-      failInit(state, new Error("manifest が不正です:\n- " + errors.join("\n- ")));
+      failInit(new Error("manifest が不正です:\n- " + errors.join("\n- ")));
       return state.promise;
     }
-
-    const opts = options || {};
-    let hostUrl;
-    try {
-      hostUrl = new URL(opts.hostUrl || defaultHostUrl(), location.href).href;
-    } catch {
-      failInit(state, new Error(`hostUrl が不正です: ${String(opts.hostUrl)}`));
+    if (window.parent === window) {
+      // Standalone: not installed in linejs-app. Never resolves
+      // (there is no host to approve or connect); the page can show
+      // its own "install from linejs-app" guidance.
       return state.promise;
     }
-    const hostOrigin = new URL(hostUrl).origin;
-    const timeoutMs = opts.timeoutMs === undefined
-      ? DEFAULT_TIMEOUT_MS
-      : opts.timeoutMs;
-
-    let iframe;
-    try {
-      iframe = document.createElement("iframe");
-      state.iframe = iframe;
-      iframe.title = "linejs-app";
-      // Clipboard writes from the host page need this delegation.
-      iframe.allow = "clipboard-write";
-      setOverlay(iframe, false);
-    } catch (e) {
-      failInit(state, errorFromHost(e, "ホスト iframe を作成できませんでした"));
-      return state.promise;
+    if (hostOrigin) {
+      // Host announced itself before init() was called, but its
+      // origin was checked without init options; re-check with them.
+      const allowed = DEFAULT_HOST_ORIGINS.includes(hostOrigin) ||
+        isLocalOrigin(hostOrigin) || state.hostOrigins.includes(hostOrigin);
+      if (!allowed) hostOrigin = null;
     }
-
-    let initSent = false;
-    // Load failure that surfaces as an error event (network error,
-    // blocked navigation): fail at once instead of waiting out the
-    // ready timeout with a useless iframe in the page. Failures
-    // with no error event (404 page, CSP frame-src block) are
-    // caught by the ready timeout below; both remove the iframe.
-    iframe.addEventListener("error", () => {
-      if (state.settled || initSent || port) return;
-      failInit(state, new Error(
-        `linejs-app ホスト（${hostUrl}）の読み込みに失敗しました`,
-      ));
-    });
-    state.onWindowMessage = (event) => {
-      // Only the host iframe we embedded, from the expected origin.
-      if (event.source !== iframe.contentWindow) return;
-      if (event.origin !== hostOrigin) return;
-      const msg = event.data;
-      if (!msg || typeof msg !== "object") return;
-
-      if (msg.kind === "lineext-web:ready") {
-        if (initSent || state.settled) return;
-        initSent = true;
-        if (state.readyTimer) clearTimeout(state.readyTimer);
-        state.readyTimer = null;
-        iframe.contentWindow.postMessage(
-          { kind: "lineext-web:init", manifest },
-          hostOrigin,
-        );
-      } else if (msg.kind === "lineext-web:init-result") {
-        if (state.settled || port) return;
-        if (!msg.ok) {
-          if (msg.denied) {
-            denyInit(state);
-            return;
-          }
-          failInit(state, errorFromHost(
-            msg.error,
-            "linejs-app への接続が承認されませんでした",
-          ));
-          return;
-        }
-        const transferred = event.ports && event.ports[0];
-        if (!transferred) {
-          failInit(state, new Error(
-            "ホストからMessagePortが渡されませんでした",
-          ));
-          return;
-        }
-        // Approved. The init promise resolves when the host's "init"
-        // wire message (manifest/options) arrives over the port; the
-        // overall timeout still applies until then.
-        acceptPort(transferred);
-      } else if (msg.kind === "lineext-web:ui") {
-        // Approval dialog, login, confirm, LIFF overlay, ...: expand
-        // to a full-screen overlay while the host needs the screen.
-        setOverlay(iframe, !!msg.visible);
-      }
-    };
-    window.addEventListener("message", state.onWindowMessage);
-
-    // Host no-response detection: the host page announces
-    // "lineext-web:ready" once loaded. This applies even when the
-    // overall timeout is disabled (timeoutMs: 0 / Infinity), because
-    // a host that never loads can never show the approval dialog.
-    const readyBudget = timeoutMs > 0 && Number.isFinite(timeoutMs)
-      ? Math.min(READY_TIMEOUT_MS, timeoutMs)
-      : READY_TIMEOUT_MS;
-    state.readyTimer = setTimeout(() => {
-      failInit(state, new Error(
-        `linejs-app ホスト（${hostUrl}）から応答がありません。` +
-        "ホストページの読み込み失敗、またはページのCSP（frame-src）で" +
-        "ブロックされている可能性があります",
-      ));
-    }, readyBudget);
-
-    if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
-      state.timeoutTimer = setTimeout(() => {
-        failInit(state, new Error(
-          "lineext.init がタイムアウトしました（承認またはログインが" +
-          `${timeoutMs}ms 以内に完了しませんでした）。` +
-          "options.timeoutMs で延長できます（0で無期限）",
-        ));
-      }, timeoutMs);
+    presentManifest();
+    if (!hostOrigin) {
+      // Ask the parent to announce itself. The manifest itself is
+      // only sent after the host origin is verified above.
+      window.parent.postMessage({ kind: "lineext-web:hello" }, "*");
     }
-
-    const mount = () => {
-      state.mountListener = null;
-      if (state.settled) return;
-      try {
-        (document.body || document.documentElement).appendChild(iframe);
-        // Set src only once mounted and all listeners are in place,
-        // so a load failure is always observed and cleaned up.
-        iframe.src = hostUrl;
-      } catch (e) {
-        failInit(state, errorFromHost(
-          e, "ホスト iframe を埋め込めませんでした",
-        ));
-      }
-    };
-    if (document.body) mount();
-    else {
-      state.mountListener = mount;
-      document.addEventListener("DOMContentLoaded", mount, { once: true });
-    }
-
     return state.promise;
   }
 
   // -------------------------------------------------------------- api --
-  // Same surface as the zip-extension guest SDK (src/extensions/sdk.ts).
-  // Methods whose scope is unavailable on the web (ui.openPanel,
-  // ui.setTheme, ui.addTab, assets.getDataUrl, ...) exist for parity
-  // but the host rejects them; see docs/WEB-EXTENSIONS.md.
+  // Same surface as the zip-extension guest SDK (src/extensions/sdk.ts),
+  // including ui.openPanel / setTheme / addTab. Only assets.getDataUrl
+  // has no package to read from and always rejects.
   const api = {
     init,
     get manifest() { return initInfo && initInfo.manifest; },
@@ -464,7 +270,6 @@
     ready() {
       if (initInfo) return Promise.resolve(initInfo);
       if (failure) return Promise.reject(failure);
-      if (denied) return new Promise(() => {});
       return new Promise((resolve, reject) => readyWaiters.push({ resolve, reject }));
     },
     on(type, handler) {

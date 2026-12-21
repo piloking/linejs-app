@@ -65,7 +65,9 @@ try {
   await page.locator('.msg-link[href="line://app/1656508316-k7jNojXm"]').click();
   await page.waitForSelector(".liff-overlay", { timeout: 10000 });
   const overlayText = await page.locator(".liff-overlay").innerText();
-  check("bookmarklet LIFF fallback dialog", overlayText.includes("内蔵表示はできません")
+  // On the mock origin (not line-apps.com) the form is "web":
+  // confirm dialog offers issue + external-browser fallback.
+  check("web LIFF confirm dialog", overlayText.includes("内蔵表示で開きます")
     && overlayText.includes("外部ブラウザで開く"), overlayText.slice(0, 120));
   await page.screenshot({ path: `${shotDir}/40-liff-bookmarklet.png` });
   await page.locator(".liff-overlay button", { hasText: "キャンセル" }).click();

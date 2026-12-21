@@ -33,20 +33,14 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
 }
 
 /**
- * Scopes a web extension (external page via lineextweb.js) may not
- * request: they all presuppose the host app's own UI surface, which a
- * web guest does not have.
- */
-export const WEB_FORBIDDEN_SCOPES: readonly Scope[] = [
-  "ui.panel", "ui.button", "ui.customTab", "ui.theme", "ui.tabs", "ui.render",
-];
-
-/**
- * Validate a web-extension manifest (lineext.init({ manifest })).
- * Same base rules as a packaged extension, minus everything tied to
- * package files or the host UI: no main/icon, no ui.panel/buttons/
- * customTabs, and no WEB_FORBIDDEN_SCOPES. options, network (with
- * networkHosts) and liff.token (with liff.apps) work as usual.
+ * Validate a web-extension manifest (presented by the page via
+ * lineext.init(manifest) when linejs-app loads it from its URL).
+ * Same rules as a packaged extension, including ui.panel / buttons /
+ * customTabs and every scope: an installed web extension behaves
+ * like a normal extension. Differences are only package-related:
+ * no main (the page itself is the entry), ui.panel.entry is not
+ * used (the page itself is the panel), and icon / button icons are
+ * https URLs instead of package paths.
  */
 export function validateWebManifest(value: unknown): ExtManifest {
   return validateManifestInternal(value, null);
@@ -80,9 +74,12 @@ function validateManifestInternal(
   };
 
   if (web) {
-    // A web guest is the external page itself; there is no package.
-    if (m.icon !== undefined) fail("web版では icon は指定できません");
-    if (m.main !== undefined) fail("web版では main は指定できません");
+    // The page itself is the entry; there is no package.
+    if (m.main !== undefined) fail("web版では main は指定できません（ページ自体がエントリです）");
+    if (m.icon !== undefined
+      && (typeof m.icon !== "string" || !/^https:\/\/[^\s]+$/.test(m.icon))) {
+      fail("web版の icon は https URL である必要があります");
+    }
   } else {
     if (m.icon !== undefined) checkFileRef(m.icon, "icon");
     if (m.main !== undefined) checkFileRef(m.main, "main");
@@ -94,13 +91,18 @@ function validateManifestInternal(
     if (typeof m.ui !== "object" || m.ui === null) fail("ui はオブジェクトです");
     else {
       const ui = m.ui as Record<string, unknown>;
-      if (ui.panel !== undefined && web) fail("web版では ui.panel は指定できません");
-      else if (ui.panel !== undefined) {
+      if (ui.panel !== undefined) {
         hasPanel = true;
         const panel = ui.panel as Record<string, unknown>;
         if (typeof panel !== "object" || panel === null) fail("ui.panel はオブジェクトです");
         else {
-          checkFileRef(panel.entry, "ui.panel.entry");
+          if (web) {
+            if (panel.entry !== undefined) {
+              fail("web版では ui.panel.entry は指定できません（ページ自体がパネルです）");
+            }
+          } else {
+            checkFileRef(panel.entry, "ui.panel.entry");
+          }
           if (typeof panel.title !== "string" || !panel.title) fail("ui.panel.title が必要です");
           for (const key of ["width", "height"] as const) {
             const v = panel[key];
@@ -110,8 +112,7 @@ function validateManifestInternal(
           }
         }
       }
-      if (ui.customTabs !== undefined && web) fail("web版では ui.customTabs は指定できません");
-      else if (ui.customTabs !== undefined) {
+      if (ui.customTabs !== undefined) {
         if (!Array.isArray(ui.customTabs) || ui.customTabs.length > 4) {
           fail("ui.customTabs は4件以内の配列です");
         } else {
@@ -130,8 +131,7 @@ function validateManifestInternal(
           }
         }
       }
-      if (ui.buttons !== undefined && web) fail("web版では ui.buttons は指定できません");
-      else if (ui.buttons !== undefined) {
+      if (ui.buttons !== undefined) {
         if (!Array.isArray(ui.buttons) || ui.buttons.length > 32) fail("ui.buttons は32件以内の配列です");
         else {
           const seen = new Set<string>();
@@ -143,7 +143,15 @@ function validateManifestInternal(
               fail(`ui.buttons[].location は ${BUTTON_LOCATIONS.join("/")} のいずれかです`);
             }
             if (typeof b?.label !== "string" || !b.label || b.label.length > 40) fail("ui.buttons[].label が必要です（40文字以内）");
-            if (b?.icon !== undefined) checkFileRef(b.icon, "ui.buttons[].icon");
+            if (b?.icon !== undefined) {
+              if (web) {
+                if (typeof b.icon !== "string" || !/^https:\/\/[^\s]+$/.test(b.icon)) {
+                  fail("web版の ui.buttons[].icon は https URL である必要があります");
+                }
+              } else {
+                checkFileRef(b.icon, "ui.buttons[].icon");
+              }
+            }
           }
         }
       }
@@ -163,11 +171,6 @@ function validateManifestInternal(
       else seen.add(scope as string);
     }
     const scopes = seen as Set<Scope>;
-    if (web) {
-      for (const scope of WEB_FORBIDDEN_SCOPES) {
-        if (scopes.has(scope)) fail(`web版では ${scope} スコープは使えません（本体UI前提のため）`);
-      }
-    }
     const ui = (m.ui ?? {}) as Record<string, unknown>;
     if (hasPanel && !scopes.has("ui.panel")) fail("ui.panel を使う場合は ui.panel スコープが必要です");
     if (Array.isArray(ui.buttons) && ui.buttons.length > 0 && !scopes.has("ui.button")) {

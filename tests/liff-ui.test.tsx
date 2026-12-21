@@ -52,7 +52,7 @@ describe("LiffOverlay", () => {
         unregisterContentScripts: vi.fn(async () => {}),
       },
       declarativeNetRequest: {
-        updateDynamicRules: vi.fn(async (options: unknown) => {
+        updateSessionRules: vi.fn(async (options: unknown) => {
           dnrRules.push(options);
         }),
       },

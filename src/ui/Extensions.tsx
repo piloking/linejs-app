@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { BUNDLED_EXTENSIONS } from "../extensions/bundled";
 import { compareVersions, type ExtensionHost } from "../extensions/host";
+import { validateWebManifest } from "../extensions/manifest";
+import { probeWebManifest } from "../extensions/runtime";
 import {
   BUTTON_LOCATION_DESCRIPTIONS,
   DANGEROUS_SCOPES,
@@ -13,7 +15,10 @@ import { PopupShell } from "./components";
 
 interface PendingInstall {
   manifest: ExtManifest;
-  files: Record<string, Uint8Array>;
+  /** zip install */
+  files?: Record<string, Uint8Array>;
+  /** web install (URL of the .html page) */
+  webUrl?: string;
   existing?: InstalledExtension;
   bundled?: boolean;
 }
@@ -24,6 +29,8 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [webUrl, setWebUrl] = useState("");
+  const [probing, setProbing] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => host?.subscribe(() => setTick((v) => v + 1)), [host]);
@@ -48,11 +55,39 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
     await inspect(new Uint8Array(await file.arrayBuffer()));
   };
 
+  // Web install: load the page in a hidden probe iframe to collect
+  // its manifest (probeWebManifest always removes the iframe), then
+  // show the same approval dialog as zip installs. Denying/cancelling
+  // leaves no iframe behind; approving installs and starts the
+  // resident guest.
+  const inspectWeb = async () => {
+    const url = webUrl.trim();
+    if (!url || probing) return;
+    setError("");
+    setNotice("");
+    setProbing(true);
+    try {
+      const probe = await probeWebManifest(url);
+      const manifest = validateWebManifest(probe.manifest);
+      setPending({
+        manifest,
+        webUrl: probe.url,
+        existing: records.find((r) => r.id === manifest.id),
+      });
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setProbing(false);
+    }
+  };
+
   const approve = async () => {
     if (!pending) return;
     setBusy(true);
     try {
-      const record = await host.install(pending.files, { bundled: pending.bundled });
+      const record = pending.webUrl
+        ? await host.installWeb({ url: pending.webUrl, manifest: pending.manifest })
+        : await host.install(pending.files!, { bundled: pending.bundled });
       setNotice(`${record.manifest.name} v${record.manifest.version} を${pending.existing ? "更新" : tt("desktop.installer.button.install", "インストール")}しました。`);
       setPending(null);
     } catch (e) {
@@ -66,7 +101,7 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
     <div class="settings-pane ext-page">
       <h2>拡張機能</h2>
       <p class="muted">
-        zip形式（.lineext.zip）の拡張をインストールできます。拡張は隔離環境（sandbox iframe / Worker）で動作し、
+        zip形式（.lineext.zip）またはURL（.htmlページ）の拡張をインストールできます。拡張は隔離環境（sandbox iframe / Worker / URLページのiframe）で動作し、
         承認したスコープの範囲でのみLINE操作ができます。トークンやE2EE鍵にはアクセスできません。
       </p>
 
@@ -85,6 +120,35 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
             onChange={(e) => void onFile((e.currentTarget as HTMLInputElement).files?.[0])}
           />
           <p class="muted">同じidのzipを再インストールすると更新になります（スコープは再承認）。</p>
+        </div>
+      </details>
+
+      <details class="ext-section" open>
+        <summary>URLからインストール（ウェブ拡張）</summary>
+        <div class="ext-section-body">
+          <div class="ext-url-row">
+            <input
+              type="url"
+              value={webUrl}
+              placeholder="https://example.com/my-extension.html"
+              aria-label="ウェブ拡張のURL"
+              onInput={(e) => setWebUrl((e.currentTarget as HTMLInputElement).value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void inspectWeb(); }}
+            />
+            <button
+              type="button"
+              class="btn btn-outline btn-small ext-touch-btn"
+              disabled={probing || !webUrl.trim()}
+              onClick={() => void inspectWeb()}
+            >
+              {probing ? "読み込み中..." : "読み込む"}
+            </button>
+          </div>
+          <p class="muted">
+            lineextweb.jsを読み込んで lineext.init(manifest) を呼ぶ.htmlページのURLを指定します。
+            ページを読み込んでmanifestを確認し、権限を承認すると通常の拡張として常駐します
+            （panel/buttons/customTabも使えます）。同じidのURLを再インストールすると更新になります。
+          </p>
         </div>
       </details>
 
@@ -152,6 +216,14 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
               <span class="muted"> — {pending.manifest.id}</span>
             </p>
             {pending.manifest.description && <p class="muted">{pending.manifest.description}</p>}
+            {pending.webUrl && (
+              <p class="muted">
+                URL: <span class="mono">{pending.webUrl}</span><br />
+                承認すると、このURLのページが常駐し、承認範囲内のスコープで
+                将来更新されたコードにも効きます。スコープ等が拡大した場合は
+                接続されず、再インストールでの再承認が必要です。
+              </p>
+            )}
             <p>この拡張は次の権限を要求しています:</p>
             <ul class="ext-scope-list">
               {pending.manifest.scopes.map((scope) => {
@@ -208,9 +280,11 @@ function InstalledRow({ host, record, onError }: {
           <div class="ext-row-name">
             {manifest.name} <span class="muted">v{manifest.version}</span>
             {record.bundled && <span class="ext-badge">同梱</span>}
+            {record.web && <span class="ext-badge">ウェブ</span>}
             {!record.enabled && <span class="ext-badge ext-badge-off">無効</span>}
           </div>
           <div class="muted">{manifest.description ?? manifest.id}</div>
+          {record.web && <div class="muted mono">{record.web.url}</div>}
           <div class="muted ext-scopes">{manifest.scopes.join(" / ")}</div>
         </div>
         <label class="ext-switch">

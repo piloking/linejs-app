@@ -27,6 +27,7 @@ const KIND_TO_CONTENT_TYPE: Record<MessageDto["kind"], LINETypes.ContentType> = 
   location: "LOCATION",
   system: "CHATEVENT",
   flex: "FLEX",
+  note: "POSTNOTIFICATION",
   unknown: "NONE",
 };
 

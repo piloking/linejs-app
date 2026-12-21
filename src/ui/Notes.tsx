@@ -281,7 +281,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                   aria-label={`${note.authorName}のプロフィール`}
                   onClick={() => openAuthor(note.authorMid, note.authorName)}
                 >
-                  <Avatar name={note.authorName} size={28} mid={note.authorMid} />
+                  <Avatar name={note.authorName} pictureUrl={note.authorPictureUrl} size={28} mid={note.authorMid} />
                   <span>{note.authorName}</span>
                 </button>
                 <span class="muted">{formatWhen(note.createdAt)}</span>
@@ -329,7 +329,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                       aria-label={`${comment.authorName}のプロフィール`}
                       onClick={() => openAuthor(comment.authorMid, comment.authorName)}
                     >
-                      <Avatar name={comment.authorName} size={32} mid={comment.authorMid} />
+                      <Avatar name={comment.authorName} pictureUrl={comment.authorPictureUrl} size={32} mid={comment.authorMid} />
                     </button>
                     <div class="note-comment-main">
                       <div class="note-meta">

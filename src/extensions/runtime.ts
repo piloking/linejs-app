@@ -1,5 +1,7 @@
+import { validateWebManifest } from "./manifest";
 import { SDK_SOURCE } from "./sdk";
 import type { GuestMessage, GuestTransport, HostMessage, InstalledExtension } from "./types";
+import { parseWebExtensionUrl, webManifestApprovalError } from "./web";
 
 // Browser transports: ui.panel -> sandbox iframe (allow-scripts +
 // allow-forms, opaque origin, kept alive while hidden); otherwise ->
@@ -168,6 +170,11 @@ export function createBrowserTransportFactory(
   options: { sandboxUrl?: string } = {},
 ) {
   return (record: InstalledExtension): GuestTransport => {
+    if (record.web) {
+      const panelMount = mount();
+      if (!panelMount) throw new Error("panel container is not mounted yet");
+      return createWebTransport(record, panelMount);
+    }
     const isPanel = Boolean(record.manifest.ui?.panel);
     if (!isPanel && !options.sandboxUrl) return createWorkerTransport(record);
     const panelMount = mount();
@@ -302,6 +309,255 @@ export function createBrowserTransportFactory(
     }
 
     return transport;
+  };
+}
+
+// ------------------------------------------------------ web extensions --
+//
+// A web extension is a page (.html loading lineextweb.js) installed
+// from a URL. linejs-app embeds it in an iframe: hidden while
+// resident, shown as the panel when the manifest declares one (the
+// same iframe/document throughout; panel open/close only toggles
+// visibility). Handshake:
+//   host -> page  { kind: "lineext-web:host-ready" }   (page origin)
+//   page -> host  { kind: "lineext-web:hello" }        (asks for above)
+//   page -> host  { kind: "lineext-web:manifest", manifest }
+//   host -> page  { kind: "lineext-web:connect" } + MessagePort
+//   host -> page  { kind: "lineext-web:rejected", error }
+// After connect, the usual guest protocol runs over the port. The
+// page runs with its own origin (sandbox allow-same-origin): it
+// cannot reach the host DOM, and its storage is its own (partitioned
+// as third-party); lineext.storage is the durable store.
+
+const WEB_MANIFEST_TIMEOUT_MS = 25000;
+
+function createWebIframe(url: string): HTMLIFrameElement {
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute(
+    "sandbox", "allow-scripts allow-same-origin allow-forms allow-popups",
+  );
+  // Clipboard writes from the guest page need this delegation.
+  iframe.allow = "clipboard-write";
+  iframe.src = url;
+  return iframe;
+}
+
+/**
+ * Install probe: load the page in a hidden iframe, collect the
+ * manifest it presents via lineext.init(manifest), then remove the
+ * iframe whatever happens (success, invalid manifest, load failure,
+ * timeout). Approval happens afterwards in the settings UI; on
+ * approval the resident guest loads the page again. The page runs
+ * during the probe but receives no port, so it cannot reach any
+ * LINE API before approval.
+ */
+export function probeWebManifest(
+  inputUrl: string,
+  timeoutMs = 15000,
+): Promise<{ manifest: unknown; url: string; origin: string }> {
+  const { url, origin } = parseWebExtensionUrl(inputUrl);
+  return new Promise((resolve, reject) => {
+    const iframe = createWebIframe(url);
+    iframe.title = "web extension install probe";
+    iframe.style.display = "none";
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener("message", onMessage);
+      clearTimeout(timer);
+      iframe.remove();
+    };
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframe.contentWindow) return;
+      const msg = event.data as { kind?: string; manifest?: unknown } | null;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.kind === "lineext-web:hello") {
+        iframe.contentWindow?.postMessage(
+          { kind: "lineext-web:host-ready" }, origin,
+        );
+      } else if (msg.kind === "lineext-web:manifest") {
+        if (event.origin !== origin) {
+          settle(() => reject(new Error(
+            `ページのオリジンがURLと異なります（${origin} → ${event.origin}）。リダイレクト先のURLでインストールしてください`,
+          )));
+          return;
+        }
+        const manifest = msg.manifest;
+        settle(() => resolve({ manifest, url, origin }));
+      }
+    };
+    const timer = setTimeout(() => {
+      settle(() => reject(new Error(
+        "ページからmanifestが提示されませんでした。lineextweb.jsを読み込み lineext.init(manifest) を呼んでいるか、ページがiframe埋め込み（frame-ancestors）を許可しているか確認してください",
+      )));
+    }, timeoutMs);
+    iframe.addEventListener("error", () => {
+      settle(() => reject(new Error(`ページの読み込みに失敗しました: ${url}`)));
+    });
+    iframe.addEventListener("load", () => {
+      iframe.contentWindow?.postMessage(
+        { kind: "lineext-web:host-ready" }, origin,
+      );
+    });
+    window.addEventListener("message", onMessage);
+    document.body.append(iframe);
+  });
+}
+
+function createWebTransport(
+  record: InstalledExtension,
+  panelMount: PanelMount,
+): GuestTransport {
+  const web = record.web!;
+  const isPanel = Boolean(record.manifest.ui?.panel);
+  const wrapper = document.createElement("div");
+  wrapper.className = isPanel ? "ext-panel" : "ext-web-resident";
+  wrapper.dataset.extId = record.id;
+  wrapper.hidden = true;
+  const iframe = createWebIframe(web.url);
+  iframe.className = "ext-panel-frame";
+  if (isPanel) {
+    const header = document.createElement("div");
+    header.className = "ext-panel-header";
+    const title = document.createElement("span");
+    title.textContent = record.manifest.ui!.panel!.title;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "btn btn-ghost btn-small";
+    close.textContent = "閉じる";
+    close.addEventListener("click", () => panelMount.onCloseRequest(record.id));
+    header.append(title, close);
+    enablePanelDragResize(header, wrapper);
+    iframe.title = record.manifest.ui!.panel!.title;
+    wrapper.style.width = `${record.manifest.ui!.panel!.width ?? 360}px`;
+    iframe.style.height = `${record.manifest.ui!.panel!.height ?? 480}px`;
+    wrapper.append(header, iframe);
+  } else {
+    iframe.title = record.manifest.name;
+    iframe.style.display = "none";
+    wrapper.append(iframe);
+  }
+  panelMount.container.append(wrapper);
+
+  let handler: ((msg: GuestMessage) => void) | null = null;
+  let port: MessagePort | null = null;
+  let terminated = false;
+  let lostNotified = false;
+  const queued: HostMessage[] = [];
+
+  const notify = (kind: "guest-lost" | "guest-failed", reason?: string) => {
+    if (terminated || lostNotified) return;
+    lostNotified = true;
+    handler?.({ kind, reason } as unknown as GuestMessage);
+  };
+
+  const manifestTimer = setTimeout(() => {
+    console.error(`[lineext] ${record.id} web page presented no manifest; restarting`);
+    notify("guest-lost");
+  }, WEB_MANIFEST_TIMEOUT_MS);
+
+  const onMessage = (event: MessageEvent) => {
+    if (event.source !== iframe.contentWindow) return;
+    const msg = event.data as { kind?: string; manifest?: unknown } | null;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.kind === "lineext-web:hello") {
+      if (!port) {
+        iframe.contentWindow?.postMessage(
+          { kind: "lineext-web:host-ready" }, web.origin,
+        );
+      }
+      return;
+    }
+    if (msg.kind !== "lineext-web:manifest") return;
+    if (port) {
+      // Page reloaded after connecting: the transferred port is dead.
+      console.error(`[lineext] ${record.id} web page reloaded; port lost`);
+      notify("guest-lost");
+      return;
+    }
+    clearTimeout(manifestTimer);
+    let presented;
+    try {
+      if (event.origin !== web.origin) {
+        throw new Error(
+          `ページのオリジンがインストール時と異なります（${web.origin} → ${event.origin}）`,
+        );
+      }
+      presented = validateWebManifest(msg.manifest);
+      const approvalError = webManifestApprovalError(record.manifest, presented);
+      if (approvalError) throw new Error(approvalError);
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      try {
+        iframe.contentWindow?.postMessage(
+          { kind: "lineext-web:rejected", error: reason }, web.origin,
+        );
+      } catch { /* page gone */ }
+      notify("guest-failed", reason);
+      return;
+    }
+    const channel = new MessageChannel();
+    port = channel.port1;
+    port.onmessage = (e) => handler?.(e.data as GuestMessage);
+    port.start();
+    iframe.contentWindow?.postMessage(
+      { kind: "lineext-web:connect" }, web.origin, [channel.port2],
+    );
+    for (const queuedMsg of queued.splice(0)) {
+      try { port.postMessage(queuedMsg); } catch { /* guest gone */ }
+    }
+  };
+
+  // Same container-remount detection as zip panels.
+  let wasConnected = wrapper.isConnected;
+  const observer = new MutationObserver(() => {
+    if (wrapper.isConnected) {
+      wasConnected = true;
+      return;
+    }
+    if (!terminated && wasConnected) {
+      console.error(`[lineext] ${record.id} web iframe removed from DOM; port lost`);
+      notify("guest-lost");
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  iframe.addEventListener("error", () => {
+    console.error(`[lineext] ${record.id} web iframe load error`);
+    if (!port) notify("guest-lost");
+  });
+  iframe.addEventListener("load", () => {
+    if (!port) {
+      iframe.contentWindow?.postMessage(
+        { kind: "lineext-web:host-ready" }, web.origin,
+      );
+    }
+  });
+  window.addEventListener("message", onMessage);
+
+  return {
+    post(message) {
+      if (port) {
+        try { port.postMessage(message); } catch { /* guest gone */ }
+      } else {
+        // init etc. wait for the manifest handshake + connect.
+        queued.push(message);
+      }
+    },
+    onMessage(h) { handler = h; },
+    terminate() {
+      terminated = true;
+      clearTimeout(manifestTimer);
+      observer.disconnect();
+      window.removeEventListener("message", onMessage);
+      wrapper.remove();
+      try { port?.close(); } catch { /* ignore */ }
+      port = null;
+    },
   };
 }
 

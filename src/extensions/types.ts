@@ -148,7 +148,8 @@ export interface ExtManifest {
   /** Worker entry. Required when ui.panel is absent. */
   main?: string;
   ui?: {
-    panel?: { entry: string; title: string; width?: number; height?: number };
+    /** entry: zip package path. Web extensions omit it (the page itself is the panel). */
+    panel?: { entry?: string; title: string; width?: number; height?: number };
     buttons?: ExtButton[];
     /** Custom tabs in the GNB rail / mobile bottom bar (ui.customTab). */
     customTabs?: ExtCustomTab[];
@@ -175,12 +176,14 @@ export interface InstalledExtension {
   /** Bundled extension id when installed from the bundled set. */
   bundled?: boolean;
   /**
-   * Web extension guest (external page embedding the host iframe via
-   * lineextweb.js). Such records live only in memory: never persisted
-   * to the store, never shown in the installed-extension UI. `id` is
-   * `web:${origin}:${manifest.id}` and `files` is empty.
+   * Web extension installed from a URL (.html page loading
+   * lineextweb.js). Persisted like a zip extension (URL + approved
+   * manifest + options); `files` is empty and the guest runs in an
+   * iframe of `url` (hidden, or shown as the panel). The manifest
+   * stored here is the approved one: at start the page must present
+   * a manifest within this approval or it is not connected.
    */
-  web?: { origin: string };
+  web?: { url: string; origin: string };
 }
 
 export type HookName = "beforeSend" | "beforeMarkRead" | "renderMessage" | "displayName";
