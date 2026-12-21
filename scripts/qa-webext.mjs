@@ -5,7 +5,8 @@
 // approval dialog (caller origin / scopes shown), approve ->
 // lineext.talk.listChats() + profile.me() succeed, toast shows in
 // the host iframe, remembered grant skips the dialog on a second
-// page, reject -> init rejects, second init -> error.
+// page, reject -> host iframe removed and init promise left
+// unsettled, second init -> error.
 // Usage: npm run build:webhost && node scripts/qa-webext.mjs
 // (needs web/lineextweb.js too; both are checked up front)
 import { createServer } from "node:http";
@@ -62,6 +63,13 @@ const manifest = {
   scopes: ["profile.read", "talk.read", "ui.toast"],
 };
 window.__qa = { status: "pending" };
+window.__qaCallSettles = async () => {
+  // "pending" if an API call does not settle within 1.5s.
+  return Promise.race([
+    lineext.talk.listChats().then(() => "resolved", () => "rejected"),
+    new Promise((r) => setTimeout(() => r("pending"), 1500)),
+  ]);
+};
 window.__qaInitAgain = async () => {
   // Same manifest would return the same promise; a different one
   // must be rejected (one init per page / host load).
@@ -193,6 +201,9 @@ async function driveInit(p, { approve = true, remember = false } = {}) {
   while (Date.now() - t0 < 45000) {
     const state = await qaState(p);
     if (state && state.status !== "pending") break;
+    // Denial leaves init pending forever; once the reject click is
+    // done there is nothing more to drive.
+    if (approvalDone && !approve) break;
     if (!loginDone && (await frame.locator(".webext-login").count().catch(() => 0)) > 0) {
       sawLogin = true;
       await frame.getByRole("tab", { name: "トークン" }).click();
@@ -269,14 +280,14 @@ try {
   await page3.goto(extUrl());
   const third = await driveInit(page3, { approve: false });
   check("reject: approval dialog shown", third.sawApproval);
-  check("reject: init rejected",
-    await waitFor(async () => (await qaState(page3))?.status === "error", 15000),
+  check("reject: host iframe removed after rejection",
+    await waitFor(async () => (await iframeBox(page3)) === null, 8000));
+  await sleep(2000);
+  check("reject: init promise left unsettled (no rejection)",
+    (await qaState(page3))?.status === "pending",
     JSON.stringify(await qaState(page3)).slice(0, 300));
-  check("reject: error mentions refusal",
-    String((await qaState(page3))?.error ?? "").includes("拒否"),
-    String((await qaState(page3))?.error ?? ""));
-  check("reject: host iframe hidden after rejection",
-    await waitFor(async () => !(await iframeShown(page3)), 8000));
+  check("reject: API call after rejection never settles",
+    (await page3.evaluate(() => window.__qaCallSettles())) === "pending");
   await context2.close();
 
   check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 400));

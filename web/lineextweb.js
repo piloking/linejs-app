@@ -16,7 +16,8 @@
 // or options.hostUrl) in a hidden iframe. The host shows an approval
 // dialog (caller origin, extension name, scopes) in a full-screen
 // overlay; on approval it transfers a MessagePort and this client
-// exposes the same API as the zip-extension guest SDK
+// exposes the same API as the zip-extension guest SDK. On denial the
+// iframe is removed and the init promise is left unsettled.
 // (src/extensions/sdk.ts) over that port. Unlike the guest SDK, this
 // client does not remove fetch/XMLHttpRequest/etc. from the page.
 //
@@ -82,16 +83,20 @@
 
   let initState = null; // {manifestKey, promise, resolve, reject, ...}
   let failure = null;   // Error once init has failed for good
+  let denied = false;   // user denied approval: iframe removed, the
+                        // init promise (and queued calls) never settle
 
   function send(msg) {
     if (port) port.postMessage(msg);
-    else if (!failure) queued.push(msg);
+    else if (!failure && !denied) queued.push(msg);
     // After a failed init there is nowhere to send; calls are rejected
-    // in call() and hook registrations simply never fire.
+    // in call() and hook registrations simply never fire. After a
+    // denial everything simply never settles.
   }
 
   function call(method, params) {
     if (failure) return Promise.reject(failure);
+    if (denied) return new Promise(() => {});
     return new Promise((resolve, reject) => {
       const id = nextId++;
       pending.set(id, { resolve, reject });
@@ -231,6 +236,24 @@
     state.reject(error);
   }
 
+  // User denied the approval dialog: remove the host iframe and stop
+  // there. The init promise is deliberately left unsettled (no
+  // rejection for the page to observe), and queued / later API calls
+  // and ready() likewise never settle.
+  function denyInit(state) {
+    if (state.settled) return;
+    state.settled = true;
+    denied = true;
+    clearInitTimers(state);
+    window.removeEventListener("message", state.onWindowMessage);
+    if (state.iframe && state.iframe.parentNode) {
+      state.iframe.parentNode.removeChild(state.iframe);
+    }
+    queued.length = 0;
+    pending.clear();
+    readyWaiters.length = 0;
+  }
+
   function errorFromHost(error, fallback) {
     if (typeof error === "string" && error) return new Error(error);
     if (error && typeof error.message === "string" && error.message) {
@@ -315,6 +338,10 @@
       } else if (msg.kind === "lineext-web:init-result") {
         if (state.settled || port) return;
         if (!msg.ok) {
+          if (msg.denied) {
+            denyInit(state);
+            return;
+          }
           failInit(state, errorFromHost(
             msg.error,
             "linejs-app への接続が承認されませんでした",
@@ -387,6 +414,7 @@
     ready() {
       if (initInfo) return Promise.resolve(initInfo);
       if (failure) return Promise.reject(failure);
+      if (denied) return new Promise(() => {});
       return new Promise((resolve, reject) => readyWaiters.push({ resolve, reject }));
     },
     on(type, handler) {

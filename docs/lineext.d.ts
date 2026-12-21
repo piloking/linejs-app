@@ -408,13 +408,16 @@ declare namespace LineExt {
      * approval dialog (caller origin, extension name, scopes) and,
      * when needed, a login screen, in a full-screen overlay.
      * Resolves with the same {manifest, options} as ready() once
-     * approved; rejects on denial, invalid manifest, host load
-     * failure, or timeout. One init per page: calling again with the
-     * same manifest returns the same promise, a different manifest
-     * rejects (reload the page to retry, including after a denial).
-     * API calls, event subscriptions and hook registrations made
-     * before init completes are queued; if init rejects, queued
-     * calls reject with it. Not present in zip-extension guests.
+     * approved; rejects on invalid manifest, host load failure, or
+     * timeout. If the user denies approval, the host iframe is
+     * removed and this promise never settles (nor do queued or
+     * later API calls / ready()). One init per page: calling again
+     * with the same manifest returns the same promise, a different
+     * manifest rejects (reload the page to retry, including after
+     * a denial). API calls, event subscriptions and hook
+     * registrations made before init completes are queued; if init
+     * rejects, queued calls reject with it. Not present in
+     * zip-extension guests.
      */
     init(
       manifest: WebManifest, options?: InitOptions,

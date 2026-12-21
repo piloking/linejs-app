@@ -6,6 +6,10 @@
 //   parent -> host  { kind: "lineext-web:init", manifest }   (parent window only)
 //   host -> parent  { kind: "lineext-web:init-result", ok: true }  + MessagePort
 //                   { kind: "lineext-web:init-result", ok: false, error }
+//                   { kind: "lineext-web:init-result", ok: false,
+//                     denied: true, error }  (user denied approval;
+//                     the client removes the iframe and leaves the
+//                     init promise unsettled)
 //   host -> parent  { kind: "lineext-web:ui", visible }      (parent origin)
 //
 // The transferred port carries the usual guest protocol
@@ -67,11 +71,14 @@ function isAllowedOrigin(origin: string): boolean {
     (url.hostname === "localhost" || url.hostname === "127.0.0.1");
 }
 
-function replyError(origin: string, error: string): void {
+function replyError(origin: string, error: string, denied = false): void {
   // An opaque origin ("null") cannot be a targetOrigin; the error
   // carries nothing sensitive, so fall back to "*" for delivery.
   const target = origin && origin !== "null" ? origin : "*";
-  window.parent.postMessage({ kind: "lineext-web:init-result", ok: false, error }, target);
+  window.parent.postMessage(
+    { kind: "lineext-web:init-result", ok: false, ...(denied ? { denied: true } : {}), error },
+    target,
+  );
 }
 
 /** GuestTransport over the host end of the transferred MessageChannel. */
@@ -309,7 +316,7 @@ export function WebHost() {
           setApprovalReq(null);
           if (!decision.approved) {
             setPhase("closed");
-            replyError(origin, "ユーザーが権限要求を拒否しました");
+            replyError(origin, "ユーザーが権限要求を拒否しました", true);
             return;
           }
           rememberGrant = decision.remember;
