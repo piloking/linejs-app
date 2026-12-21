@@ -2,8 +2,8 @@
   "manifestVersion": 1,
   "id": "theme",
   "name": "着せ替え（ローカルテーマ）",
-  "version": "1.2.0",
-  "description": "ローカルテーマ（色プリセット・テーマZIP）の適用・ランダム切替。ショップからのダウンロードはしません（K2ge3Air同梱）",
+  "version": "1.3.0",
+  "description": "ローカルテーマ（色プリセット・テーマZIP）の適用・ランダム切替。LINE STORE商品URLからのダウンロード適用にも対応",
   "author": "piloking",
   "ui": {
     "panel": {
@@ -18,7 +18,11 @@
     "ui.themeImages",
     "storage",
     "ui.panel",
-    "ui.toast"
+    "ui.toast",
+    "network"
+  ],
+  "networkHosts": [
+    "dl.shop.line.naver.jp"
   ],
   "options": {
     "randomOnStart": {

@@ -458,12 +458,21 @@ declare namespace LineExt {
     method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
     headers?: Record<string, string>;
     body?: string;
+    /**
+     * Response body encoding. Default "text" (bodyText, up to 2MB);
+     * "base64" returns the raw body as bodyBase64 instead (binary
+     * downloads such as images/archives, up to 8MB).
+     */
+    responseType?: "text" | "base64";
   }
   interface NetworkFetchResult {
     status: number;
     ok: boolean;
     headers: Record<string, string>;
+    /** Present for responseType "text" (the default). */
     bodyText: string;
+    /** Present instead of bodyText for responseType "base64". */
+    bodyBase64?: string;
   }
 
   interface Api {

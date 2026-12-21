@@ -84,6 +84,121 @@ document.getElementById("zip-clear").addEventListener("click", async () => {
   }
 });
 
+// ---- LINE STOREからインストール ----
+// 商品URL（store.line.me/themeshop/product/<uuid>）またはUUID単体から
+// productId を取り出し、dl.shop.line.naver.jp のテーマZIPを
+// 最新バージョンでダウンロードして適用する。
+const storeUrlInput = document.getElementById("store-url");
+const storeInstallButton = document.getElementById("store-install");
+const storeStatus = document.getElementById("store-status");
+
+function extractProductId(input) {
+  const text = String(input || "").trim();
+  const uuid = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+  const urlMatch = text.match(new RegExp("store\\.line\\.me/themeshop/product/(" + uuid + ")"));
+  if (urlMatch) return urlMatch[1].toLowerCase();
+  const bareMatch = text.match(new RegExp("^" + uuid + "$"));
+  if (bareMatch) return bareMatch[0].toLowerCase();
+  return null;
+}
+
+function storeThemeBaseUrl(productId, version) {
+  return (
+    "https://dl.shop.line.naver.jp/themeshop/v1/products/" +
+    productId.slice(0, 2) + "/" +
+    productId.slice(2, 4) + "/" +
+    productId.slice(4, 6) + "/" +
+    productId + "/" + version + "/ANDROID/"
+  );
+}
+
+async function storeVersionExists(productId, version) {
+  const res = await lineext.network.fetch(
+    storeThemeBaseUrl(productId, version) + "icon_86x123.png",
+    { method: "HEAD" },
+  );
+  return !!res && res.status === 200;
+}
+
+// 指数探索（1, 2, 4, … 上限4096）＋二分探索で最新バージョンを特定する。
+// version 1 が無ければ null。
+async function findLatestStoreVersion(productId, onProgress) {
+  onProgress(1);
+  if (!(await storeVersionExists(productId, 1))) return null;
+  let lo = 1; // 存在する
+  let hi = 2; // 未確認 → 存在しないことが確定したら二分探索の上限
+  while (hi <= 4096) {
+    onProgress(hi);
+    if (!(await storeVersionExists(productId, hi))) break;
+    lo = hi;
+    hi *= 2;
+  }
+  if (hi > 4096) return lo; // 上限4096まで存在した
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    onProgress(mid);
+    if (await storeVersionExists(productId, mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+let storeInstalling = false;
+
+async function installFromStore() {
+  if (storeInstalling) return;
+  const productId = extractProductId(storeUrlInput.value);
+  if (!productId) {
+    storeStatus.textContent =
+      "失敗: 商品URL（https://store.line.me/themeshop/product/<productId>/ja）またはUUIDを入力してください";
+    await lineext.ui.toast("LINE STOREの商品URLまたはUUIDを入力してください");
+    return;
+  }
+  storeInstalling = true;
+  storeInstallButton.disabled = true;
+  try {
+    storeStatus.textContent = "最新バージョンを探索中…";
+    const version = await findLatestStoreVersion(productId, (v) => {
+      storeStatus.textContent = "最新バージョンを探索中…（version " + v + " を確認中）";
+    });
+    if (version === null) {
+      throw new Error("テーマが見つかりませんでした（version 1 が存在しません）");
+    }
+    storeStatus.textContent = "テーマをダウンロード中…（version " + version + "）";
+    const res = await lineext.network.fetch(
+      storeThemeBaseUrl(productId, version) + "theme.zip",
+      { responseType: "base64" },
+    );
+    if (!res || res.status !== 200) {
+      throw new Error("ダウンロードに失敗しました（HTTP " + (res ? res.status : "不明") + "）");
+    }
+    if (!res.bodyBase64) throw new Error("ダウンロード結果を取得できませんでした");
+    const binary = atob(res.bodyBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: "application/zip" });
+    storeStatus.textContent = "テーマを適用中…（version " + version + "）";
+    const result = await lineext.ui.applyThemeZip(blob);
+    const name = (result && result.name) || "LINE STOREテーマ（version " + version + "）";
+    await lineext.storage.set("themeZipName", name);
+    setZipStatus(name);
+    storeStatus.textContent = "適用しました: " + name + "（version " + version + "）";
+    await lineext.ui.toast("テーマ「" + name + "」を適用しました");
+  } catch (e) {
+    const message = e && e.message ? e.message : String(e);
+    storeStatus.textContent = "失敗: " + message;
+    await lineext.ui.toast("LINE STOREからインストールできませんでした: " + message);
+  } finally {
+    storeInstalling = false;
+    storeInstallButton.disabled = false;
+  }
+}
+
+storeInstallButton.addEventListener("click", installFromStore);
+storeUrlInput.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") installFromStore();
+});
+
 lineext.ready().then(async () => {
   render();
   setZipStatus(await lineext.storage.get("themeZipName"));

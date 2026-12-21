@@ -3,7 +3,12 @@
 <head><meta charset="utf-8"><link rel="stylesheet" href="panel.css"></head>
 <body>
   <h1>着せ替え</h1>
-  <p class="muted">ローカルテーマのみ（LINEショップの着せ替えダウンロードには対応していません）。</p>
+  <p class="muted">ローカルテーマ（色プリセット・テーマZIP）と、LINE STOREの着せ替えダウンロードに対応しています。</p>
+  <h2>LINE STOREからインストール</h2>
+  <p class="muted">LINE STOREの着せ替え商品URLを貼り付けてダウンロード・適用します。</p>
+  <input type="url" id="store-url" placeholder="https://store.line.me/themeshop/product/&lt;productId&gt;/ja">
+  <button id="store-install">ダウンロードして適用</button>
+  <p class="muted" id="store-status"></p>
   <h2>テーマZIP</h2>
   <p class="muted">公式テーマZIP（theme.json + images/）を選択して適用します。</p>
   <input type="file" id="zip" accept=".zip,application/zip">
