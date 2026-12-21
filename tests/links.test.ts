@@ -335,7 +335,7 @@ describe("line:// handler coverage (LINE-URI.md)", () => {
   });
 });
 describe("uriHookKind (beforeOpenUri hook target)", () => {
-  it("hooks line://, lineb://, liff:// and line.me/R/ app links only", () => {
+  it("hooks line://, lineb://, liff://, line.me/R/ and liff.line.me links only", () => {
     expect(uriHookKind("line://nv/chat")).toBe("line");
     expect(uriHookKind("lineb://nv/chat")).toBe("line");
     expect(uriHookKind("LINE://nv/chat")).toBe("line");
@@ -343,12 +343,18 @@ describe("uriHookKind (beforeOpenUri hook target)", () => {
     expect(uriHookKind("https://line.me/R/ti/g/invite-token")).toBe("lineMe");
     expect(uriHookKind("https://line.me/R/app/1234567890-abcdefgh")).toBe("lineMe");
     expect(uriHookKind("  https://line.me/R/nv/chat  ")).toBe("lineMe");
+    expect(uriHookKind("https://liff.line.me/1234567890-abcdefgh")).toBe("liff");
+    expect(uriHookKind(
+      "https://liff.line.me/1234567890-abcdefgh/view/123?chatId=abc",
+    )).toBe("liff");
+    expect(uriHookKind("https://miniapp.line.me/1234567890-abcdefgh")).toBe("liff");
   });
 
   it("never hooks ordinary http(s) or other schemes", () => {
     for (const raw of [
       "https://example.com/",
-      "https://liff.line.me/1234567890-abcdefgh",
+      "https://liff.line.me/",
+      "https://liff.line.me/x", // too short for a liffId
       "https://line.me/ti/p/someid", // no /R/ prefix
       "https://line.me/R", // nothing after /R
       "https://line.me/R/",

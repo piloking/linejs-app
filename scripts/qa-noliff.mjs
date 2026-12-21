@@ -300,6 +300,26 @@ try {
       assert(pollId === "123", `pollId not prefilled: ${pollId}`);
       return `${called.name} -> ${called.result}`;
     });
+
+    await attempt("beforeOpenUri フック: liff.line.me 恒久リンクでパネル表示", async () => {
+      const result = await page.evaluate(async () => {
+        const host = window.__lineextHost;
+        return host.beforeOpenUri(
+          "https://liff.line.me/1477715170-Pl2JnXpR/view/456?chatId=c0123456789abcdef0123456789abcdef",
+          "liff",
+        );
+      });
+      assert(result === "panel", `verdict: ${result}`);
+      const text = await waitPanel(/LIFF起動を捕捉しました/);
+      assert(text.includes("liff.line.me"), "hooked URI not shown");
+      const frame = panelFrame();
+      assert((await frame.locator("#pollId").inputValue()) === "456",
+        "pollId from /view/<id> not prefilled");
+      assert((await frame.locator("#chatMid").inputValue())
+        === "c0123456789abcdef0123456789abcdef",
+        "chatId query not prefilled into chatMid");
+      return "panel + pollId/chatId prefilled";
+    });
   }
 } catch (e) {
   record("fatal", false, e instanceof Error ? e.stack ?? e.message : String(e));
