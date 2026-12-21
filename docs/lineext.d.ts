@@ -409,7 +409,10 @@ declare namespace LineExt {
      * when needed, a login screen, in a full-screen overlay.
      * Resolves with the same {manifest, options} as ready() once
      * approved; rejects on invalid manifest, host load failure, or
-     * timeout. If the user denies approval, the host iframe is
+     * timeout. Every failure removes the host iframe (a client-side
+     * manifest error is detected before embedding, so no iframe is
+     * created at all); a useless iframe is never left behind. If
+     * the user denies approval, the host iframe is likewise
      * removed and this promise never settles (nor do queued or
      * later API calls / ready()). One init per page: calling again
      * with the same manifest returns the same promise, a different

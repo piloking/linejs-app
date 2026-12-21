@@ -6,7 +6,9 @@
 // lineext.talk.listChats() + profile.me() succeed, toast shows in
 // the host iframe, remembered grant skips the dialog on a second
 // page, reject -> host iframe removed and init promise left
-// unsettled, second init -> error.
+// unsettled, second init -> error, and every failure path
+// (client-side invalid manifest, host-side invalid manifest, host
+// load failure) leaves no iframe behind.
 // Usage: npm run build:webhost && node scripts/qa-webext.mjs
 // (needs web/lineextweb.js too; both are checked up front)
 import { createServer } from "node:http";
@@ -62,6 +64,13 @@ const manifest = {
   description: "qa-webext test extension",
   scopes: ["profile.read", "talk.read", "ui.toast"],
 };
+// badmanifest=client: unsupported scope, caught before embedding.
+// badmanifest=host: id passes the client's shallow check but fails
+// the host's strict validation.
+if (params.get("badmanifest") === "client") manifest.scopes = ["ui.panel"];
+if (params.get("badmanifest") === "host") manifest.id = "QA_Bad!";
+const initOptions = { hostUrl };
+if (params.get("timeout")) initOptions.timeoutMs = Number(params.get("timeout"));
 window.__qa = { status: "pending" };
 window.__qaCallSettles = async () => {
   // "pending" if an API call does not settle within 1.5s.
@@ -82,7 +91,7 @@ window.__qaInitAgain = async () => {
 };
 (async () => {
   try {
-    await lineext.init(manifest, { hostUrl });
+    await lineext.init(manifest, initOptions);
     const chats = await lineext.talk.listChats();
     const profile = await lineext.profile.me();
     window.__qa = {
@@ -289,6 +298,26 @@ try {
   check("reject: API call after rejection never settles",
     (await page3.evaluate(() => window.__qaCallSettles())) === "pending");
   await context2.close();
+
+  // ---- failure paths leave no iframe behind ----
+  const failureCase = async (name, url) => {
+    const p = await context.newPage();
+    watch(p);
+    await p.goto(url);
+    const rejected = await waitFor(
+      async () => (await qaState(p))?.status === "error", 15000);
+    check(`${name}: init rejected`, rejected,
+      JSON.stringify(await qaState(p)).slice(0, 300));
+    check(`${name}: no iframe left behind`,
+      await waitFor(async () => (await iframeBox(p)) === null, 8000));
+    await p.close();
+  };
+  await failureCase("bad manifest (client)", extUrl("&badmanifest=client"));
+  await failureCase("bad manifest (host)", extUrl("&badmanifest=host"));
+  // Host URL 404s: the page loads but never announces ready, so the
+  // ready timeout (capped by timeoutMs) fires and removes it.
+  await failureCase("host load failure",
+    `${ext.base}/?host=${encodeURIComponent(`${host.base}/no-such-host.html`)}&timeout=2000`);
 
   check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 400));
 } finally {

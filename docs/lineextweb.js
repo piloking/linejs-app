@@ -17,7 +17,11 @@
 // dialog (caller origin, extension name, scopes) in a full-screen
 // overlay; on approval it transfers a MessagePort and this client
 // exposes the same API as the zip-extension guest SDK. On denial the
-// iframe is removed and the init promise is left unsettled.
+// iframe is removed and the init promise is left unsettled. Every
+// other failure (invalid manifest, host load failure, timeout, host
+// error) also removes the iframe — a client-side manifest error is
+// detected before embedding, so no iframe is created at all — and
+// rejects the init promise. A useless iframe is never left behind.
 // (src/extensions/sdk.ts) over that port. Unlike the guest SDK, this
 // client does not remove fetch/XMLHttpRequest/etc. from the page.
 //
@@ -219,14 +223,32 @@
     state.timeoutTimer = null;
   }
 
+  // Remove the host iframe and any pending mount, so no failure
+  // path leaves a useless iframe (or a listener that would mount
+  // one later) in the page.
+  function removeIframe(state) {
+    if (state.mountListener) {
+      document.removeEventListener("DOMContentLoaded", state.mountListener);
+      state.mountListener = null;
+    }
+    if (state.iframe) {
+      state.iframe.remove();
+      state.iframe = null;
+    }
+  }
+
   function failInit(state, error) {
     if (state.settled) return;
     state.settled = true;
     clearInitTimers(state);
     failure = error;
     window.removeEventListener("message", state.onWindowMessage);
-    if (state.iframe && state.iframe.parentNode) {
-      state.iframe.parentNode.removeChild(state.iframe);
+    removeIframe(state);
+    if (port) {
+      // Approved and port transferred, but init never completed
+      // (e.g. overall timeout): drop the port with the iframe.
+      try { port.close(); } catch { /* already gone */ }
+      port = null;
     }
     // Everything queued behind init fails with it.
     queued.length = 0;
@@ -246,9 +268,7 @@
     denied = true;
     clearInitTimers(state);
     window.removeEventListener("message", state.onWindowMessage);
-    if (state.iframe && state.iframe.parentNode) {
-      state.iframe.parentNode.removeChild(state.iframe);
-    }
+    removeIframe(state);
     queued.length = 0;
     pending.clear();
     readyWaiters.length = 0;
@@ -278,6 +298,7 @@
       manifestKey,
       settled: false,
       iframe: null,
+      mountListener: null,
       readyTimer: null,
       timeoutTimer: null,
       onWindowMessage: null,
@@ -310,15 +331,31 @@
       ? DEFAULT_TIMEOUT_MS
       : opts.timeoutMs;
 
-    const iframe = document.createElement("iframe");
-    state.iframe = iframe;
-    iframe.title = "linejs-app";
-    // Clipboard writes from the host page need this delegation.
-    iframe.allow = "clipboard-write";
-    setOverlay(iframe, false);
-    iframe.src = hostUrl;
+    let iframe;
+    try {
+      iframe = document.createElement("iframe");
+      state.iframe = iframe;
+      iframe.title = "linejs-app";
+      // Clipboard writes from the host page need this delegation.
+      iframe.allow = "clipboard-write";
+      setOverlay(iframe, false);
+    } catch (e) {
+      failInit(state, errorFromHost(e, "ホスト iframe を作成できませんでした"));
+      return state.promise;
+    }
 
     let initSent = false;
+    // Load failure that surfaces as an error event (network error,
+    // blocked navigation): fail at once instead of waiting out the
+    // ready timeout with a useless iframe in the page. Failures
+    // with no error event (404 page, CSP frame-src block) are
+    // caught by the ready timeout below; both remove the iframe.
+    iframe.addEventListener("error", () => {
+      if (state.settled || initSent || port) return;
+      failInit(state, new Error(
+        `linejs-app ホスト（${hostUrl}）の読み込みに失敗しました`,
+      ));
+    });
     state.onWindowMessage = (event) => {
       // Only the host iframe we embedded, from the expected origin.
       if (event.source !== iframe.contentWindow) return;
@@ -393,11 +430,24 @@
     }
 
     const mount = () => {
+      state.mountListener = null;
       if (state.settled) return;
-      (document.body || document.documentElement).appendChild(iframe);
+      try {
+        (document.body || document.documentElement).appendChild(iframe);
+        // Set src only once mounted and all listeners are in place,
+        // so a load failure is always observed and cleaned up.
+        iframe.src = hostUrl;
+      } catch (e) {
+        failInit(state, errorFromHost(
+          e, "ホスト iframe を埋め込めませんでした",
+        ));
+      }
     };
     if (document.body) mount();
-    else document.addEventListener("DOMContentLoaded", mount, { once: true });
+    else {
+      state.mountListener = mount;
+      document.addEventListener("DOMContentLoaded", mount, { once: true });
+    }
 
     return state.promise;
   }
