@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><link rel="stylesheet" href="panel.css"></head>
+<body>
+  <h1>noliff</h1>
+  <p class="muted">投票LIFF・SquareメインLIFFをページ表示なしで使います。外部通信は lineext.liff.fetch のみで、トークンは表示・保存しません。</p>
+  <p id="hooked" class="muted" hidden></p>
+
+  <div class="tabs" role="tablist">
+    <button id="tab-poll" type="button" role="tab" aria-selected="true">投票</button>
+    <button id="tab-search" type="button" role="tab" aria-selected="false">オープンチャット検索</button>
+  </div>
+
+  <section id="pane-poll">
+    <label>chatMid（任意）
+      <input id="chatMid" placeholder="c-... / r-... / u-..." autocomplete="off">
+    </label>
+    <label>squareChatMid（任意）
+      <input id="squareChatMid" placeholder="m-... / t-..." autocomplete="off">
+    </label>
+    <label>squareMid（任意）
+      <input id="squareMid" placeholder="s-..." autocomplete="off">
+    </label>
+    <label>pollId
+      <input id="pollId" placeholder="投票ID（詳細・投票時に使用）" autocomplete="off">
+    </label>
+    <div class="controls">
+      <button id="poll-list" type="button">一覧を取得</button>
+      <button id="poll-detail" type="button">詳細を取得</button>
+    </div>
+    <p id="poll-status" class="muted" aria-live="polite"></p>
+    <div id="poll-list-result"></div>
+    <div id="poll-detail-result"></div>
+
+    <h2>投票を作成</h2>
+    <label>タイトル
+      <input id="create-title" placeholder="タイトル（70字まで）" autocomplete="off">
+    </label>
+    <label>選択肢（1行に1つ、2〜50件）
+      <textarea id="create-choices" rows="4" placeholder="選択肢1&#10;選択肢2"></textarea>
+    </label>
+    <label class="check"><input type="checkbox" id="create-multiple"> 複数選択可（multiple）</label>
+    <label class="check"><input type="checkbox" id="create-anonymous"> 匿名投票（anonymous）</label>
+    <div class="controls">
+      <button id="poll-create" type="button">作成</button>
+    </div>
+  </section>
+
+  <section id="pane-search" hidden>
+    <p class="muted">検索API（square-api.line.me/smw/ 配下）の個別パスは未特定です。推測パスを既定にしていないため、パスを入力してください。パス内の {keyword} はキーワードに置換され、{keyword} が無い場合は keyword クエリとして付加します。</p>
+    <label>キーワード
+      <input id="search-keyword" placeholder="検索キーワード" autocomplete="off">
+    </label>
+    <label>検索APIパス（未特定・要入力）
+      <input id="search-path" placeholder="/smw/...（{keyword} でキーワード置換）" autocomplete="off">
+    </label>
+    <div class="controls">
+      <button id="search-run" type="button">検索</button>
+    </div>
+    <p id="search-status" class="muted" aria-live="polite"></p>
+    <div id="search-result"></div>
+    <details id="search-raw-wrap" hidden>
+      <summary>生JSON</summary>
+      <pre id="search-raw"></pre>
+    </details>
+  </section>
+
+  <script src="panel.js"></script>
+</body>
+</html>

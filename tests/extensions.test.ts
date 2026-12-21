@@ -238,7 +238,7 @@ describe("manifest validation", () => {
       const manifest = parseManifest(files);
       expect(manifest.id).toBe(bundled.id);
     }
-    expect(BUNDLED_EXTENSIONS).toHaveLength(12);
+    expect(BUNDLED_EXTENSIONS).toHaveLength(13);
   });
 });
 
@@ -380,6 +380,128 @@ describe("extension host", () => {
     guests.get("test-ext")!.send({ kind: "register-hook", name: "beforeSend" });
     await expect(host.beforeSend({ chatMid: "c", text: "x" })).resolves.toEqual({ action: "allow" });
     expect(guests.get("test-ext")!.received.some((m) => m.kind === "hook")).toBe(false);
+  });
+
+  // ------------------------------------------------------ beforeOpenUri --
+
+  async function installUriHook(
+    host: ExtensionHost, guests: Map<string, FakeGuest>,
+    id: string, scopes: string[] = ["uri.hook"],
+    extraManifest: Record<string, unknown> = {},
+    extraFiles: Record<string, string> = {},
+  ) {
+    const { files } = await host.inspectZip(extZip(
+      { ...baseManifest, id, scopes, ...extraManifest }, extraFiles,
+    ));
+    await host.install(files);
+    guests.get(id)!.send({ kind: "register-hook", name: "beforeOpenUri" });
+    return guests.get(id)!;
+  }
+
+  const hookMessages = (guest: FakeGuest) =>
+    guest.received.filter((m) => m.kind === "hook") as
+      { id: number; name: string; payload: { uri: string; kind: string } }[];
+
+  const answerHook = (guest: FakeGuest, value: unknown) => {
+    guest.send({ kind: "hook-result", id: hookMessages(guest).at(-1)!.id, value });
+  };
+
+  it("beforeOpenUri: pass/undefined chain to the next hook with {uri, kind} payload", async () => {
+    const { host, guests } = await makeHost();
+    const a = await installUriHook(host, guests, "uri-a");
+    const b = await installUriHook(host, guests, "uri-b");
+    expect(host.hasUriHooks()).toBe(true);
+    const promise = host.beforeOpenUri("liff://app/1234567890-abcdefgh?x=1", "liff");
+    await vi.waitFor(() => expect(hookMessages(a)).toHaveLength(1));
+    expect(hookMessages(a)[0].name).toBe("beforeOpenUri");
+    expect(hookMessages(a)[0].payload).toEqual({
+      uri: "liff://app/1234567890-abcdefgh?x=1", kind: "liff",
+    });
+    answerHook(a, { action: "pass" });
+    await vi.waitFor(() => expect(hookMessages(b)).toHaveLength(1));
+    answerHook(b, undefined);
+    await expect(promise).resolves.toBe("pass");
+  });
+
+  it("beforeOpenUri: block short-circuits later hooks", async () => {
+    const { host, guests } = await makeHost();
+    const a = await installUriHook(host, guests, "uri-a");
+    const b = await installUriHook(host, guests, "uri-b");
+    const promise = host.beforeOpenUri("line://ti/g/invite-token", "line");
+    await vi.waitFor(() => expect(hookMessages(a)).toHaveLength(1));
+    answerHook(a, { action: "block" });
+    await expect(promise).resolves.toBe("block");
+    expect(hookMessages(b)).toHaveLength(0);
+  });
+
+  it("beforeOpenUri: panel opens the extension panel and short-circuits", async () => {
+    const { host, guests, ui } = await makeHost();
+    const a = await installUriHook(host, guests, "uri-panel",
+      ["uri.hook", "ui.panel"],
+      { ui: { panel: { entry: "panel.html", title: "P" } } },
+      { "panel.html": "<html></html>" });
+    const b = await installUriHook(host, guests, "uri-b");
+    const promise = host.beforeOpenUri("https://line.me/R/ti/g/invite-token", "lineMe");
+    await vi.waitFor(() => expect(hookMessages(a)).toHaveLength(1));
+    answerHook(a, { action: "panel" });
+    await expect(promise).resolves.toBe("panel");
+    expect(ui.openPanel).toHaveBeenCalledWith("uri-panel");
+    expect(host.openPanelId).toBe("uri-panel");
+    expect(hookMessages(b)).toHaveLength(0);
+    // panel.opened event delivered to the extension.
+    expect(a.received.some((m) => m.kind === "event" && m.type === "panel.opened")).toBe(true);
+  });
+
+  it("beforeOpenUri: panel without a declared panel is block only", async () => {
+    const { host, guests, ui } = await makeHost();
+    const a = await installUriHook(host, guests, "uri-a");
+    const promise = host.beforeOpenUri("line://nv/chat", "line");
+    await vi.waitFor(() => expect(hookMessages(a)).toHaveLength(1));
+    answerHook(a, { action: "panel" });
+    await expect(promise).resolves.toBe("panel");
+    expect(ui.openPanel).not.toHaveBeenCalled();
+    expect(host.openPanelId).toBeNull();
+  });
+
+  it("beforeOpenUri: timeout, error and unknown action all pass", async () => {
+    const { host, guests } = await makeHost(); // hookTimeoutMs: 50
+    const a = await installUriHook(host, guests, "uri-a");
+    const b = await installUriHook(host, guests, "uri-b");
+    const c = await installUriHook(host, guests, "uri-c");
+    const promise = host.beforeOpenUri("line://nv/chat", "line");
+    await vi.waitFor(() => expect(hookMessages(a)).toHaveLength(1));
+    answerHook(a, { action: "bogus" }); // unknown action -> pass
+    await vi.waitFor(() => expect(hookMessages(b)).toHaveLength(1));
+    b.send({ kind: "hook-result", id: hookMessages(b).at(-1)!.id, error: "boom" });
+    await vi.waitFor(() => expect(hookMessages(c)).toHaveLength(1));
+    // uri-c never replies: timeout -> pass.
+    await expect(promise).resolves.toBe("pass");
+  });
+
+  it("beforeOpenUri: registration without the uri.hook scope is rejected", async () => {
+    const { host, guests } = await makeHost();
+    const a = await installUriHook(host, guests, "uri-a", []);
+    expect(host.hasUriHooks()).toBe(false);
+    await expect(host.beforeOpenUri("line://nv/chat", "line")).resolves.toBe("pass");
+    expect(hookMessages(a)).toHaveLength(0);
+  });
+
+  it("beforeOpenUri: handler can call lineext.ui.openPanel() while the hook is pending", async () => {
+    const { host, guests, ui } = await makeHost();
+    const a = await installUriHook(host, guests, "uri-panel",
+      ["uri.hook", "ui.panel"],
+      { ui: { panel: { entry: "panel.html", title: "P" } } },
+      { "panel.html": "<html></html>" });
+    const promise = host.beforeOpenUri("liff://app/1234567890-abcdefgh", "liff");
+    await vi.waitFor(() => expect(hookMessages(a)).toHaveLength(1));
+    // Guest RPC issued from inside the handler, before hook-result:
+    // the host must process the call without waiting for the hook.
+    a.send({ kind: "call", id: 1, method: "ui.openPanel", params: {} });
+    await vi.waitFor(() =>
+      expect(a.received.some((m) => m.kind === "result" && m.id === 1 && m.ok)).toBe(true));
+    expect(ui.openPanel).toHaveBeenCalledWith("uri-panel");
+    answerHook(a, { action: "pass" });
+    await expect(promise).resolves.toBe("pass");
   });
 
   it("update replaces files, keeps options, uninstall clears storage", async () => {

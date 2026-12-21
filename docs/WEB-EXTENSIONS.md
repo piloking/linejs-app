@@ -137,7 +137,7 @@ zip 拡張の manifest と同じ形式。使えるスコープも全部同じ
 | `ui.buttons` | host が描画するボタン（`icon` は https URL） |
 | `ui.customTabs` | サイドバー／下部タブの独自タブ |
 | `scopes` | 使う API スコープ（[EXTENSIONS.md](EXTENSIONS.md) 3 章） |
-| `liff` | `liff.token` 使用時の宣言 `{apps: [{liffId, scopes}]}` |
+| `liff` | `liff.token`（`liff.requestToken` / `liff.open` / `liff.fetch`）使用時の宣言 `{apps: [{liffId, scopes}]}` |
 | `networkHosts` | `network` 使用時の許可 host |
 | `options` | 設定項目の宣言（`optionsApi` で読み書き、設定画面にも表示） |
 
@@ -146,7 +146,7 @@ zip 拡張の manifest と同じ形式。使えるスコープも全部同じ
 `assets.getDataUrl` もパッケージが無いため使えない。
 
 危険スコープ（`talk.write`, `square.write`, `note.write`,
-`talk.hook.*`, `network`, `clipboard.write`, `debug.raw`,
+`talk.hook.*`, `uri.hook`, `network`, `clipboard.write`, `debug.raw`,
 `debug.logs`, `liff.token`）は承認ダイアログで強調表示される。
 必要最小限のスコープだけを宣言すること。
 
@@ -207,10 +207,28 @@ if (await lineext.ui.confirm({ title: "送信しますか？" })) { /* ... */ }
 
 // LIFF（liff.token。manifest の liff.apps 宣言が前提、実行時承認あり）
 await lineext.liff.open({ liffId: "1656508316-k7jNojXm", scopes: ["profile"] });
+
+// LIFF認証付きfetch（liff.token 共用、liff.apps 宣言必須、実行時承認あり）。
+// host がトークン発行と認証ヘッダ注入を行い、トークンは渡らない。
+// 許可先は w.line.me/poll/ajax/* と square-api.line.me
+// （/smw/*, /sm/api/*, /smsm/*）のみ。
+const res = await lineext.liff.fetch({
+  liffId: "1656508316-k7jNojXm",
+  scopes: ["profile"],
+  context: { squareChatMid, squareMid },  // or { chatMid }
+  url: "https://square-api.line.me/smw/...",
+  method: "POST",
+  body: "{}",
+});  // -> {status, ok, headers, bodyText}
 ```
 
 hook（`beforeSend` / `beforeMarkRead` / `renderMessage` /
-`displayName`）も zip 拡張と同じく使える。
+`displayName` / `beforeOpenUri`）も zip 拡張と同じく使える。
+`beforeOpenUri`（`uri.hook` スコープ）は line://・liff://・
+https://line.me/R/... のリンククリック前に `{uri, kind}` で呼ばれ、
+`{action: "pass" | "block" | "panel"}` を返す（undefined・
+タイムアウト・例外・未知の action は pass。panel は自ページ
+＝パネルを開く）。詳細は [EXTENSIONS.md](EXTENSIONS.md) 4 章。
 
 ## 型定義
 
