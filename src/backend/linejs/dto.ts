@@ -6,6 +6,7 @@ import type * as LINETypes from "@evex-dev/linejs-types";
 import {
   messageSummaryText,
   normalizeTimestampMs,
+  type AnnouncementDto,
   type ChatDto,
   type MessageDto,
   type MessageKind,
@@ -549,5 +550,43 @@ export function squareBotToUserDto(raw: SquareBotWire): UserDto {
     pictureUrl: obsHashUrl(raw.profileImageObsHash),
     isFriend: false,
     isBot: true,
+  };
+}
+
+/**
+ * Talk ChatRoomAnnouncement -> DTO. contents carries text/link only
+ * (no source message id on the Talk form); createdTime is epoch ms.
+ */
+export function chatRoomAnnouncementToDto(
+  raw: LINETypes.ChatRoomAnnouncement,
+): AnnouncementDto {
+  const createdAt = normalizeTimestampMs(toNumber(raw.createdTime));
+  return {
+    seq: String(raw.announcementSeq),
+    text: raw.contents?.text ?? "",
+    creatorMid: raw.creatorMid || undefined,
+    createdAt: createdAt || undefined,
+    link: raw.contents?.link || undefined,
+  };
+}
+
+/**
+ * SquareChatAnnouncement -> DTO. The text-message contents reference
+ * the announced message and its sender (senderSquareMemberMid);
+ * `creator` (announcement creator) is the fallback creatorMid.
+ */
+export function squareChatAnnouncementToDto(
+  raw: LINETypes.SquareChatAnnouncement,
+): AnnouncementDto {
+  const contents = raw.contents?.textMessageAnnouncementContents;
+  const createdAt = normalizeTimestampMs(
+    toNumber(contents?.createdAt) ?? toNumber(raw.createdAt),
+  );
+  return {
+    seq: String(raw.announcementSeq),
+    text: contents?.text ?? "",
+    creatorMid: contents?.senderSquareMemberMid || raw.creator || undefined,
+    createdAt: createdAt || undefined,
+    messageId: contents?.messageId || undefined,
   };
 }

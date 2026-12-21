@@ -28,6 +28,7 @@ import type {
   AlbumDto,
   AlbumInput,
   AlbumMediaDto,
+  AnnouncementDto,
   BackendEvent,
   ChatDto,
   ConnectionSettings,
@@ -56,6 +57,7 @@ import type {
 } from "../types";
 import {
   buildDecorationMetadata,
+  chatRoomAnnouncementToDto,
   chatToDto,
   chatTypeOf,
   contactToUserDto,
@@ -66,6 +68,7 @@ import {
   REACTION_EMOJI,
   pictureUrl,
   profileToDto,
+  squareChatAnnouncementToDto,
   squareMemberToUserDto,
   squareMembershipStateName,
   stickerImageUrl,
@@ -2376,6 +2379,119 @@ export class LinejsBackend implements LineBackend {
     this.#emit({ type: "chat-updated", chatMid });
   }
 
+  // ---------------------------------------------------------- announcements ---
+  // Talk: getChatRoomAnnouncements / createChatRoomAnnouncement /
+  // removeChatRoomAnnouncement (chatRoomMid = group/room mid).
+  // Square: getSquareChatAnnouncements / createSquareChatAnnouncement
+  // (linejs wrapper) / deleteSquareChatAnnouncement.
+  // Wire shapes from line-26.18.2.thrift; real-server behavior
+  // (incl. Talk contents.displayFields) is unverified.
+
+  async listAnnouncements(
+    chatMid: string,
+    square?: boolean,
+  ): Promise<AnnouncementDto[]> {
+    const base = this.#requireReady();
+    if (square ?? isSquareChatMid(chatMid)) {
+      const res = await base.square.getSquareChatAnnouncements({
+        getSquareChatAnnouncementsRequest: { squareChatMid: chatMid },
+      });
+      return (res.announcements ?? []).map(squareChatAnnouncementToDto);
+    }
+    const res = await base.talk.getChatRoomAnnouncements({
+      chatRoomMid: chatMid,
+    });
+    return (res ?? []).map(chatRoomAnnouncementToDto);
+  }
+
+  async createAnnouncement(
+    chatMid: string,
+    message: MessageDto,
+    square?: boolean,
+  ): Promise<AnnouncementDto> {
+    const base = this.#requireReady();
+    const text = message.text?.trim() ? message.text : "";
+    if (!text) throw new Error("テキストメッセージのみアナウンスできます");
+    const isSquare = square ?? isSquareChatMid(chatMid);
+    let dto: AnnouncementDto;
+    if (isSquare) {
+      // senderSquareMemberMid is the announced message's sender.
+      // Own messages carry the profile mid in the DTO
+      // (#normalizeSquareSender), so map it back to the
+      // squareMemberMid; other senders already carry theirs.
+      let senderMid = message.fromMid;
+      if (senderMid === base.profile?.mid) {
+        let squareMid = this.#squareSync.chats.get(chatMid)?.squareMid;
+        if (!squareMid) {
+          const res = await base.square.getSquareChat({
+            squareChatMid: chatMid,
+          });
+          squareMid = res.squareChat?.squareMid;
+        }
+        if (!squareMid) {
+          throw new Error("オープンチャットが見つかりません");
+        }
+        senderMid = await this.#ownSquareMemberMid(squareMid);
+      }
+      const res = await base.square.createSquareChatAnnouncement({
+        squareChatMid: chatMid,
+        senderMid,
+        messageId: message.id,
+        text,
+        createdAt: message.createdAt,
+      });
+      dto = res.announcement
+        ? squareChatAnnouncementToDto(res.announcement)
+        : {
+            seq: "",
+            text,
+            creatorMid: senderMid,
+            createdAt: message.createdAt,
+            messageId: message.id,
+          };
+    } else {
+      // type 0 = MESSAGE (Pb1_X2). contents is text-only: the
+      // thrift struct's displayFields/link/thumbnail/contentMetadata
+      // are all optional on the wire, and no measured value for
+      // displayFields exists yet, so none is invented here.
+      const res = await base.talk.createChatRoomAnnouncement({
+        reqSeq: await base.getReqseq(),
+        chatRoomMid: chatMid,
+        type: 0,
+        contents: { text },
+      });
+      dto = res
+        ? chatRoomAnnouncementToDto(res)
+        : { seq: "", text, creatorMid: base.profile?.mid, createdAt: Date.now() };
+    }
+    this.#emit({ type: "announcements", chatMid, square: isSquare });
+    return dto;
+  }
+
+  async deleteAnnouncement(
+    chatMid: string,
+    seq: string,
+    square?: boolean,
+  ): Promise<void> {
+    const base = this.#requireReady();
+    const isSquare = square ?? isSquareChatMid(chatMid);
+    if (isSquare) {
+      await base.square.deleteSquareChatAnnouncement({
+        deleteSquareChatAnnouncementRequest: {
+          squareChatMid: chatMid,
+          announcementSeq: BigInt(seq),
+        },
+      });
+    } else {
+      await base.talk.removeChatRoomAnnouncement({
+        reqSeq: await base.getReqseq(),
+        chatRoomMid: chatMid,
+        announcementSeq: BigInt(seq),
+      });
+    }
+    this.#emit({ type: "announcements", chatMid, square: isSquare });
+  }
+
   // --------------------------------------------------------------- squares ---
 
   /**
@@ -4300,6 +4416,16 @@ export class LinejsBackend implements LineBackend {
       }
       return;
     }
+    if (type === "RECEIVE_ANNOUNCEMENT") {
+      // 30: an announcement was created/removed in a chat.
+      // param1 = chatMid (the chat-operation convention; param2/3
+      // unverified, likely announcementSeq / actor). The payload
+      // carries no announcement body, so the UI re-lists.
+      if (operation.param1) {
+        this.#emit({ type: "announcements", chatMid: operation.param1 });
+      }
+      return;
+    }
     // ---- Chat-detail operations (CHAT-DETAIL-EVENTS.md) ----
     // Operation payloads carry no new values, only param1=chatMid
     // (plus target mids for membership ops): detail changes are
@@ -4506,6 +4632,15 @@ export class LinejsBackend implements LineBackend {
         joined: botEvent.kind === "add",
       });
       this.#emit({ type: "chat-updated", chatMid: botEvent.squareChatMid });
+      return;
+    }
+    if (type === "NOTIFIED_UPDATE_SQUARE_CHAT_ANNOUNCEMENT" || type === "37") {
+      // 37: announcement created/deleted in a SquareChat. Payload
+      // { squareChatMid, announcementSeq } only; the UI re-lists.
+      const chatMid = payload.notifiedUpdateSquareChatAnnouncement?.squareChatMid;
+      if (chatMid) {
+        this.#emit({ type: "announcements", chatMid, square: true });
+      }
       return;
     }
     if (type === "RECEIVE_MESSAGE" || type === "SEND_MESSAGE" || type === "NOTIFICATION_MESSAGE" || type === "29" || type === "0" || type === "1") {
@@ -4950,6 +5085,7 @@ const OPERATION_TYPE_BY_NUMBER: Record<number, string> = {
   26: "RECEIVE_MESSAGE",
   27: "SEND_MESSAGE_RECEIPT",
   28: "RECEIVE_MESSAGE_RECEIPT",
+  30: "RECEIVE_ANNOUNCEMENT",
   40: "SEND_CHAT_CHECKED",
   41: "SEND_CHAT_REMOVED",
   49: "UPDATE_CONTACT",
@@ -5289,6 +5425,7 @@ const SQUARE_EVENT_TYPE_BY_NUMBER: Record<number, string> = {
   31: "NOTIFIED_UPDATE_SQUARE_CHAT_PROFILE_IMAGE",
   33: "NOTIFIED_ADD_BOT",
   34: "NOTIFIED_REMOVE_BOT",
+  37: "NOTIFIED_UPDATE_SQUARE_CHAT_ANNOUNCEMENT",
   38: "NOTIFIED_UPDATE_SQUARE_CHAT_MAX_MEMBER_COUNT",
   41: "MUTATE_MESSAGE",
   46: "NOTIFIED_UPDATE_MESSAGE_STATUS",

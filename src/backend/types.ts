@@ -197,6 +197,23 @@ export interface MessagePage {
 }
 
 /**
+ * Chat announcement (アナウンス): a message pinned to the top of a
+ * Talk group/room or a SquareChat. seq is the server announcementSeq
+ * stringified (i64 on the wire). Talk announcements carry no source
+ * message id (contents text/link only); Square ones reference the
+ * announced message (messageId) and its sender (creatorMid is the
+ * senderSquareMemberMid).
+ */
+export interface AnnouncementDto {
+  seq: string;
+  text: string;
+  creatorMid?: string;
+  createdAt?: number;
+  messageId?: string;
+  link?: string;
+}
+
+/**
  * Normalize a raw timestamp to epoch milliseconds. Sources disagree:
  * thrift Int64 arrives as bigint (ms), compact-message responses are
  * seconds, persisted/JSON values may be numeric strings, and a missing
@@ -609,6 +626,13 @@ export type BackendEvent =
    */
   | { type: "message-read"; chatMid: string; messageId?: string; readerMid?: string; at: number; self?: boolean }
   | { type: "member"; chatMid: string; mid: string; joined: boolean }
+  /**
+   * Announcements of chatMid changed (created/removed by anyone,
+   * incl. own echo): re-list via listAnnouncements. Talk:
+   * RECEIVE_ANNOUNCEMENT (30); Square:
+   * NOTIFIED_UPDATE_SQUARE_CHAT_ANNOUNCEMENT (37).
+   */
+  | { type: "announcements"; chatMid: string; square?: boolean }
   | { type: "session"; state: SessionState }
   | { type: "connection"; connected: boolean };
 
@@ -730,6 +754,13 @@ export interface LineBackend {
   markRead(chatMid: string, messageId: string): Promise<void>;
   react(chatMid: string, messageId: string, reaction: ReactionInput): Promise<void>;
   unsend(chatMid: string, messageId: string): Promise<void>;
+  // Announcements (アナウンス) of a Talk group/room or SquareChat.
+  // `square` selects the SquareChat form; when omitted it is derived
+  // from the chatMid prefix (m/t = SquareChat), like markRead/react.
+  listAnnouncements?(chatMid: string, square?: boolean): Promise<AnnouncementDto[]>;
+  /** Announce an existing message (its text becomes the announcement). */
+  createAnnouncement?(chatMid: string, message: MessageDto, square?: boolean): Promise<AnnouncementDto>;
+  deleteAnnouncement?(chatMid: string, seq: string, square?: boolean): Promise<void>;
   listSquares(): Promise<SquareDto[]>;
   listSquareChats(): Promise<SquareChatDto[]>;
   listSquareMembers(squareChatMid: string): Promise<UserDto[]>;

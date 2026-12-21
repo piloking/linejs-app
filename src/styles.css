@@ -1653,3 +1653,55 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   border-bottom: 1px solid var(--border-soft);
 }
 .invite-banner span { flex: 1; min-width: 140px; }
+
+/* Announcement bar under the room header: dark band, blue megaphone,
+   one-line text, expand chevron (official-app form). Fixed dark
+   colors in both themes, like the screenshot. */
+.announce-bar {
+  background: #2e343c; color: #ffffff;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.25);
+}
+.announce-bar-head {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 9px 14px; background: none; border: 0; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.announce-bar-icon { flex: none; display: flex; color: #5b9dff; }
+.announce-bar-text {
+  flex: 1; min-width: 0; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; font-size: 13px;
+}
+.announce-bar-count {
+  flex: none; min-width: 20px; padding: 1px 6px; border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.18); font-size: 11px; text-align: center;
+}
+.announce-bar-chevron {
+  flex: none; display: flex; color: rgba(255, 255, 255, 0.75);
+  transition: transform 0.15s ease;
+}
+.announce-bar-chevron.open { transform: rotate(180deg); }
+.announce-list { list-style: none; margin: 0; padding: 0 14px 8px; }
+.announce-item {
+  display: flex; align-items: flex-start; gap: 10px; padding: 8px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+.announce-item-body { flex: 1; min-width: 0; }
+.announce-item-text {
+  margin: 0; font-size: 13px; white-space: pre-wrap; word-break: break-word;
+}
+.announce-item-text .msg-link { color: #8ab4ff; }
+.announce-item-link {
+  display: block; margin-top: 4px; padding: 0; background: none; border: 0;
+  color: #8ab4ff; font: inherit; font-size: 13px; text-align: left;
+  text-decoration: underline; word-break: break-all; cursor: pointer;
+}
+.announce-item-meta {
+  display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px;
+  font-size: 11px; color: rgba(255, 255, 255, 0.65);
+}
+.announce-item-delete {
+  flex: none; background: transparent; border-color: #ff8a91; color: #ff8a91;
+}
+.announce-delete-preview {
+  white-space: pre-wrap; word-break: break-word; color: var(--muted-strong);
+}
