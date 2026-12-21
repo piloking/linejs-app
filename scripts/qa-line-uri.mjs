@@ -110,7 +110,7 @@ try {
     await waitFor(async () =>
       /#\/squares\/[^/]+\/[^/]+/.test(page.url()) &&
       (await page.locator(".room-scroll").count()) > 0, 20000),
-    page.url());
+    `${page.url()} body=${(await page.locator("body").innerText()).slice(0, 200).replace(/\n/g, " / ")}`);
 
   // ---- SquareChat room name -> joined cover variant ----
   await page.locator(".room-name-button").first().click();

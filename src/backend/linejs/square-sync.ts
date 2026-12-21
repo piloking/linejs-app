@@ -243,6 +243,30 @@ export function applyFetchedSquareChat(
   return upsertChat(state, raw);
 }
 
+/**
+ * Fold a just-joined/created Square (joinSquare/createSquare
+ * response) into the joined set, creating the entry when absent.
+ * Unlike applyFetchedSquare this may add: the response itself is
+ * proof of membership.
+ */
+export function upsertJoinedSquare(
+  state: SquareSyncState,
+  raw: LINETypes.Square | undefined,
+  memberCount?: number,
+): boolean {
+  if (!raw?.mid) return false;
+  return upsertSquare(state, raw, memberCount);
+}
+
+/** SquareChat counterpart of upsertJoinedSquare. */
+export function upsertJoinedSquareChat(
+  state: SquareSyncState,
+  raw: LINETypes.SquareChat | undefined,
+): boolean {
+  if (!raw?.squareChatMid) return false;
+  return upsertChat(state, raw);
+}
+
 /** Square bot membership change carried by NOTIFIED_ADD_BOT (33) /
  * NOTIFIED_REMOVE_BOT (34). squareMember is the operator; the bot
  * itself is only botMid + botDisplayName (icon needs getSquareBot). */

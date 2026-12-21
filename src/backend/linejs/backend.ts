@@ -94,6 +94,8 @@ import {
   restoreSquareSync,
   squareBotEventOf,
   squareSyncStateFromRecords,
+  upsertJoinedSquare,
+  upsertJoinedSquareChat,
   type SquareSyncState,
 } from "./square-sync";
 import {
@@ -3624,6 +3626,7 @@ export class LinejsBackend implements LineBackend {
     // the lists then. An unreported state keeps the legacy
     // joined treatment (NONE/CODE responses may omit it).
     if (!membershipState || membershipState === "JOINED") {
+      await this.#ensureSquareSync().catch(() => {});
       if (joined.squareMember?.squareMemberMid) {
         this.#squareSync.selfMember.set(
           squareMid,
@@ -3633,14 +3636,16 @@ export class LinejsBackend implements LineBackend {
       // Fold the joined Square/chat into sync state + DB so the
       // lists show it without waiting for fetchMyEvents.
       if (joined.square ?? found.square) {
-        applyFetchedSquare(
+        upsertJoinedSquare(
           this.#squareSync,
           (joined.square ?? found.square)!,
           joined.squareStatus?.memberCount ?? found.squareStatus?.memberCount,
         );
       }
       if (joined.squareChat) {
-        applyFetchedSquareChat(this.#squareSync, joined.squareChat);
+        upsertJoinedSquareChat(this.#squareSync, joined.squareChat);
+      } else if (found.chat) {
+        upsertJoinedSquareChat(this.#squareSync, found.chat);
       }
       await this.#persistSquareSync().catch(() => {});
       if (joinedChatMid) {
@@ -3680,18 +3685,22 @@ export class LinejsBackend implements LineBackend {
     }
     const squareMid = created.square?.mid;
     if (!squareMid) throw new Error("作成結果にオープンチャットが含まれていません");
+    // Load/bootstrap sync state before folding, or the persist
+    // below is skipped and a later bootstrap overwrites the new
+    // Square/chat out of the list.
+    await this.#ensureSquareSync().catch(() => {});
     const squareChatMid = created.squareChat?.squareChatMid;
     if (created.creator?.squareMemberMid) {
       await this.#persistSquareMember(created.creator);
       this.#squareSync.selfMember.set(squareMid, created.creator.squareMemberMid);
     }
-    applyFetchedSquare(
+    upsertJoinedSquare(
       this.#squareSync,
       created.square,
       created.status?.memberCount,
     );
     if (created.squareChat) {
-      applyFetchedSquareChat(this.#squareSync, created.squareChat);
+      upsertJoinedSquareChat(this.#squareSync, created.squareChat);
     }
     await this.#persistSquareSync().catch(() => {});
     if (squareChatMid) this.#emit({ type: "chat-updated", chatMid: squareChatMid });

@@ -338,10 +338,11 @@ interface SquareRoomProps {
   extHost?: ExtensionHost | null;
   extTick?: number;
   nameOverrides?: Map<string, string>;
+  focusMessageId?: string;
 }
 
 /** TalkRoom bound to a Square chat, with member-name resolution. */
-export function SquareRoom({ backend, square, squareChat, profile, friends, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides }: SquareRoomProps) {
+export function SquareRoom({ backend, square, squareChat, profile, friends, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides, focusMessageId }: SquareRoomProps) {
   const [members, setMembers] = useState<UserDto[] | undefined>(undefined);
   const membersJsonRef = useRef("");
   useEffect(() => {
@@ -439,6 +440,7 @@ export function SquareRoom({ backend, square, squareChat, profile, friends, ui, 
       extTick={extTick}
       nameOverrides={nameOverrides}
       squareMid={squareChat.squareMid}
+      focusMessageId={focusMessageId}
     />
   );
 }

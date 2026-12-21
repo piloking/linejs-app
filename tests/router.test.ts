@@ -35,6 +35,11 @@ describe("router: Square routes", () => {
       squareCreateOctid: "ref-1",
     });
     expect(parseHash(squareCreatePath("ref-1")).squareMid).toBeUndefined();
+    expect(parseHash("#/chats/c123?messageId=999")).toMatchObject({
+      tab: "chats",
+      chatMid: "c123",
+      focusMessageId: "999",
+    });
     expect(parseHash(squareCoverPath("ticket-1"))).toMatchObject({
       tab: "squares",
       squareView: "cover",

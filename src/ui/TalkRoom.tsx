@@ -278,6 +278,8 @@ interface Props {
   extTick?: number;
   nameOverrides?: Map<string, string>;
   squareMid?: string;
+  /** nv/chatMsg focus target: scroll to + highlight on open. */
+  focusMessageId?: string;
 }
 
 
@@ -569,7 +571,7 @@ export function PaidReactionPicker({ packages, onPick }: {
   );
 }
 
-export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, onOpenAlbums, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides, squareMid }: Props) {
+export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, onOpenAlbums, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides, squareMid, focusMessageId }: Props) {
   const [messages, setMessages] = useState<MessageDto[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [error, setError] = useState("");
@@ -1368,6 +1370,29 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     requestAnimationFrame(retry);
     return true;
   };
+
+  // nv/chatMsg focus: once history is in, jump to the target;
+  // page older history (bounded) until it appears.
+  const focusDoneRef = useRef<string | null>(null);
+  const focusPagesRef = useRef(0);
+  useEffect(() => {
+    if (!focusMessageId || !messages) return;
+    if (focusDoneRef.current === focusMessageId) return;
+    if (byId.has(focusMessageId)) {
+      focusDoneRef.current = focusMessageId;
+      stickBottomRef.current = false;
+      requestAnimationFrame(() => jumpToMessage(focusMessageId));
+      return;
+    }
+    if (cursor && !loadingOlder && focusPagesRef.current < 20) {
+      focusPagesRef.current++;
+      void loadOlder();
+    } else if (!cursor && !loadingOlder) {
+      focusDoneRef.current = focusMessageId;
+      setNotice("対象メッセージが見つかりませんでした");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMessageId, messages, byId, cursor, loadingOlder]);
 
   const returnFromJump = () => {
     const target = jumpStack[jumpStack.length - 1];
@@ -2237,7 +2262,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           return (
             <div key={first.id} ref={virtual.measureRef(first.id)} class="virtual-item" data-message-id={first.id} data-mid={m.fromMid}>
               {showDate && <div class="date-separator date-wrap"><span class="date">{formatDateLabel(first.createdAt)}</span></div>}
-              <div class={`msg-row message ${own ? "own reverse" : "other"} ${shaking ? (own ? "reply-shake reply-shake-left" : "reply-shake reply-shake-right") : ""}`} data-message-id={m.id} data-mid={m.fromMid}
+              <div class={`msg-row message ${own ? "own reverse" : "other"} ${shaking ? `msg-focus-highlight ${own ? "reply-shake reply-shake-left" : "reply-shake reply-shake-right"}` : ""}`} data-message-id={m.id} data-mid={m.fromMid}
                 onDblClick={(e: MouseEvent) => {
                   // Double-click starts a reply (official), except on the
                   // quote itself / profile / links / media action row.

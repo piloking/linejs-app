@@ -461,6 +461,22 @@ export function App({ backend }: { backend: LineBackend }) {
     }
   }, [backend]);
 
+  // A Square chat route whose chat is not in the loaded list yet
+  // (just created/joined, sync still landing): reload the list a
+  // few times instead of sticking on "見つかりません".
+  const squareChatRetryRef = useRef<{ mid: string; tries: number }>({ mid: "", tries: 0 });
+  useEffect(() => {
+    const mid = route.squareChatMid;
+    if (!mid || !squareChats || squareChats.some((c) => c.mid === mid)) return;
+    if (squareChatRetryRef.current.mid !== mid) {
+      squareChatRetryRef.current = { mid, tries: 0 };
+    }
+    if (squareChatRetryRef.current.tries >= 5) return;
+    squareChatRetryRef.current.tries++;
+    const timer = setTimeout(() => void loadSquares(), 1200);
+    return () => clearTimeout(timer);
+  }, [route.squareChatMid, squareChats, loadSquares]);
+
   // Startup: restore session.
   useEffect(() => {
     let cancelled = false;
@@ -1130,6 +1146,7 @@ export function App({ backend }: { backend: LineBackend }) {
                   extHost={extHost}
                   extTick={extTick}
                   nameOverrides={nameOverrides}
+                  focusMessageId={route.focusMessageId}
                 />
               ) : (
                 <div class="room-placeholder">
@@ -1164,6 +1181,7 @@ export function App({ backend }: { backend: LineBackend }) {
                 extHost={extHost}
                 extTick={extTick}
                 nameOverrides={nameOverrides}
+                focusMessageId={route.focusMessageId}
               />
             ) : (
               route.tab !== "addFriend" && (

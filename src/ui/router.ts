@@ -29,6 +29,8 @@ export interface Route {
   albumView?: "list" | "detail";
   albumId?: string;
   settingsTab: SettingsTab;
+  /** Message to scroll to + highlight on room open (nv/chatMsg). */
+  focusMessageId?: string;
 }
 
 const SETTINGS_TABS: SettingsTab[] = ["basic", "chats", "friends", "notifications", "shortcuts", "about_line", "connection", "extensions", "debug", "storage"];
@@ -52,8 +54,11 @@ export function parseHash(hash: string): Route {
   const [pathPart, queryPart] = hash.split("?", 2);
   const parts = pathPart.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   const [head, a, b, c, d, e] = parts;
-  if (head === "chats") return { tab: "chats", chatMid: a, settingsTab: "basic" };
-  if (head === "friends") return { tab: "friends", chatMid: a, settingsTab: "basic" };
+  const focusMessageId = queryPart
+    ? new URLSearchParams(queryPart).get("messageId") ?? undefined
+    : undefined;
+  if (head === "chats") return { tab: "chats", chatMid: a, settingsTab: "basic", focusMessageId: focusMessageId || undefined };
+  if (head === "friends") return { tab: "friends", chatMid: a, settingsTab: "basic", focusMessageId: focusMessageId || undefined };
   if (head === "addFriend") return { tab: "addFriend", settingsTab: "basic" };
   if (head === "squares") {
     if (a === "cover") {
@@ -78,7 +83,12 @@ export function parseHash(hash: string): Route {
         settingsTab: "basic",
       };
     }
-    return { tab: "squares", squareMid: a, squareChatMid: b, settingsTab: "basic" };
+    // Chat-only form (#/squares/<squareChatMid>): squareMid is
+    // resolved from the loaded Square chat list in the app shell.
+    if (a && !b && /^m[0-9a-f]{32}$/i.test(a)) {
+      return { tab: "squares", squareChatMid: a, settingsTab: "basic", focusMessageId: focusMessageId || undefined };
+    }
+    return { tab: "squares", squareMid: a, squareChatMid: b, settingsTab: "basic", focusMessageId: focusMessageId || undefined };
   }
   if (head === "notes" && a === "group" && b) {
     const noteScope: NoteScope = { kind: "group", chatMid: b };
@@ -120,6 +130,14 @@ export function navigate(path: string): void {
 }
 
 export const chatPath = (tab: "friends" | "chats", chatMid: string) => `#/${tab}/${encodeURIComponent(chatMid)}`;
+export const chatFocusPath = (chatMid: string, messageId?: string) =>
+  messageId
+    ? `#/chats/${encodeURIComponent(chatMid)}?messageId=${encodeURIComponent(messageId)}`
+    : chatPath("chats", chatMid);
+export const squareChatFocusPath = (squareChatMid: string, messageId?: string) =>
+  messageId
+    ? `#/squares/${encodeURIComponent(squareChatMid)}?messageId=${encodeURIComponent(messageId)}`
+    : `#/squares/${encodeURIComponent(squareChatMid)}`;
 
 export const squaresPath = () => "#/squares";
 export const squareCoverPath = (ticket: string) =>

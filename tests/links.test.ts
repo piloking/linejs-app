@@ -92,6 +92,17 @@ describe("resolveLink", () => {
       path: "#/squares/cover?ticket=abc",
     });
     expect(resolveLink("line://square/join?emid=xyz").kind).toBe("notice");
+    const focusChatMid = `c${"0".repeat(31)}64`.slice(0, 33);
+    expect(resolveLink(`line://nv/chatMsg?chatId=${focusChatMid}&messageId=123`)).toEqual({
+      kind: "route",
+      path: `#/chats/${focusChatMid}?messageId=123`,
+    });
+    const squareChatMid = `m${"0".repeat(31)}64`.slice(0, 33);
+    expect(resolveLink(`line://nv/chatMsg?chatId=${squareChatMid}&messageId=456`)).toEqual({
+      kind: "route",
+      path: `#/squares/${squareChatMid}?messageId=456`,
+    });
+    expect(resolveLink("line://nv/chatMsg?messageId=123").kind).toBe("notice");
     expect(resolveLink("line://square/createSquare?octid=ref-1")).toEqual({
       kind: "route",
       path: "#/squares/create?octid=ref-1",

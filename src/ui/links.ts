@@ -13,7 +13,7 @@
 // with noopener; javascript:/data:/etc. never open. Flex
 // message/postback actions stay unsent (existing policy).
 
-import { navigate, squareCoverPath, squareCreatePath } from "./router";
+import { chatFocusPath, navigate, squareChatFocusPath, squareCoverPath, squareCreatePath } from "./router";
 import { tt } from "./format";
 
 export interface LiffLaunch {
@@ -240,6 +240,19 @@ function resolveLineUri(url: URL): LinkAction {
       switch ((a ?? "").toLowerCase()) {
         case "friend": return { kind: "route", path: "#/friends" };
         case "chat": return { kind: "route", path: "#/chats" };
+        case "chatmsg": {
+          // Message focus link: open the talk and scroll to +
+          // highlight the target message.
+          const chatId = param("chatId") ?? param("chatMid");
+          const messageId = param("messageId") ?? param("msgId");
+          if (chatId && MID_RE.test(chatId)) {
+            return { kind: "route", path: chatFocusPath(chatId, messageId ?? undefined) };
+          }
+          if (chatId && SQUARE_CHAT_MID_RE.test(chatId)) {
+            return { kind: "route", path: squareChatFocusPath(chatId, messageId ?? undefined) };
+          }
+          return notice("対象トークが特定できないためメッセージを開けません");
+        }
         case "addfriends": return { kind: "route", path: "#/addFriend" };
         case "more": return { kind: "route", path: "#/settings/basic" };
         case "account":

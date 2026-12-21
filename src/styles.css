@@ -1751,3 +1751,4 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .announce-delete-preview {
   white-space: pre-wrap; word-break: break-word; color: var(--muted-strong);
 }
+.msg-focus-highlight { background: rgba(255, 214, 10, .25); border-radius: 8px; transition: background .3s; }
