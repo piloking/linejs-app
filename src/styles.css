@@ -125,6 +125,8 @@ fieldset.field { margin: 0 0 14px; min-inline-size: 0; }
 .qr-image { align-self: center; border: 1px solid var(--border); border-radius: 12px; }
 .qr-placeholder { align-self: center; width: 264px; height: 264px; border: 1px dashed var(--border); border-radius: 12px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
 .login-note { color: var(--muted); line-height: 1.6; text-align: center; }
+.login-notice { color: var(--green-dark); line-height: 1.6; text-align: center; margin: 12px 0 0; }
+.login-pane .btn-block { margin-top: 12px; }
 .pin-block { text-align: center; background: var(--bg-sub); border-radius: 12px; padding: 16px; margin: 12px 0; }
 .pin-label { color: var(--muted); font-size: 13px; }
 .pin-code { font-size: 40px; font-weight: 800; letter-spacing: 10px; margin-top: 6px; }

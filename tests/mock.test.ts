@@ -96,6 +96,61 @@ describe("MockBackend login", () => {
     b.dispose();
     await assertion;
   });
+
+  it("QR login abort: AbortError, session back to logged-out, no late ready", async () => {
+    const b = make({}, { qrPinDelayMs: 5, qrReadyDelayMs: 30 });
+    const pins: string[] = [];
+    const controller = new AbortController();
+    const pending = b.loginWithQr({ onPin: (pin) => pins.push(pin) }, controller.signal);
+    const assertion = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    controller.abort();
+    await assertion;
+    expect(await b.restoreSession()).toEqual({ status: "logged-out" });
+    // Timers were cleared: PIN/ready never arrive after the abort.
+    await new Promise((r) => setTimeout(r, 60));
+    expect(pins).toEqual([]);
+    expect(await b.restoreSession()).toEqual({ status: "logged-out" });
+  });
+
+  it("QR login with an already-aborted signal issues no QR code", async () => {
+    const b = make();
+    const qrUrls: string[] = [];
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      b.loginWithQr({ onQrUrl: (url) => qrUrls.push(url) }, controller.signal),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(qrUrls).toEqual([]);
+    expect(await b.restoreSession()).toEqual({ status: "logged-out" });
+  });
+
+  it("aborted QR attempt does not clobber the next attempt", async () => {
+    const b = make({}, { qrReadyDelayMs: 20 });
+    const controller = new AbortController();
+    const first = b.loginWithQr({}, controller.signal);
+    const firstAssertion = expect(first).rejects.toMatchObject({ name: "AbortError" });
+    controller.abort();
+    const second = b.loginWithQr({});
+    await firstAssertion;
+    expect((await second).status).toBe("ready");
+    expect((await b.restoreSession()).status).toBe("ready");
+  });
+
+  it("QR expiry simulation: TimeoutError + logged-out, next attempt succeeds", async () => {
+    const b = make({}, { qrExpireDelayMs: 5, qrExpireTimes: 1, qrReadyDelayMs: 15 });
+    const qrUrls: string[] = [];
+    await expect(
+      b.loginWithQr({ onQrUrl: (url) => qrUrls.push(url) }),
+    ).rejects.toMatchObject({
+      name: "TimeoutError",
+      message: "checkQrCodeVerified timed out",
+    });
+    expect(await b.restoreSession()).toEqual({ status: "logged-out" });
+    const state = await b.loginWithQr({ onQrUrl: (url) => qrUrls.push(url) });
+    expect(state.status).toBe("ready");
+    expect(qrUrls).toHaveLength(2);
+    expect(qrUrls[0]).not.toBe(qrUrls[1]);
+  });
 });
 
 describe("MockBackend data", () => {

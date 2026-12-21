@@ -234,8 +234,7 @@ try {
     }));
   }, appBase);
   await page.goto(`${appBase}/`);
-  await page.waitForSelector("text=QR", { timeout: 15000 });
-  await page.locator("button", { hasText: "QRコードログイン" }).last().click();
+  // v0.9.9: QR login auto-starts on the login screen (no button).
   await page.waitForSelector(".chat-row", { timeout: 30000 });
   await sleep(1500);
 

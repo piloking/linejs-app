@@ -17,6 +17,9 @@ import {
   chatDisplayName,
   compareChatsByUnread,
   compareSquareChats,
+  createAbortError,
+  isAbortError,
+  isQrCodeTimeoutError,
   LiffConsentRequiredError,
   normalizeTimestampMs,
   updateChatWithMessage,
@@ -171,7 +174,13 @@ export class LinejsBackend implements LineBackend {
   #base: BaseClient | null = null;
   #session: SessionState = { status: "logged-out" };
   #handlers = new Set<(event: BackendEvent) => void>();
-  #loginEvents: LoginEvents | null = null;
+  /**
+   * Login attempt generation + its event sink. Only the latest attempt
+   * may move the session or clear the sink, so an aborted/superseded
+   * QR attempt finishing late cannot clobber a newer attempt.
+   */
+  #loginAttempt = 0;
+  #loginEvents: { attempt: number; events: LoginEvents } | null = null;
   /** Incremented whenever the client/listen loops are replaced. */
   #generation = 0;
   #listening = false;
@@ -352,8 +361,8 @@ export class LinejsBackend implements LineBackend {
         endpoint: settings.legyEndpoint.trim() || undefined,
       },
     });
-    base.on("qrcall", (url: string) => this.#loginEvents?.onQrUrl?.(url));
-    base.on("pincall", (pin: string) => this.#loginEvents?.onPin?.(pin));
+    base.on("qrcall", (url: string) => this.#loginEvents?.events.onQrUrl?.(url));
+    base.on("pincall", (pin: string) => this.#loginEvents?.events.onPin?.(pin));
     base.on("update:authtoken", (token: string) => {
       // linejs emits this for login, x-line-next-access rotation and token
       // refresh, but does not always assign it (request/mod.ts only emits).
@@ -415,6 +424,9 @@ export class LinejsBackend implements LineBackend {
     const profile = this.#base.profile;
     this.#stopListen();
     this.#generation++;
+    // A login still waiting on the old client must not complete on the new one.
+    this.#loginAttempt++;
+    this.#loginEvents = null;
     this.#base = this.#createClient();
     if (authToken) this.#base.authToken = authToken;
     if (profile) this.#base.profile = profile;
@@ -430,14 +442,21 @@ export class LinejsBackend implements LineBackend {
     this.#base?.obs.clearEncryptedAccessTokens();
     this.#stopListen();
     this.#generation++;
+    this.#loginAttempt++;
+    this.#loginEvents = null;
     this.#handlers.clear();
     this.#base = null;
   }
 
   // -------------------------------------------------------------- session ---
 
-  async #becomeReady(base: BaseClient): Promise<SessionState> {
+  async #becomeReady(
+    base: BaseClient,
+    shouldContinue?: () => boolean,
+  ): Promise<SessionState> {
     await base.loginProcess.ready();
+    // Aborted/superseded while ready() was in flight: do not log in.
+    if (shouldContinue && !shouldContinue()) throw createAbortError();
     // Persist the profile so a later launch with no network can still
     // enter the ready state and render lists/rooms from the cache DB
     // (design 3.2: DB-first display; sync catches up on reconnect).
@@ -521,18 +540,57 @@ export class LinejsBackend implements LineBackend {
     return state;
   }
 
-  async loginWithQr(events: LoginEvents): Promise<SessionState> {
+  async loginWithQr(events: LoginEvents, signal?: AbortSignal): Promise<SessionState> {
+    if (signal?.aborted) throw createAbortError();
     const base = this.#ensureClient();
-    this.#loginEvents = events;
+    const attempt = ++this.#loginAttempt;
+    const isCurrent = () => attempt === this.#loginAttempt;
+    this.#loginEvents = { attempt, events };
     this.#setSession({ status: "logging-in" });
     try {
-      await base.loginProcess.withQrCode({ v3: this.#loginV3() });
-      return await this.#becomeReady(base);
+      // signal support is landing in linejs withQrCode({ v3, signal })
+      // so aborting stops the polling itself. The race additionally
+      // settles this call (and the session, below) at abort time even
+      // while linejs is still unwinding its long-poll.
+      const qrPromise = base.loginProcess.withQrCode({
+        v3: this.#loginV3(),
+        signal,
+      });
+      if (signal) {
+        void qrPromise.catch(() => {});
+        await Promise.race([
+          qrPromise,
+          new Promise<never>((_resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => reject(createAbortError()),
+              { once: true },
+            );
+          }),
+        ]);
+      } else {
+        await qrPromise;
+      }
+      if (signal?.aborted || !isCurrent()) throw createAbortError();
+      return await this.#becomeReady(
+        base,
+        () => !signal?.aborted && isCurrent(),
+      );
     } catch (error) {
-      this.#setSession({ status: "error", message: errorMessage(error) });
+      if (isCurrent()) {
+        if (signal?.aborted || isAbortError(error) || isQrCodeTimeoutError(error)) {
+          // Cancelled, or the QR code simply expired (UI reissues):
+          // back to logged-out, never the error state.
+          this.#setSession({ status: "logged-out" });
+        } else {
+          this.#setSession({ status: "error", message: errorMessage(error) });
+        }
+      }
+      // Normalize any failure after an abort to the AbortError contract.
+      if (signal?.aborted && !isAbortError(error)) throw createAbortError();
       throw error;
     } finally {
-      this.#loginEvents = null;
+      if (this.#loginEvents?.attempt === attempt) this.#loginEvents = null;
     }
   }
 
@@ -542,33 +600,46 @@ export class LinejsBackend implements LineBackend {
     events: LoginEvents,
   ): Promise<SessionState> {
     const base = this.#ensureClient();
-    this.#loginEvents = events;
+    const attempt = ++this.#loginAttempt;
+    const isCurrent = () => attempt === this.#loginAttempt;
+    this.#loginEvents = { attempt, events };
     this.#setSession({ status: "logging-in" });
     try {
       await base.loginProcess.withPassword({ email, password, v3: this.#loginV3() });
-      return await this.#becomeReady(base);
+      if (!isCurrent()) throw createAbortError();
+      return await this.#becomeReady(base, isCurrent);
     } catch (error) {
-      this.#setSession({ status: "error", message: errorMessage(error) });
+      if (isCurrent()) {
+        if (isAbortError(error)) this.#setSession({ status: "logged-out" });
+        else this.#setSession({ status: "error", message: errorMessage(error) });
+      }
       throw error;
     } finally {
-      this.#loginEvents = null;
+      if (this.#loginEvents?.attempt === attempt) this.#loginEvents = null;
     }
   }
 
   async loginWithToken(token: string): Promise<SessionState> {
     const base = this.#ensureClient();
+    const attempt = ++this.#loginAttempt;
+    const isCurrent = () => attempt === this.#loginAttempt;
+    this.#loginEvents = null;
     this.#setSession({ status: "logging-in" });
     try {
       // Accepts a bare token, access+refresh lines, or token JSON
       // (linejs parseAuthTokenInput); also validates via getProfile.
       await base.loginProcess.login({ authToken: token });
+      if (!isCurrent()) throw createAbortError();
       const profile = profileToDto(base.profile!);
       const state: SessionState = { status: "ready", profile };
       this.#setSession(state);
       this.#startListen();
       return state;
     } catch (error) {
-      this.#setSession({ status: "error", message: errorMessage(error) });
+      if (isCurrent()) {
+        if (isAbortError(error)) this.#setSession({ status: "logged-out" });
+        else this.#setSession({ status: "error", message: errorMessage(error) });
+      }
       throw error;
     }
   }
@@ -579,6 +650,8 @@ export class LinejsBackend implements LineBackend {
     this.#base?.obs.clearEncryptedAccessTokens();
     this.#stopListen();
     this.#generation++;
+    this.#loginAttempt++;
+    this.#loginEvents = null;
     // Drop tokens; keep certs/E2EE keys so the next login on this device
     // does not need a PIN again and old E2EE messages stay readable.
     await Promise.allSettled([

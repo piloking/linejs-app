@@ -8,6 +8,8 @@ import {
   chatLastMessageAt,
   compareChatsByUnread,
   compareSquareChats,
+  createAbortError,
+  createQrCodeTimeoutError,
   DEFAULT_SETTINGS,
   noteHomeId,
   type AlbumDto,
@@ -47,6 +49,15 @@ export interface MockBackendOptions {
   qrPinDelayMs?: number;
   /** Delay before QR login completes. Default 3000ms. */
   qrReadyDelayMs?: number;
+  /**
+   * QR expiry simulation: the first `qrExpireTimes` QR attempts reject
+   * with the checkQrCodeVerified TimeoutError after this delay
+   * (default qrReadyDelayMs) instead of becoming ready, so the UI's
+   * auto-reissue path is reproducible. Later attempts succeed.
+   */
+  qrExpireDelayMs?: number;
+  /** Number of QR attempts that expire; default 1 when qrExpireDelayMs is set, else 0. */
+  qrExpireTimes?: number;
   /** Delay before password login shows a PIN / completes. Default 600/1400ms. */
   passwordPinDelayMs?: number;
   passwordReadyDelayMs?: number;
@@ -156,7 +167,11 @@ export class MockBackend implements LineBackend {
   readonly kind = "mock" as const;
 
   private settings: ConnectionSettings;
-  private readonly opts: Required<Omit<MockBackendOptions, "now" | "fetchFn" | "bulkHistory" | "bulkChats">>;
+  private readonly opts: Required<Omit<MockBackendOptions, "now" | "fetchFn" | "bulkHistory" | "bulkChats" | "qrExpireDelayMs" | "qrExpireTimes">>;
+  private readonly qrExpireDelayMs: number | undefined;
+  private qrExpireTimesLeft: number;
+  /** Latest login attempt; superseded attempts never move the session. */
+  private loginGeneration = 0;
   private readonly nowFn: () => number;
   private readonly fetchFn: typeof fetch;
 
@@ -218,6 +233,9 @@ export class MockBackend implements LineBackend {
       replyDelayMs: options.replyDelayMs ?? 2000,
       messagePageSize: options.messagePageSize ?? 50,
     };
+    this.qrExpireDelayMs = options.qrExpireDelayMs;
+    this.qrExpireTimesLeft =
+      options.qrExpireTimes ?? (options.qrExpireDelayMs !== undefined ? 1 : 0);
     this.nowFn = options.now ?? (() => Date.now());
     this.fetchFn = options.fetchFn ?? ((...args) => globalThis.fetch(...args));
 
@@ -716,28 +734,43 @@ export class MockBackend implements LineBackend {
     return clone(this.session);
   }
 
-  loginWithQr(events: LoginEvents): Promise<SessionState> {
-    this.beginLogin();
+  loginWithQr(events: LoginEvents, signal?: AbortSignal): Promise<SessionState> {
+    if (signal?.aborted) {
+      // Already cancelled before issuing: no QR, and neither the
+      // session nor a newer attempt is touched.
+      return Promise.reject(createAbortError());
+    }
+    const generation = this.beginLogin();
     // Dummy QR payload; the UI renders it as a QR code. Not a real LINE URL.
     events.onQrUrl?.(`line://au/q/mock-${this.nowFn().toString(36)}-${++this.seq}`);
-    return this.finishLogin(events, this.opts.qrPinDelayMs, this.opts.qrReadyDelayMs);
+    let expireAfterMs: number | undefined;
+    if (this.qrExpireTimesLeft > 0) {
+      this.qrExpireTimesLeft--;
+      expireAfterMs = this.qrExpireDelayMs ?? this.opts.qrReadyDelayMs;
+    }
+    return this.finishLogin(events, this.opts.qrPinDelayMs, this.opts.qrReadyDelayMs, {
+      signal,
+      generation,
+      expireAfterMs,
+    });
   }
 
   loginWithPassword(email: string, password: string, events: LoginEvents): Promise<SessionState> {
     if (!email.includes("@") || !password) {
       return Promise.reject(new Error("メールアドレスとパスワードを入力してください (mock)"));
     }
-    this.beginLogin();
-    return this.finishLogin(events, this.opts.passwordPinDelayMs, this.opts.passwordReadyDelayMs);
+    const generation = this.beginLogin();
+    return this.finishLogin(events, this.opts.passwordPinDelayMs, this.opts.passwordReadyDelayMs, { generation });
   }
 
   loginWithToken(token: string): Promise<SessionState> {
     if (!token.trim()) return Promise.reject(new Error("トークンが空です (mock)"));
-    this.beginLogin();
-    return this.finishLogin({}, undefined, this.opts.tokenReadyDelayMs);
+    const generation = this.beginLogin();
+    return this.finishLogin({}, undefined, this.opts.tokenReadyDelayMs, { generation });
   }
 
   async logout(): Promise<void> {
+    this.loginGeneration++;
     this.cancelTimersAndLogins(new Error("login cancelled (mock logout)"));
     this.session = { status: "logged-out" };
     this.emit({ type: "session", state: clone(this.session) });
@@ -2256,6 +2289,7 @@ export class MockBackend implements LineBackend {
 
   dispose(): void {
     this.disposed = true;
+    this.loginGeneration++;
     this.cancelTimersAndLogins(new Error("login cancelled (mock disposed)"));
     this.handlers.clear();
   }
@@ -2384,38 +2418,90 @@ export class MockBackend implements LineBackend {
     chat.mentioned = (this.squareMessages.get(squareChatMid) ?? []).some((m) => m.decorations?.some((d) => d.mention?.self)) || undefined;
   }
 
-  private beginLogin(): void {
+  private beginLogin(): number {
     if (this.disposed) throw new Error("backend disposed (mock)");
     this.session = { status: "logging-in" };
     this.emit({ type: "session", state: clone(this.session) });
+    return ++this.loginGeneration;
   }
 
   private finishLogin(
     events: LoginEvents,
     pinDelayMs: number | undefined,
     readyDelayMs: number,
+    options: {
+      signal?: AbortSignal;
+      generation: number;
+      /** QR expiry simulation: reject with the TimeoutError instead of ready. */
+      expireAfterMs?: number;
+    },
   ): Promise<SessionState> {
+    const { signal, generation, expireAfterMs } = options;
     return new Promise<SessionState>((resolve, reject) => {
       const timers: ReturnType<typeof setTimeout>[] = [];
-      const cancel = (err: Error) => {
+      let settled = false;
+      const cleanup = () => {
         for (const id of timers) {
           clearTimeout(id);
           this.timers.delete(id);
         }
         this.pendingLoginRejects.delete(cancel);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const settleReject = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(err);
       };
+      // Abort / expiry return the session to logged-out (never error),
+      // but only when this attempt is still the latest one.
+      const backToLoggedOut = () => {
+        if (generation !== this.loginGeneration) return;
+        this.session = { status: "logged-out" };
+        this.emit({ type: "session", state: clone(this.session) });
+      };
+      const onAbort = () => {
+        backToLoggedOut();
+        settleReject(createAbortError());
+      };
+      const cancel = (err: Error) => settleReject(err);
       this.pendingLoginRejects.add(cancel);
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
       if (pinDelayMs !== undefined) {
         timers.push(
           this.schedule(() => {
-            events.onPin?.(String(Math.floor(100000 + Math.random() * 900000)));
+            if (!settled && generation === this.loginGeneration) {
+              events.onPin?.(String(Math.floor(100000 + Math.random() * 900000)));
+            }
           }, pinDelayMs),
         );
       }
+      if (expireAfterMs !== undefined) {
+        timers.push(
+          this.schedule(() => {
+            backToLoggedOut();
+            settleReject(createQrCodeTimeoutError());
+          }, expireAfterMs),
+        );
+        return;
+      }
       timers.push(
         this.schedule(() => {
-          this.pendingLoginRejects.delete(cancel);
+          if (settled) return;
+          if (generation !== this.loginGeneration) {
+            // Superseded by a newer attempt: never log in from a stale QR.
+            settleReject(createAbortError());
+            return;
+          }
+          settled = true;
+          cleanup();
           this.session = { status: "ready", profile: clone(this.profile) };
           this.emit({ type: "session", state: clone(this.session) });
           this.emit({ type: "connection", connected: true });

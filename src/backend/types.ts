@@ -555,6 +555,39 @@ export interface LoginEvents {
   onPin?: (pin: string) => void;
 }
 
+/**
+ * QR login cancellation contract: aborting the signal passed to
+ * loginWithQr rejects with an error whose name is "AbortError" and
+ * returns the session to logged-out (never error). A QR code that
+ * simply expires while waiting rejects with a TimeoutError whose
+ * message is "checkQrCodeVerified timed out" (linejs InternalError);
+ * the UI auto-reissues a fresh QR code for that case only.
+ */
+export function createAbortError(message = "QRログインを中断しました"): Error {
+  const error = new Error(message);
+  error.name = "AbortError";
+  return error;
+}
+
+export function isAbortError(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === "AbortError";
+}
+
+export function createQrCodeTimeoutError(): Error {
+  const error = new Error("checkQrCodeVerified timed out");
+  error.name = "TimeoutError";
+  return error;
+}
+
+export function isQrCodeTimeoutError(error: unknown): boolean {
+  const e = error as { name?: unknown; message?: unknown } | null;
+  return (
+    typeof e?.message === "string" &&
+    e.message.includes("checkQrCodeVerified") &&
+    (e.name === "TimeoutError" || /timed out|timeout/i.test(e.message))
+  );
+}
+
 export type BackendEvent =
   | { type: "message"; message: MessageDto }
   | { type: "message-updated"; message: MessageDto }
@@ -626,7 +659,12 @@ export interface LineBackend {
   readonly kind: "linejs" | "mock";
   applySettings(settings: ConnectionSettings): Promise<void>;
   restoreSession(): Promise<SessionState>;
-  loginWithQr(events: LoginEvents): Promise<SessionState>;
+  /**
+   * QR login. Aborting `signal` stops the read wait and rejects with
+   * an AbortError (session returns to logged-out); an expired QR code
+   * rejects with the checkQrCodeVerified TimeoutError above.
+   */
+  loginWithQr(events: LoginEvents, signal?: AbortSignal): Promise<SessionState>;
   loginWithPassword(email: string, password: string, events: LoginEvents): Promise<SessionState>;
   loginWithToken(token: string): Promise<SessionState>;
   logout(): Promise<void>;
