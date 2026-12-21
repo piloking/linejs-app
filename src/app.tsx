@@ -159,6 +159,8 @@ export function App({ backend }: { backend: LineBackend }) {
         launch,
         chatMid: routeRef.current.chatMid ?? routeRef.current.squareChatMid,
         seq: Date.now(),
+        // LINE-provided LIFF (API-resolved): no confirm popup.
+        autoIssue: launch.trusted === true,
       });
     };
     window.addEventListener(OPEN_LIFF_EVENT, onOpenLiff);

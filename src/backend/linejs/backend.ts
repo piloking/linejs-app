@@ -31,6 +31,7 @@ import type {
   AnnouncementDto,
   BackendEvent,
   ChatDto,
+  ChatappDto,
   ConnectionSettings,
   LiffViewDto,
   LineBackend,
@@ -3936,6 +3937,20 @@ export class LinejsBackend implements LineBackend {
       this.#obsControl.signal = prevSignal;
       this.#obsControl.onProgress = prevProgress;
     };
+  }
+
+  async getChatapps(): Promise<ChatappDto[]> {
+    const base = this.#requireReady();
+    const res = await base.chatApp.getMyChatapps({
+      request: { language: "ja" },
+    });
+    return (res.apps ?? []).map((m: { app?: { chatappId?: string; name?: string; icon?: string; url?: string; availableChatTypes?: number[] } }): ChatappDto => ({
+      chatappId: String(m.app?.chatappId ?? ""),
+      name: m.app?.name ?? "",
+      icon: m.app?.icon || undefined,
+      url: m.app?.url ?? "",
+      availableChatTypes: (m.app?.availableChatTypes ?? []).map(Number),
+    })).filter((a: ChatappDto) => a.url);
   }
 
   async issueLiffView(liffId: string, chatMid?: string): Promise<LiffViewDto> {
