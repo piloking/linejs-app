@@ -552,6 +552,9 @@ declare namespace LineExt {
       /** ui.theme; CSS variables applied to the app root. Not on the web. */
       setTheme(variables: Record<string, string>): Promise<null>;
       clearTheme(): Promise<null>;
+      /** ui.theme; replace nav icons. Values are data:image/(png|jpeg|gif|webp);base64 URLs (<=512KB each, <=2MB total). `on` is the active-tab image (defaults to `off`). Persisted; cleared on disable/uninstall. */
+      setIcons(icons: Partial<Record<"friends" | "chats" | "squares" | "addFriend" | "settings", { off: string; on?: string }>>): Promise<null>;
+      clearIcons(): Promise<null>;
       /** ui.tabs scope. */
       setTabsVisibility(
         visibility: Record<string, boolean>,
