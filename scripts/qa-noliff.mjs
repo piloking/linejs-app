@@ -282,10 +282,12 @@ try {
       }
       const called = await page.evaluate(async (methods) => {
         const host = window.__lineextHost;
-        for (const name of methods) {
+        for (const name of methods.filter((n) => n === "beforeOpenUri")) {
           if (typeof host[name] !== "function") continue;
           try {
-            const r = await host[name]("line://app/1477715170-Pl2JnXpR?pollId=123");
+            const r = name === "beforeOpenUri"
+              ? await host[name]("line://app/1477715170-Pl2JnXpR?pollId=123", "line")
+              : await host[name]("line://app/1477715170-Pl2JnXpR?pollId=123");
             return { name, result: JSON.stringify(r ?? null).slice(0, 160) };
           } catch { /* try next candidate */ }
         }
