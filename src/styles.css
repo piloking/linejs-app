@@ -1589,3 +1589,8 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 }
 
 .picker-grid-virtual { flex: 1 1 auto; }
+
+/* Long-message truncation + full-text popup (v0.9.5). */
+.long-text-more { display: block; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--green-dark, #06a446); font: inherit; font-weight: 700; cursor: pointer; }
+.long-text-more:hover { text-decoration: underline; }
+.long-text-full { white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; line-height: 1.6; }

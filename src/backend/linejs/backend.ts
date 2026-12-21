@@ -96,6 +96,7 @@ import {
   deserializeRaw,
   isStale,
   jitteredDetailFetchedAt,
+  mergeRetainedUnsent,
   type ChatRecord,
   type ContactRecord,
   type SquareChatRecord,
@@ -195,6 +196,8 @@ export class LinejsBackend implements LineBackend {
   #talkBootstrapInFlight: Promise<void> | null = null;
   /** Lazy single-contact detail refresh dedupe (TTL, design 3.2). */
   #detailRefreshInFlight = new Set<string>();
+  /** 1:1 chats whose official-account check was forced this session. */
+  #officialCheckAttempted = new Set<string>();
   /**
    * Chat-detail refresh queue: chatMid -> force flag. Event-driven
    * refreshes force (no TTL gate); TTL safety-net refreshes do not.
@@ -612,7 +615,11 @@ export class LinejsBackend implements LineBackend {
    * cloned first because decryptE2EEMessage mutates it; the cached original
    * keeps its chunks for E2EE media download.
    */
-  async #toDto(chatMid: string, raw: LINETypes.Message): Promise<MessageDto> {
+  async #toDto(
+    chatMid: string,
+    raw: LINETypes.Message,
+    opts: { unsent?: boolean } = {},
+  ): Promise<MessageDto> {
     const base = this.#ensureClient();
     const encrypted = Boolean(raw.chunks?.length || raw.contentMetadata?.e2eeVersion);
     const squareMid = this.#squareSync.chats.get(chatMid)?.squareMid;
@@ -638,6 +645,10 @@ export class LinejsBackend implements LineBackend {
         delete dto.text;
       }
     }
+    // Square history/events carry SquareMessage.state=UNSENT with
+    // the body possibly still present: keep both (rendering hides
+    // the body, renderMessage hooks receive it).
+    if (opts.unsent) dto.unsent = true;
     dto = this.#normalizeSquareSender(chatMid, dto);
     this.#cacheRaw(chatMid, raw, dto);
     return dto;
@@ -1110,13 +1121,22 @@ export class LinejsBackend implements LineBackend {
     const contactByMid = new Map(
       (contacts as LINETypes.Contact[]).map((c) => [c.mid, c] as const),
     );
+    // Mids getContacts did not return (official accounts may be
+    // absent there): resolve via getContactsV3 userType instead of
+    // leaving isOfficial unknown forever.
+    const missing = chatMids.filter((mid) => !contactByMid.has(mid));
+    const fetchedByMid = missing.length
+      ? await this.#fetchContacts(missing).catch(
+          () => new Map<string, UserDto>(),
+        )
+      : new Map<string, UserDto>();
     const now = Date.now();
     for (const chatMid of chatMids) {
       const contact = contactByMid.get(chatMid);
       const mute =
         settings?.notificationSettingEntries?.[chatMid]?.notificationSetting
           ?.mute;
-      if (!contact && mute === undefined) continue;
+      if (!contact && !fetchedByMid.has(chatMid) && mute === undefined) continue;
       const prev = await db.getChat(chatMid);
       const baseRecord: ChatRecord = prev ?? {
         mid: chatMid,
@@ -1128,6 +1148,10 @@ export class LinejsBackend implements LineBackend {
       let user: UserDto | undefined;
       if (contact) {
         user = contactToUserDto(contact, false);
+      } else {
+        user = fetchedByMid.get(chatMid);
+      }
+      if (user) {
         const existing = await db.getContact(chatMid);
         await db.putContact({
           ...user,
@@ -1201,6 +1225,7 @@ export class LinejsBackend implements LineBackend {
                   user.displayName,
                 ),
                 pictureUrl: user.pictureUrl ?? chat.pictureUrl,
+                isOfficial: user.isOfficial ?? chat.isOfficial,
                 updatedAt: now,
               });
               this.#emit({ type: "chat-updated", chatMid: user.mid });
@@ -1302,9 +1327,43 @@ export class LinejsBackend implements LineBackend {
       )
       .map((chat) => chat.mid);
     if (stale.length) this.#scheduleChatDetailRefresh(stale);
+    // Official-account判定: records written before isOfficial
+    // existed carry undefined (= unknown; known values are explicit
+    // true/false) and the 24h TTL would leave the 公式アカウント
+    // category empty until expiry. Force one batched detail
+    // refresh per such chat per session; the contacts store (which
+    // may already know) fills the DTO immediately meanwhile.
+    const unknownOfficial = records.filter(
+      (chat) =>
+        !chat.hidden && chat.type === "user" && chat.isOfficial === undefined
+        && !this.#officialCheckAttempted.has(chat.mid),
+    );
+    let officialByMid: Map<string, boolean> | undefined;
+    if (records.some((c) => c.type === "user" && c.isOfficial === undefined)) {
+      officialByMid = new Map(
+        (await db.allContacts())
+          .filter((c) => c.isOfficial !== undefined)
+          .map((c) => [c.mid, c.isOfficial!] as const),
+      );
+    }
+    if (unknownOfficial.length) {
+      for (const chat of unknownOfficial) {
+        this.#officialCheckAttempted.add(chat.mid);
+      }
+      this.#scheduleChatDetailRefresh(
+        unknownOfficial.map((chat) => chat.mid),
+        { force: true },
+      );
+    }
     return records
       .filter((chat) => !chat.hidden)
-      .map(chatRecordToDto)
+      .map((chat) => {
+        const dto = chatRecordToDto(chat);
+        if (dto.isOfficial === undefined && officialByMid?.has(dto.mid)) {
+          dto.isOfficial = officialByMid.get(dto.mid);
+        }
+        return dto;
+      })
       .sort(compareChatsByUnread);
   }
 
@@ -1510,10 +1569,13 @@ export class LinejsBackend implements LineBackend {
             : undefined,
       };
     }
-    // Initial page: merge DB + fetched (fetched wins per id).
+    // Initial page: merge DB + fetched (fetched wins per id, except
+    // a stored unsent flag/body, which history refetch must not undo).
     const byId = new Map<string, MessageDto>();
     for (const dto of storedDtos) byId.set(dto.id, dto);
-    for (const { dto } of fetched) byId.set(dto.id, dto);
+    for (const { dto } of fetched) {
+      byId.set(dto.id, mergeRetainedUnsent(byId.get(dto.id), dto));
+    }
     const dtos = [...byId.values()]
       .sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id))
       .slice(-PAGE_SIZE);
@@ -1755,10 +1817,9 @@ export class LinejsBackend implements LineBackend {
     const key = `${chatMid}:${messageId}`;
     const cached = this.#dtoCache.get(key);
     if (cached) {
+      // Unsend only flips the flag: the body stays in the DTO/DB
+      // (rendering hides it; renderMessage hooks receive it).
       const updated: MessageDto = { ...cached, unsent: true };
-      delete updated.text;
-      delete updated.sticker;
-      delete updated.media;
       this.#dtoCache.set(key, updated);
       const db = await this.#cacheDb();
       await db.updateMessage(updated);
@@ -2077,7 +2138,13 @@ export class LinejsBackend implements LineBackend {
             if (chatMid) {
               const db = await this.#cacheDb();
               await db.putMessage(
-                messageToDto(raw, { chatMid, e2eeState: "plain" }),
+                messageToDto(raw, {
+                  chatMid,
+                  e2eeState: "plain",
+                  unsent: isUnsentSquareState(
+                    squareEventSquareMessage(event)?.state,
+                  ),
+                }),
                 raw,
               );
               if (raw.from && isBotMid(raw.from)) {
@@ -2377,14 +2444,20 @@ export class LinejsBackend implements LineBackend {
       ...(cursor ? { direction: "BACKWARD" as const, syncToken: cursor } : {}),
     });
     const events = res.events ?? [];
-    const byId = new Map<string, LINETypes.Message>();
+    const byId = new Map<string, { raw: LINETypes.Message; unsent: boolean }>();
     for (const event of events) {
-      const raw = squareEventMessage(event);
-      if (raw) byId.set(String(raw.id), raw);
+      const squareMessage = squareEventSquareMessage(event);
+      const raw = squareMessage?.message;
+      if (raw) {
+        byId.set(String(raw.id), {
+          raw,
+          unsent: isUnsentSquareState(squareMessage.state),
+        });
+      }
     }
     const fetched = await Promise.all(
-      [...byId.values()].map(async (raw) => ({
-        dto: await this.#toDto(squareChatMid, raw),
+      [...byId.values()].map(async ({ raw, unsent }) => ({
+        dto: await this.#toDto(squareChatMid, raw, { unsent }),
         raw,
       })),
     );
@@ -2420,7 +2493,9 @@ export class LinejsBackend implements LineBackend {
       const stored = await db.listMessages(squareChatMid, PAGE_SIZE);
       const byDtoId = new Map<string, MessageDto>();
       for (const r of stored) byDtoId.set(r.dto.id, r.dto);
-      for (const dto of dtos) byDtoId.set(dto.id, dto);
+      for (const dto of dtos) {
+        byDtoId.set(dto.id, mergeRetainedUnsent(byDtoId.get(dto.id), dto));
+      }
       const merged = [...byDtoId.values()]
         .sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id))
         .slice(-PAGE_SIZE);
@@ -3286,7 +3361,9 @@ export class LinejsBackend implements LineBackend {
       const key = `${chatMid}:${raw.id}`;
       if (this.#seenEventMessages.has(key)) return;
       this.#seenEventMessages.add(key);
-      const dto = await this.#toDto(chatMid, raw);
+      const dto = await this.#toDto(chatMid, raw, {
+        unsent: isUnsentSquareState(squareEventSquareMessage(event)?.state),
+      });
       // DB is the unread truth: idempotent relative increment. The
       // fold above may have set the server absolute count on the
       // in-memory state; overwrite it with the DB result so the
@@ -3403,7 +3480,10 @@ export class LinejsBackend implements LineBackend {
           const next: MessageDto = { ...dto };
           if (fresh.reactions?.length) next.reactions = fresh.reactions;
           else delete next.reactions;
-          if (fresh.text !== undefined && !dto.unsent) next.text = fresh.text;
+          if (fresh.text !== undefined) next.text = fresh.text;
+          if (isUnsentSquareState(mutate?.squareMessage?.state)) {
+            next.unsent = true;
+          }
           return next;
         });
       }
@@ -3498,7 +3578,8 @@ export class LinejsBackend implements LineBackend {
     const updated = transform(cached);
     if (JSON.stringify(updated.reactions ?? null)
       === JSON.stringify(cached.reactions ?? null)
-      && updated.text === cached.text) {
+      && updated.text === cached.text
+      && Boolean(updated.unsent) === Boolean(cached.unsent)) {
       return;
     }
     this.#dtoCache.set(key, updated);
@@ -3519,10 +3600,9 @@ export class LinejsBackend implements LineBackend {
       cached = (await db.getMessage(chatMid, messageId))?.dto;
     }
     if (cached) {
+      // Unsend only flips the flag: the body stays in the DTO/DB
+      // (rendering hides it; renderMessage hooks receive it).
       const updated: MessageDto = { ...cached, unsent: true };
-      delete updated.text;
-      delete updated.sticker;
-      delete updated.media;
       this.#dtoCache.set(key, updated);
       const db = await this.#cacheDb();
       await db.updateMessage(updated);
@@ -3682,12 +3762,23 @@ function obsObjType(file: File): "image" | "gif" | "video" | "audio" | "file" {
 }
 
 function squareEventMessage(event: LINETypes.SquareEvent): LINETypes.Message | undefined {
+  return squareEventSquareMessage(event)?.message;
+}
+
+function squareEventSquareMessage(
+  event: LINETypes.SquareEvent,
+): LINETypes.SquareMessage | undefined {
   const payload = event.payload;
   return (
-    payload?.receiveMessage?.squareMessage?.message ??
-    payload?.sendMessage?.squareMessage?.message ??
-    payload?.notificationMessage?.squareMessage?.message
+    payload?.receiveMessage?.squareMessage ??
+    payload?.sendMessage?.squareMessage ??
+    payload?.notificationMessage?.squareMessage
   );
+}
+
+/** SquareMessageState UNSENT (4); DELETED/FORBIDDEN are not unsend. */
+function isUnsentSquareState(state: unknown): boolean {
+  return state === 4 || state === "UNSENT";
 }
 
 /**

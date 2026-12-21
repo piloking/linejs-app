@@ -380,6 +380,8 @@ export class ExtensionHost {
     this.#stopOne(record.id);
     this.#resetFailures(record.id);
     if (record.enabled) this.#startOne(record);
+    this.#renderCache.clear();
+    this.#nameCache.clear();
     this.#changed();
     return record;
   }
@@ -401,6 +403,11 @@ export class ExtensionHost {
       this.#ui.applyTabsVisibility(id, {});
       if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
     }
+    // Render/name decorations must reflect the new enabled set
+    // immediately (e.g. disabling unsend-keep reverts to the plain
+    // unsent rendering).
+    this.#renderCache.clear();
+    this.#nameCache.clear();
     this.#changed();
   }
 
@@ -416,6 +423,8 @@ export class ExtensionHost {
     if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
     this.#records.delete(id);
     await this.#store.remove(id);
+    this.#renderCache.clear();
+    this.#nameCache.clear();
     this.#changed();
   }
 

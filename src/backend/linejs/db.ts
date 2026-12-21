@@ -913,8 +913,9 @@ export class CacheDb {
     if (!entries.length) return;
     await this.#enqueue(async () => {
       const chats = new Set<string>();
-      for (const { dto, raw } of entries) {
-        const existing = await this.getMessage(dto.chatMid, dto.id);
+      for (const { dto: incoming, raw } of entries) {
+        const existing = await this.getMessage(incoming.chatMid, incoming.id);
+        const dto = mergeRetainedUnsent(existing?.dto, incoming);
         await this.#adapter.put("messages", {
           chatMid: dto.chatMid,
           id: dto.id,
@@ -999,6 +1000,7 @@ export class CacheDb {
   ): Promise<ApplyMessageResult> {
     return this.#enqueue(async () => {
       const existing = await this.getMessage(dto.chatMid, dto.id);
+      dto = mergeRetainedUnsent(existing?.dto, dto);
       await this.#adapter.put("messages", {
         chatMid: dto.chatMid,
         id: dto.id,
@@ -1087,6 +1089,7 @@ export class CacheDb {
     return this.#enqueue(async () => {
       const existing = await this.getMessage(dto.chatMid, dto.id);
       if (!existing) return false;
+      dto = mergeRetainedUnsent(existing.dto, dto);
       await this.#adapter.put("messages", {
         ...existing,
         dto,
@@ -1150,6 +1153,33 @@ export class CacheDb {
 }
 
 /** Ascending message-id compare (numeric ids compare numerically). */
+/**
+ * Unsend retention merge: an unsent message keeps its body in the
+ * DB; only the flag flips. When a later write (history refetch,
+ * event replay, bootstrap lastMessage) carries the same message
+ * without the flag and/or without the body -- the server clears
+ * unsent bodies -- the stored unsent state and body win, so the
+ * message neither resurrects as a normal message nor loses the
+ * body renderMessage hooks receive. A write that itself carries
+ * unsent + body (Square history state=UNSENT) is kept as-is.
+ */
+export function mergeRetainedUnsent(
+  existing: MessageDto | undefined,
+  incoming: MessageDto,
+): MessageDto {
+  if (!existing?.unsent && !incoming.unsent) return incoming;
+  if (!existing) return incoming;
+  return {
+    ...incoming,
+    unsent: true,
+    text: incoming.text ?? existing.text,
+    sticker: incoming.sticker ?? existing.sticker,
+    media: incoming.media ?? existing.media,
+    decorations: incoming.decorations ?? existing.decorations,
+    flex: incoming.flex ?? existing.flex,
+  };
+}
+
 export function compareMessageIds(a: string, b: string): number {
   if (a === b) return 0;
   if (/^\d+$/.test(a) && /^\d+$/.test(b)) {

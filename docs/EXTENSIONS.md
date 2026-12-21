@@ -273,8 +273,13 @@ lineext.hook("beforeSend", async ({ chatMid, text, memberCount, square }) =>
   ({ action: "allow" } | { action: "cancel" } | { action: "modify", text }))
 lineext.hook("beforeMarkRead", async ({ chatMid, messageId }) =>
   ({ action: "allow" } | { action: "suppress" }))
-lineext.hook("renderMessage", ({ chatMid, message, unsent }) =>
+lineext.hook("renderMessage", ({ chatMid, message, squareMessage, unsent }) =>
   ({ badges: ["取消済"], markdown: true, text: "置換本文" }))
+// 取消済みメッセージも本体は消えない: unsent: true でも
+// message / squareMessage.message には保持された本文（text・
+// contentMetadata 等）がそのまま入る。本体UIは取消表示で隠す
+// だけなので、text を返せばそのまま描画+バッジになる。
+// message.updated イベントの message も同様に本文を含む。
 lineext.hook("displayName", ({ kind, mid, name }) => ({ name: "別名" }))
 ```
 
@@ -342,7 +347,7 @@ const token = await lineext.liff.requestToken({
 | iPad版ログイン | 本体設定（device IOSIPAD）で対応済み | - | 済 |
 | 既読ユーザーの表示 | `read-users`（panel） | talk.events, talk.read, square.events, square.read, friends.read, storage, ui.button, ui.panel | グループ・オープンチャット両対応。既読イベントを記録。インストール前の既読は人数（readCount）のみで誰かは分からない |
 | 既読を隠す（返信時に送信・特定ユーザー例外） | `hide-read`（Worker） | talk.hook.read, talk.write, talk.events, talk.read, profile.read, storage | 例外midは設定。自分の送信を検知して flush |
-| 送信取り消し無効化（[取消済]表示） | `unsend-keep`（Worker） | talk.events, square.events, storage, ui.render | 拡張稼働中に受信したメッセージのみ保持可能 |
+| 送信取り消し無効化（[取消済]表示） | `unsend-keep`（Worker） | ui.render | 本体DBが取消済み本文を保持し renderMessage に渡す。拡張未稼働中の受信・取消分もDBに残っていれば表示可 |
 | 着せ替え管理 | `theme`（panel） | ui.theme, storage, ui.panel, ui.toast | ローカルテーマのみ。ショップDLはAPI不明のため対象外。ランダム適用あり |
 | 広告等削除 | 対象外 | - | 本体に広告・おすすめ欄・音声入力ボタンが存在しない（2026-12-20 ユーザー指示） |
 | 表示名変更 | `display-name`（panel） | ui.render, storage, friends.read, ui.button, ui.panel, ui.toast | ローカルのみ |

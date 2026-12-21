@@ -217,7 +217,8 @@ describe("MockBackend sending / events", () => {
     await b.unsend("c-aoi", mine.id);
     const unsent = (await b.listMessages("c-aoi")).messages.find((m) => m.id === mine.id)!;
     expect(unsent.unsent).toBe(true);
-    expect(unsent.text).toBeUndefined();
+    // Body is retained in the DTO/DB; only rendering hides it.
+    expect(unsent.text).toBe("取り消すメッセージ");
     await expect(b.unsend("c-aoi", last.id)).rejects.toThrow(); // peer's message
   });
 

@@ -1,6 +1,6 @@
 import type { ComponentChild } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { BackendEvent, ChatDto, LineBackend, MediaTransferProgress, MessageDto, ProfileDto, UserDto } from "../backend/types";
+import type { BackendEvent, ChatDto, LineBackend, MediaTransferProgress, MessageDto, ProfileDto, TextDecoration, UserDto } from "../backend/types";
 import type { ConnectionSettings } from "../backend/types";
 import type { UiSettings } from "../state/settings";
 import { Avatar, ErrorBox, LockIcon, PopupShell, ProfileModal, SearchBox, Spinner, type ProfileModalUser } from "./components";
@@ -423,6 +423,56 @@ function LinkifiedText({ text, onNotice }: { text: string; onNotice: (t: string)
 }
 
 /**
+ * Long-message truncation: no official-extension precedent for
+ * collapsing long bodies (only quote previews clamp), so the
+ * threshold is ours -- over 1000 chars or 20 lines the bubble
+ * shows the first 1000 chars / 20 lines plus a 続きを読む button
+ * opening the full text in a popup. The truncated height is
+ * deterministic, so the virtual list measurement stays stable.
+ */
+export const LONG_MESSAGE_MAX_CHARS = 1000;
+export const LONG_MESSAGE_MAX_LINES = 20;
+
+export function isLongMessageText(text: string): boolean {
+  return text.length > LONG_MESSAGE_MAX_CHARS
+    || text.split("\n").length > LONG_MESSAGE_MAX_LINES;
+}
+
+export function truncateLongMessageText(text: string): string {
+  const byLines = text.split("\n").slice(0, LONG_MESSAGE_MAX_LINES).join("\n");
+  return byLines.length > LONG_MESSAGE_MAX_CHARS
+    ? byLines.slice(0, LONG_MESSAGE_MAX_CHARS)
+    : byLines;
+}
+
+/** Decoration runs cut at the same budget; mention/emoji runs that
+ * start inside the budget are kept whole so they never break. */
+export function truncateDecorations(segs: TextDecoration[]): TextDecoration[] {
+  const out: TextDecoration[] = [];
+  let chars = 0;
+  let lines = 1;
+  for (const seg of segs) {
+    if (chars >= LONG_MESSAGE_MAX_CHARS || lines > LONG_MESSAGE_MAX_LINES) break;
+    if (seg.mention || seg.emoji) {
+      out.push(seg);
+      chars += seg.text.length;
+      continue;
+    }
+    const room = LONG_MESSAGE_MAX_CHARS - chars;
+    let text = seg.text.slice(0, room);
+    const segLines = text.split("\n");
+    if (lines + segLines.length - 1 > LONG_MESSAGE_MAX_LINES) {
+      text = segLines.slice(0, LONG_MESSAGE_MAX_LINES - lines + 1).join("\n");
+    }
+    if (text) out.push({ text });
+    chars += text.length;
+    lines += text.split("\n").length - 1;
+    if (text.length < seg.text.length) break;
+  }
+  return out;
+}
+
+/**
  * Message-menu overlay width. Keep in sync with .msg-menu-overlay in
  * styles.css: 280px on desktop, 320px on phones (<=760px, where the
  * 7-button reaction row needs the extra room), always leaving an 8px
@@ -538,6 +588,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [memberList, setMemberList] = useState<UserDto[] | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [mediaId, setMediaId] = useState<string | null>(null);
+  // Long-message full-text popup (message id; body from messages).
+  const [longTextFor, setLongTextFor] = useState<string | null>(null);
   // Media selection mode (checkbox + dim overlay, bulk download).
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -1476,22 +1528,77 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     handleLink(href, setNotice);
   };
 
+  // Text body with long-message truncation. `full` renders the
+  // popup copy (no truncation, no 続きを読む button).
+  const renderTextBody = (m: MessageDto, full: boolean) => {
+    const deco = decorations.get(m.id);
+    const badges = deco?.badges?.length ? (
+      <span class="ext-badges">{deco.badges.map((b) => <span key={b} class="ext-badge-chip">[{b}]</span>)}</span>
+    ) : null;
+    const effective = deco?.text ?? m.text ?? "";
+    const long = !full && isLongMessageText(effective);
+    const more = long ? (
+      <>
+        <span aria-hidden="true">…</span>
+        <button
+          type="button"
+          class="long-text-more"
+          onClick={(e) => { e.stopPropagation(); setLongTextFor(m.id); }}
+        >続きを読む</button>
+      </>
+    ) : null;
+    if (deco?.markdown) {
+      const text = long ? truncateLongMessageText(effective) : effective;
+      return (
+        <span class={`msg-text ${m.unsent ? "ext-unsent-kept" : ""}`}>
+          {badges}
+          <span class="md-body" onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />
+          {more}
+        </span>
+      );
+    }
+    if (!deco?.text && m.decorations?.length) {
+      const segs = long ? truncateDecorations(m.decorations) : m.decorations;
+      return (
+        <span class={`msg-text ${m.unsent ? "ext-unsent-kept" : ""}`}>
+          {badges}
+          {segs.map((seg, i) => {
+            if (seg.emoji) {
+              return <img key={i} class="line-emoji-img" src={seg.emoji.url} alt={seg.text} loading="lazy" referrerPolicy="no-referrer" />;
+            }
+            if (seg.mention) {
+              return (
+                <span
+                  key={i}
+                  class={`mention ${seg.mention.self ? "mention-self" : ""}`}
+                  role="button"
+                  tabIndex={0}
+                  title={seg.mention.all ? "全員へのメンション" : nameOf(seg.mention.mid ?? "")}
+                  onClick={() => setNotice(seg.mention?.all ? "@All（全員）" : nameOf(seg.mention?.mid ?? ""))}
+                >{seg.text}</span>
+              );
+            }
+            return <span key={i}><LinkifiedText text={seg.text} onNotice={setNotice} /></span>;
+          })}
+          {more}
+        </span>
+      );
+    }
+    const text = long ? truncateLongMessageText(effective) : effective;
+    return (
+      <span class={`msg-text ${m.unsent ? "ext-unsent-kept" : ""}`}>
+        {badges}<LinkifiedText text={text} onNotice={setNotice} />{more}
+      </span>
+    );
+  };
+
   const renderBody = (m: MessageDto) => {
     const deco = decorations.get(m.id);
     const badges = deco?.badges?.length ? (
       <span class="ext-badges">{deco.badges.map((b) => <span key={b} class="ext-badge-chip">[{b}]</span>)}</span>
     ) : null;
     if (m.unsent) {
-      if (deco?.text) {
-        return (
-          <span class="msg-text ext-unsent-kept">
-            {badges}
-            {deco.markdown
-              ? <span class="md-body" onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(deco.text) }} />
-              : <LinkifiedText text={deco.text} onNotice={setNotice} />}
-          </span>
-        );
-      }
+      if (deco?.text) return renderTextBody(m, false);
       return <span class="unsent-text">{badges}送信を取り消しました</span>;
     }
     if (m.e2eeState === "failed" || m.e2eeState === "no-key") {
@@ -1525,42 +1632,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         />
       );
     }
-    if (m.text) {
-      if (deco?.markdown) {
-        return (
-          <span class="msg-text">
-            {badges}
-            <span class="md-body" onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(deco.text ?? m.text) }} />
-          </span>
-        );
-      }
-      if (!deco?.text && m.decorations?.length) {
-        return (
-          <span class="msg-text">
-            {badges}
-            {m.decorations.map((seg, i) => {
-              if (seg.emoji) {
-                return <img key={i} class="line-emoji-img" src={seg.emoji.url} alt={seg.text} loading="lazy" referrerPolicy="no-referrer" />;
-              }
-              if (seg.mention) {
-                return (
-                  <span
-                    key={i}
-                    class={`mention ${seg.mention.self ? "mention-self" : ""}`}
-                    role="button"
-                    tabIndex={0}
-                    title={seg.mention.all ? "全員へのメンション" : nameOf(seg.mention.mid ?? "")}
-                    onClick={() => setNotice(seg.mention?.all ? "@All（全員）" : nameOf(seg.mention?.mid ?? ""))}
-                  >{seg.text}</span>
-                );
-              }
-              return <span key={i}><LinkifiedText text={seg.text} onNotice={setNotice} /></span>;
-            })}
-          </span>
-        );
-      }
-      return <span class="msg-text">{badges}<LinkifiedText text={deco?.text ?? m.text} onNotice={setNotice} /></span>;
-    }
+    if (m.text) return renderTextBody(m, false);
     return <span class="msg-text muted">[{KIND_LABEL()[m.kind] ?? m.kind}]</span>;
   };
 
@@ -1581,6 +1653,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   };
 
   const menuMessage = menuFor ? (messages ?? []).find((msg) => msg.id === menuFor.id) : undefined;
+  const longTextMessage = longTextFor
+    ? (messages ?? []).find((msg) => msg.id === longTextFor)
+    : undefined;
 
   return (
     <section
@@ -2433,6 +2508,32 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           onClose={() => setSaveAsFor(null)}
           onSave={(name) => void saveAsWithName(saveAsFor, name)}
         />
+      )}
+
+      {longTextMessage && (
+        <PopupShell
+          title="メッセージ全文"
+          wide
+          onClose={() => setLongTextFor(null)}
+          footer={(
+            <>
+              <button
+                type="button"
+                class="btn btn-outline"
+                onClick={() => {
+                  const text = decorations.get(longTextMessage.id)?.text
+                    ?? longTextMessage.text ?? "";
+                  void navigator.clipboard?.writeText(text)
+                    .then(() => setNotice("コピーしました"))
+                    .catch(() => setNotice("コピーできませんでした"));
+                }}
+              >コピー</button>
+              <button type="button" class="btn btn-outline button-cancel" onClick={() => setLongTextFor(null)}>{tt("chat.btn.close.tooltip", "閉じる")}</button>
+            </>
+          )}
+        >
+          <div class="long-text-full">{renderTextBody(longTextMessage, true)}</div>
+        </PopupShell>
       )}
     </section>
   );

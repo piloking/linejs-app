@@ -104,7 +104,10 @@ export function toLineMessage(dto: MessageDto): LINETypes.Message {
     deliveredTime: dto.createdAt,
     // E2EE is decrypted by the backend; failed decryption surfaces as empty
     // text rather than ciphertext.
-    text: dto.unsent ? "" : (dto.text ?? ""),
+    // Unsent messages keep their body: renderMessage hooks (and
+    // message.updated subscribers) receive it as-is; the host UI
+    // is what hides it behind the unsent rendering.
+    text: dto.text ?? "",
     location: undefined,
     hasContent: dto.kind !== "text",
     contentType: KIND_TO_CONTENT_TYPE[dto.kind],
@@ -131,7 +134,7 @@ export function toSquareMessage(dto: MessageDto): LINETypes.SquareMessage {
     message: toLineMessage(dto),
     fromType: midTypeOf(dto.fromMid),
     squareMessageRevision: 0,
-    state: dto.unsent ? "DESTROYED" : "NORMAL",
+    state: dto.unsent ? "UNSENT" : "SENT",
     threadInfo: { chatThreadMid: "", threadRoot: false },
   } as unknown as LINETypes.SquareMessage;
 }

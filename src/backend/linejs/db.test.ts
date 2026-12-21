@@ -15,6 +15,7 @@ import {
   KV_STORE,
   MESSAGE_RETENTION_PER_CHAT,
   deserializeRaw,
+  mergeRetainedUnsent,
   serializeRaw,
 } from "./db";
 
@@ -269,6 +270,38 @@ describe("idempotent differential unread updates", () => {
     ]);
     expect(results.filter((r) => r.inserted)).toHaveLength(1);
     expect((await db.getChat("u-peer"))?.unreadCount).toBe(1);
+  });
+});
+
+describe("unsent body retention", () => {
+  it("mergeRetainedUnsent: stored unsent flag/body win over a cleared refetch", () => {
+    const stored = { ...message("u-peer", "100"), unsent: true };
+    const cleared = { ...message("u-peer", "100"), text: undefined };
+    const merged = mergeRetainedUnsent(stored, cleared);
+    expect(merged.unsent).toBe(true);
+    expect(merged.text).toBe("msg 100");
+    // Incoming unsent with body (Square history) is kept as-is.
+    const incoming = { ...message("u-peer", "100"), unsent: true, text: "kept" };
+    expect(mergeRetainedUnsent(undefined, incoming)).toBe(incoming);
+    // Neither unsent: incoming untouched (edits still win).
+    const edit = { ...message("u-peer", "100"), text: "edited" };
+    expect(mergeRetainedUnsent(message("u-peer", "100"), edit)).toBe(edit);
+  });
+
+  it("history refetch after unsend neither resurrects nor clears the body", async () => {
+    const db = CacheDb.memory();
+    await db.initSchema();
+    await db.putMessage(message("u-peer", "100"));
+    // Unsend event: flag only, body retained.
+    await db.updateMessage({ ...message("u-peer", "100"), unsent: true });
+    let stored = (await db.getMessage("u-peer", "100"))?.dto;
+    expect(stored?.unsent).toBe(true);
+    expect(stored?.text).toBe("msg 100");
+    // History refetch returns it server-cleared, no flag.
+    await db.putMessage({ ...message("u-peer", "100"), text: undefined });
+    stored = (await db.getMessage("u-peer", "100"))?.dto;
+    expect(stored?.unsent).toBe(true);
+    expect(stored?.text).toBe("msg 100");
   });
 });
 

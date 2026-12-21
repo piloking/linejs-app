@@ -53,7 +53,11 @@ export function contactToUserDto(contact: LINETypes.Contact, isFriend: boolean):
     statusMessage: contact.statusMessage || undefined,
     pictureUrl: pictureUrl(contact.picturePath) ?? (contact.thumbnailUrl || undefined),
     isFriend,
-    isOfficial: contact.type === "PROMOTION_BOT" || undefined,
+    // ContactType.PROMOTION_BOT = 8; the thrift rename layer
+    // normally maps it to the name, numeric form kept for safety.
+    // Explicit false = known non-official (undefined = unknown,
+    // e.g. a DB record from before this field existed).
+    isOfficial: contact.type === "PROMOTION_BOT" || contact.type === 8,
   };
 }
 
@@ -65,7 +69,8 @@ export function contactV3ToUserDto(raw: LINETypes.GetContactV3Response, isFriend
     statusMessage: detail?.statusMessage?.content || undefined,
     pictureUrl: pictureUrl(detail?.picturePath),
     isFriend,
-    isOfficial: raw.userType === "BOT" || undefined,
+    // userType (LN0_X0) BOT = 2, same numeric-form note as above.
+    isOfficial: raw.userType === "BOT" || raw.userType === 2,
   };
 }
 
@@ -267,7 +272,11 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
       normalizeTimestampMs(raw.deliveredTime),
     e2eeState: options.e2eeState,
   };
-  if (options.unsent) dto.unsent = true;
+  // Talk history marks unsent messages with
+  // contentMetadata.UNSENT="true" (real-device confirmed
+  // 2026-12-21); Square uses SquareMessage.state=UNSENT instead
+  // (options.unsent). Either way the body, when present, is kept.
+  if (options.unsent || metadata.UNSENT === "true") dto.unsent = true;
   if (raw.text) dto.text = raw.text;
   if (kind === "location" && raw.location) {
     const loc = raw.location as { title?: string; address?: string };

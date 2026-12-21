@@ -880,10 +880,8 @@ export class MockBackend implements LineBackend {
     if (message.fromMid !== SELF.mid) {
       throw new Error("自分のメッセージ以外は送信取消できません (mock)");
     }
+    // Keep the body; only the unsent flag flips (rendering hides it).
     message.unsent = true;
-    delete message.text;
-    delete message.sticker;
-    delete message.media;
     if (this.squareMessages.has(chatMid)) this.refreshSquareSummary(chatMid);
     else this.refreshChatSummary(chatMid);
     this.emit({ type: "message-updated", message: clone(message) });

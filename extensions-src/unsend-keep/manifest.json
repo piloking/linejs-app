@@ -1,13 +1,1 @@
-{
-  "manifestVersion": 1,
-  "id": "unsend-keep",
-  "name": "送信取り消し無効化",
-  "version": "1.0.0",
-  "description": "送信を取り消されたメッセージを[取消済]付きで表示し続けます（K2ge3Air同梱）",
-  "author": "piloking",
-  "main": "main.js",
-  "scopes": ["talk.events", "square.events", "storage", "ui.render"],
-  "options": {
-    "maxSaved": { "type": "number", "label": "保存する最大メッセージ数", "default": 1000, "min": 10, "max": 10000 }
-  }
-}
+{"author":"piloking","description":"送信を取り消されたメッセージを[取消済]付きで表示し続けます（K2ge3Air同梱）","id":"unsend-keep","main":"main.js","manifestVersion":1,"name":"送信取り消し無効化","scopes":["ui.render"],"version":"1.1.0"}
