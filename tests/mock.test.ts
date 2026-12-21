@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockBackend } from "../src/backend/mock";
-import { DEFAULT_SETTINGS, type BackendEvent, type ConnectionSettings, type NoteScope } from "../src/backend/types";
+import { DEFAULT_SETTINGS, NOTE_PAGE_SIZE, type BackendEvent, type ConnectionSettings, type NoteScope } from "../src/backend/types";
 
 const FAST = {
   qrPinDelayMs: 5,
@@ -502,6 +502,71 @@ describe("MockBackend notes", () => {
     const liked = await b.likeNote(scope, others.postId);
     expect(liked.likedByMe).toBe(true);
     expect(liked.likeCount).toBe(others.likeCount + 1);
+  });
+});
+
+describe("MockBackend notes paging", () => {
+  const groupScope: NoteScope = { kind: "group", chatMid: "c-group-dev" };
+
+  it("pages the seeded group list: full first page, older second page, then empty", async () => {
+    const b = make();
+    await loginQr(b);
+    const first = await b.listNotes(groupScope);
+    expect(first).toHaveLength(NOTE_PAGE_SIZE);
+    // Newest first.
+    expect(first.every((n, i) => i === 0 || first[i - 1].updatedAt >= n.updatedAt)).toBe(true);
+    const last = first[first.length - 1];
+    const second = await b.listNotes(groupScope, {
+      postId: last.postId,
+      updatedAt: last.updatedAt,
+    });
+    expect(second.length).toBeGreaterThan(0);
+    expect(second.length).toBeLessThan(NOTE_PAGE_SIZE);
+    expect(second.every((n) => n.updatedAt < last.updatedAt)).toBe(true);
+    const ids = new Set(first.map((n) => n.postId));
+    expect(second.some((n) => ids.has(n.postId))).toBe(false);
+    const tail = second[second.length - 1];
+    expect(
+      await b.listNotes(groupScope, { postId: tail.postId, updatedAt: tail.updatedAt }),
+    ).toEqual([]);
+  });
+
+  it("pages a Square scope; equal timestamps neither skip nor repeat", async () => {
+    const b = make();
+    await loginQr(b);
+    const squareChat = (await b.listSquareChats()).find((c) => c.name === "雑談")!;
+    const scope: NoteScope = {
+      kind: "square", chatMid: squareChat.mid, squareMid: squareChat.squareMid,
+    };
+    // Created back-to-back, so updatedAt ties are likely; paging
+    // must still walk every note exactly once.
+    for (let i = 0; i < NOTE_PAGE_SIZE + 3; i++) {
+      await b.createNote(scope, { text: `ページング ${i}` });
+    }
+    const seen: string[] = [];
+    let cursor: { postId: string; updatedAt: number } | undefined;
+    for (let page = 0; page < 5; page++) {
+      const notes = await b.listNotes(scope, cursor);
+      seen.push(...notes.map((n) => n.postId));
+      if (notes.length < NOTE_PAGE_SIZE) break;
+      const last = notes[notes.length - 1];
+      cursor = { postId: last.postId, updatedAt: last.updatedAt };
+    }
+    expect(seen.length).toBeGreaterThan(NOTE_PAGE_SIZE);
+    expect(new Set(seen).size).toBe(seen.length);
+  });
+
+  it("a cursor whose note is gone falls back to strictly older", async () => {
+    const b = make();
+    await loginQr(b);
+    const first = await b.listNotes(groupScope);
+    const last = first[first.length - 1];
+    const page = await b.listNotes(groupScope, {
+      postId: "note-gone",
+      updatedAt: last.updatedAt,
+    });
+    expect(page.length).toBeGreaterThan(0);
+    expect(page.every((n) => n.updatedAt < last.updatedAt)).toBe(true);
   });
 });
 

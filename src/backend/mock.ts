@@ -11,6 +11,7 @@ import {
   createAbortError,
   createQrCodeTimeoutError,
   DEFAULT_SETTINGS,
+  NOTE_PAGE_SIZE,
   noteHomeId,
   type AlbumDto,
   type AlbumInput,
@@ -26,6 +27,7 @@ import {
   type MessageDto,
   type MessagePage,
   type NoteCommentDto,
+  type NoteCursor,
   type NoteDto,
   type NoteInput,
   type NoteScope,
@@ -554,6 +556,7 @@ export class MockBackend implements LineBackend {
       messages: MessageDto[] | undefined,
       text: string,
       minutesAgo: number,
+      link?: string,
     ) => {
       const message = messages?.find((m) => m.text === text);
       const dto: AnnouncementDto = {
@@ -562,6 +565,7 @@ export class MockBackend implements LineBackend {
         creatorMid: message?.fromMid,
         createdAt: now - minutesAgo * 60_000,
         messageId: message?.id,
+        ...(link ? { link } : {}),
       };
       this.announcements.set(chatMid, [dto]);
     };
@@ -570,6 +574,7 @@ export class MockBackend implements LineBackend {
       this.messages.get("c-group-dev"),
       "明日のレビュー、10時からでいいですか？",
       235,
+      "https://example.com/announce",
     );
     seedAnnouncement(
       "m-hobby-talk",
@@ -686,6 +691,25 @@ export class MockBackend implements LineBackend {
         comments: [],
       },
     );
+    // Older group notes so the list exceeds one page
+    // (NOTE_PAGE_SIZE): 5 recent + 20 old = first page 20, then 5.
+    // Scroll-to-load-more QA (scripts/qa-note-pagination.mjs).
+    for (let i = 0; i < 20; i++) {
+      const authorMid = i % 2 === 0 ? "u-misaki" : "u-ken";
+      seedNote(
+        { kind: "group", chatMid: "c-group-dev" },
+        {
+          text: `過去のノート ${i + 1}\n\nページング確認用の古いノートです。`,
+          authorMid,
+          authorName: nameOf(authorMid),
+          createdAt: now - (48 + i) * 60 * 60_000,
+          updatedAt: now - (48 + i) * 60 * 60_000,
+          likeCount: 0,
+          likedByMe: false,
+          comments: [],
+        },
+      );
+    }
     const squareNotePostId = seedNote(
       { kind: "square", chatMid: "m-hobby-talk", squareMid: "s-hobby" },
       {
@@ -1945,14 +1969,27 @@ export class MockBackend implements LineBackend {
 
   // ---- Notes --------------------------------------------------------------
 
-  async listNotes(scope: NoteScope): Promise<NoteDto[]> {
+  async listNotes(scope: NoteScope, cursor?: NoteCursor): Promise<NoteDto[]> {
     this.requireReady();
     this.requireNoteScope(scope);
-    return clone(
-      [...(this.notes.get(noteScopeKey(scope)) ?? [])].sort(
-        (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
-      ),
+    const sorted = [...(this.notes.get(noteScopeKey(scope)) ?? [])].sort(
+      (a, b) =>
+        b.updatedAt - a.updatedAt ||
+        b.createdAt - a.createdAt ||
+        (a.postId < b.postId ? 1 : a.postId > b.postId ? -1 : 0),
     );
+    // Page after the cursor note (older than it in list order, so
+    // equal timestamps page without skips/dupes). A cursor whose
+    // note is gone falls back to strictly-older-than updatedAt.
+    let start = 0;
+    if (cursor) {
+      const index = sorted.findIndex((n) => n.postId === cursor.postId);
+      start = index >= 0
+        ? index + 1
+        : sorted.findIndex((n) => n.updatedAt < cursor.updatedAt);
+      if (start < 0) start = sorted.length;
+    }
+    return clone(sorted.slice(start, start + NOTE_PAGE_SIZE));
   }
 
   async getNote(scope: NoteScope, postId: string): Promise<NoteDto> {

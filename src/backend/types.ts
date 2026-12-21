@@ -467,6 +467,19 @@ export function parseNoteScope(value: unknown): NoteScope {
   throw new Error('note scope は {kind:"group",chatMid} か {kind:"square",chatMid,squareMid} です');
 }
 
+/** Notes list page size; a full page (== NOTE_PAGE_SIZE) may have more. */
+export const NOTE_PAGE_SIZE = 20;
+
+/**
+ * Cursor for fetching the next (older) notes page: the last note of
+ * the page already shown. Maps to the linejs timeline cursor
+ * { postId, updatedTime }.
+ */
+export interface NoteCursor {
+  postId: string;
+  updatedAt: number;
+}
+
 export interface NoteDto {
   postId: string;
   /** Note home id: group chatMid ("c...") or squareMid ("s..."). */
@@ -833,7 +846,12 @@ export interface LineBackend {
   // src/backend/linejs/note.ts and README. Comments come embedded in
   // NoteDto.comments; there is no comment-list call, and note media
   // is never fetched or displayed (NoteDto.hasMedia only).
-  listNotes(scope: NoteScope): Promise<NoteDto[]>;
+  /**
+   * One page (NOTE_PAGE_SIZE, newest first) of notes. Without a
+   * cursor the first page; with a cursor (last shown note) the next
+   * older page. A page shorter than NOTE_PAGE_SIZE is the last one.
+   */
+  listNotes(scope: NoteScope, cursor?: NoteCursor): Promise<NoteDto[]>;
   getNote(scope: NoteScope, postId: string): Promise<NoteDto>;
   createNote(scope: NoteScope, input: NoteInput): Promise<NoteDto>;
   updateNote(scope: NoteScope, postId: string, input: NoteInput): Promise<NoteDto>;

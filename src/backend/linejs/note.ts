@@ -15,8 +15,10 @@
 
 import type { NoteComment, NotePost, Timeline } from "@evex-dev/linejs/base";
 import {
+  NOTE_PAGE_SIZE,
   noteHomeId,
   type NoteCommentDto,
+  type NoteCursor,
   type NoteDto,
   type NoteInput,
   type NoteScope,
@@ -24,14 +26,29 @@ import {
 import { pictureUrl } from "./dto";
 
 /**
+ * Note list paging cursor in the linejs timeline form: the last
+ * shown post; the next page is the posts older than it.
+ */
+interface NoteListCursorOptions {
+  postId?: string;
+  updatedTime?: number;
+}
+
+/**
  * Square note methods in their current linejs signature
- * (homeId = squareMid, text only). The vendored linejs still
- * declares the previous squareChatMid/title/body form; intersect
- * with the new shape until the vendor copy is updated, after which
- * this intersection is a no-op and can be dropped.
+ * (homeId = squareMid, text only), plus the list paging cursor on
+ * both list methods. The vendored linejs still declares the
+ * previous squareChatMid/title/body form and no list cursor;
+ * intersect with the new shape until the vendor copy is updated,
+ * after which this intersection is a no-op and can be dropped.
  */
 type SquareNoteTimeline = Timeline & {
-  listSquareNotes(options: { homeId: string; postLimit?: number }): Promise<NotePost[]>;
+  listGroupNotes(
+    options: { homeId: string; postLimit?: number } & NoteListCursorOptions,
+  ): Promise<NotePost[]>;
+  listSquareNotes(
+    options: { homeId: string; postLimit?: number } & NoteListCursorOptions,
+  ): Promise<NotePost[]>;
   getSquareNote(options: { homeId: string; postId: string }): Promise<NotePost>;
   createSquareNote(options: { homeId: string; text: string }): Promise<NotePost>;
   updateSquareNote(options: { homeId: string; postId: string; text: string }): Promise<NotePost>;
@@ -162,11 +179,17 @@ export class NoteAdapter {
     return actorId ? { actorId } : {};
   }
 
-  async listNotes(scope: NoteScope): Promise<NoteDto[]> {
+  async listNotes(scope: NoteScope, cursor?: NoteCursor): Promise<NoteDto[]> {
     const timeline = this.#timeline();
+    // Explicit page size; a full page means there may be an older
+    // page, fetched by passing the last shown note as the cursor.
+    const page: { postLimit: number } & NoteListCursorOptions = {
+      postLimit: NOTE_PAGE_SIZE,
+      ...(cursor ? { postId: cursor.postId, updatedTime: cursor.updatedAt } : {}),
+    };
     const posts = scope.kind === "square"
-      ? await timeline.listSquareNotes({ homeId: this.#squareHomeId(scope) })
-      : await timeline.listGroupNotes({ homeId: scope.chatMid });
+      ? await timeline.listSquareNotes({ homeId: this.#squareHomeId(scope), ...page })
+      : await timeline.listGroupNotes({ homeId: scope.chatMid, ...page });
     return posts.map((post: NotePost) => this.#toDto(post, scope));
   }
 

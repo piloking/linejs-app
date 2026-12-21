@@ -12,7 +12,7 @@ const manifest: LineExt.Manifest = {
     buttons: [{ id: "b", location: "chatMenu", label: "x" }],
     customTabs: [{ id: "t", label: "T" }],
   },
-  scopes: ["talk.read", "liff.token"],
+  scopes: ["talk.read", "liff.token", "uri.hook"],
   liff: { apps: [{ liffId: "*", scopes: ["profile", "openid"] }] },
   options: { flag: { type: "boolean", label: "flag", default: true } },
 };
@@ -75,6 +75,19 @@ async function check(): Promise<void> {
   void token.context.type;
   const opened = await lineext.liff.open({ liffId: "1656508316-k7jNojXm" });
   void opened.opened;
+  const fetched = await lineext.liff.fetch({
+    liffId: "1656508316-k7jNojXm",
+    scopes: ["profile"],
+    context: { squareChatMid: "m1", squareMid: "s1" },
+    url: "https://w.line.me/poll/ajax/example",
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  void fetched.status;
+  void fetched.ok;
+  void fetched.headers;
+  void fetched.bodyText;
   const raw = await lineext.debug.getRaw({ kind: "chat", chatMid: "c1" });
   void raw;
   const logs = await lineext.debug.getLogs(10);
@@ -91,5 +104,13 @@ async function check(): Promise<void> {
     return { action: "allow" };
   });
   lineext.hook("renderMessage", () => ({ badges: ["b"] }));
+  lineext.hook("beforeOpenUri", async ({ uri, kind }) => {
+    if (kind === "liff" && uri.includes("1656508316")) {
+      await lineext.ui.openPanel();
+      return { action: "block" };
+    }
+    if (kind === "lineMe") return { action: "panel" };
+    return { action: "pass" };
+  });
 }
 void check;

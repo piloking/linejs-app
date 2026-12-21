@@ -14,6 +14,7 @@ export const SCOPES = [
   "talk.events",
   "talk.hook.send",
   "talk.hook.read",
+  "uri.hook",
   "square.read",
   "square.write",
   "square.events",
@@ -46,6 +47,7 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "talk.events": "新着・既読・取り消し等のトークイベントを受け取る",
   "talk.hook.send": "送信前に割り込み、変更・キャンセルできる",
   "talk.hook.read": "既読送信前に割り込み、抑止できる",
+  "uri.hook": "line://・liff://・line.me/R/ リンクを開く前に割り込み、抑止・自パネル表示に切り替えできる",
   "square.read": "オープンチャット一覧・履歴・メンバーを取得する",
   "square.write": "オープンチャットへ送信・既読・リアクション・送信取り消し",
   "square.events": "オープンチャットのイベントを受け取る",
@@ -75,6 +77,7 @@ export const DANGEROUS_SCOPES: ReadonlySet<Scope> = new Set([
   "note.write",
   "talk.hook.send",
   "talk.hook.read",
+  "uri.hook",
   "network",
   "clipboard.write",
   "debug.raw",
@@ -193,13 +196,16 @@ export interface InstalledExtension {
   web?: { url: string; origin: string };
 }
 
-export type HookName = "beforeSend" | "beforeMarkRead" | "renderMessage" | "displayName";
+export type HookName =
+  | "beforeSend" | "beforeMarkRead" | "renderMessage" | "displayName"
+  | "beforeOpenUri";
 
 export const HOOK_SCOPES: Record<HookName, Scope> = {
   beforeSend: "talk.hook.send",
   beforeMarkRead: "talk.hook.read",
   renderMessage: "ui.render",
   displayName: "ui.render",
+  beforeOpenUri: "uri.hook",
 };
 
 export interface BeforeSendResult {
@@ -217,6 +223,29 @@ export interface RenderMessageResult {
 }
 export interface DisplayNameResult {
   name?: string;
+}
+
+/**
+ * Form of a URI handed to the beforeOpenUri hook (uri.hook scope).
+ * Only line:// (incl. lineb://), liff:// and https://line.me/R/...
+ * links are hooked; ordinary http(s) links never reach the hook.
+ */
+export type BeforeOpenUriKind = "line" | "liff" | "lineMe";
+export interface BeforeOpenUriPayload {
+  /** The URI as clicked (trimmed), before any normalization. */
+  uri: string;
+  kind: BeforeOpenUriKind;
+}
+export interface BeforeOpenUriResult {
+  /**
+   * "pass" (also undefined / timeout / error / unknown action):
+   * continue to the next hook, then the default handling.
+   * "block": do not open the link. "panel": do not open the link
+   * and show this extension's panel instead (block only when the
+   * extension declares no panel). block/panel short-circuit the
+   * remaining hooks.
+   */
+  action: "pass" | "block" | "panel";
 }
 
 /** Normalized events delivered to extensions (envelope is original format). */
