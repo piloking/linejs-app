@@ -37,6 +37,7 @@ import {
 } from "./SquareAdmin";
 import { GroupAdminDialog } from "./GroupAdmin";
 import { openPollLiff } from "./poll-liff";
+import { UrlPreviewList } from "./UrlPreview";
 
 export interface IncomingEvent { seq: number; event: BackendEvent }
 
@@ -1832,7 +1833,14 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         />
       );
     }
-    if (m.text) return renderTextBody(m, false);
+    if (m.text) {
+      return (
+        <>
+          {renderTextBody(m, false)}
+          {ui.urlPreview && <UrlPreviewList text={decorations.get(m.id)?.text ?? m.text} />}
+        </>
+      );
+    }
     return <span class="msg-text muted">[{KIND_LABEL()[m.kind] ?? m.kind}]</span>;
   };
 

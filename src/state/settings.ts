@@ -20,9 +20,11 @@ export interface UiSettings {
   sendKey: "enter" | "ctrl-enter";
   notifications: boolean;
   theme: "light" | "dark";
+  /** URL preview cards in text messages (official isPreviewUrl). */
+  urlPreview: boolean;
 }
 
-export const DEFAULT_UI: UiSettings = { locale: "ja", sendKey: "enter", notifications: true, theme: "light" };
+export const DEFAULT_UI: UiSettings = { locale: "ja", sendKey: "enter", notifications: true, theme: "light", urlPreview: true };
 
 function load<T>(key: string, fallback: T): T {
   try {

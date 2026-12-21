@@ -418,6 +418,7 @@ export class MockBackend implements LineBackend {
         }],
       },
       { fromMid: "u-ken", text: "LINE絵文字引用への返信です", minutesAgo: 2, replyToIndex: 29 },
+      { fromMid: "u-misaki", text: "この記事 https://example.com/article 見た？", minutesAgo: 1 },
     ]);
     seed("c-group-family", [
       { fromMid: "u-yui", text: "週末帰るね", minutesAgo: 4320 },

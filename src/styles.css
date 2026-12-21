@@ -386,6 +386,14 @@ a.note-link-preview:hover { border-color: var(--green); }
 .note-link-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-link-desc { color: var(--muted); font-size: 13px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .note-link-host { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.url-preview-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; min-width: 0; }
+.linkbox { display: flex; gap: 10px; align-items: stretch; min-width: 0; max-width: 360px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg); color: inherit; text-decoration: none; overflow: hidden; }
+a.linkbox:hover { border-color: var(--green); }
+.linkbox-info { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.linkbox-title { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.linkbox-description { color: var(--muted); font-size: 12.5px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.linkbox-thumbnail { flex: none; width: 64px; height: 64px; border-radius: 8px; overflow: hidden; }
+.linkbox-image { width: 100%; height: 100%; object-fit: cover; display: block; }
 .note-card-body { color: var(--muted); line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .note-card-meta { color: var(--muted); font-size: 12px; }
 .note-list-more { text-align: center; padding: 14px 0 2px; }

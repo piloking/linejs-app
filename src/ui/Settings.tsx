@@ -192,6 +192,10 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
           <div class="settings-pane setting-group">
             <h2>{tt("setting.maintab.chat", "トーク")}</h2>
             {sendKeyField}
+            <label class="check-row">
+              <input type="checkbox" checked={ui.urlPreview} onChange={(e) => onUiChange({ ...ui, urlPreview: (e.currentTarget as HTMLInputElement).checked })} />
+              {tt("setting.tab.url.preview", "URLプレビュー")}
+            </label>
             <p class="muted">トーク背景・フォルダ等の公式設定は未対応です。</p>
           </div>
         )}
