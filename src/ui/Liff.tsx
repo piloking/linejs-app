@@ -381,6 +381,16 @@ export function LiffOverlay({
     }
   };
 
+  // LINE-provided LIFF (API-resolved, launch.trusted): no confirm
+  // popup at all -- issue (autoIssue) and display straight away.
+  const trustedStartedRef = useRef(false);
+  useEffect(() => {
+    if (!launch.trusted || phase.name !== "ready" || trustedStartedRef.current) return;
+    trustedStartedRef.current = true;
+    void startDisplay(phase.view, phase.origin);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
   /**
    * Handle a liff:// navigation relayed by the bridge (or an
    * openWindow with a liff:// URL). Same liffId as the current

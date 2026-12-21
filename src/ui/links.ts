@@ -22,6 +22,10 @@ export interface LiffLaunch {
   path?: string;
   /** Query string (without "?") to carry to the endpoint, if any. */
   query?: string;
+  /** LINE-provided LIFF resolved via API (getMyChatapps etc.):
+   * opens without the confirm popup. Sender-supplied links never
+   * set this. */
+  trusted?: boolean;
 }
 
 export interface InviteLaunch {

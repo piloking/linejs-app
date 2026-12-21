@@ -19,6 +19,7 @@ import {
   type AnnouncementDto,
   type BackendEvent,
   type ChatDto,
+  type ChatappDto,
   type ConnectionSettings,
   type LiffViewDto,
   type LineBackend,
@@ -2303,6 +2304,21 @@ export class MockBackend implements LineBackend {
   }
 
   // ---- OBS media ----------------------------------------------------------
+
+  async getChatapps(): Promise<ChatappDto[]> {
+    return [
+      {
+        chatappId: "1477715170", name: "投票",
+        url: "https://liff.line.me/1477715170-Pl2JnXpR",
+        availableChatTypes: [2, 3, 4, 1],
+      },
+      {
+        chatappId: "1655112642", name: "日程調整",
+        url: "https://liff.line.me/1655112642-8v0aXBwM/event/chat/create",
+        availableChatTypes: [1, 2, 3],
+      },
+    ];
+  }
 
   async issueLiffView(liffId: string, chatMid?: string): Promise<LiffViewDto> {
     const endpoint = this.settings.endpoint;
