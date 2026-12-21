@@ -381,15 +381,18 @@ export function LiffOverlay({
     }
   };
 
-  // LINE-provided LIFF (API-resolved, launch.trusted): no confirm
-  // popup at all -- issue (autoIssue) and display straight away.
-  const trustedStartedRef = useRef(false);
+  // LINE-provided LIFF (API-resolved / known LINE channel,
+  // currentLaunch.trusted): no confirm popup at all -- issue
+  // (autoIssue) and display straight away. Applies to the initial
+  // launch and to a liff:// restart onto a LINE-provided app.
+  const trustedStartedViewRef = useRef<LiffViewDto | null>(null);
   useEffect(() => {
-    if (!launch.trusted || phase.name !== "ready" || trustedStartedRef.current) return;
-    trustedStartedRef.current = true;
+    if (!currentLaunch.trusted || phase.name !== "ready") return;
+    if (trustedStartedViewRef.current === phase.view) return;
+    trustedStartedViewRef.current = phase.view;
     void startDisplay(phase.view, phase.origin);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase]);
+  }, [phase, currentLaunch]);
 
   /**
    * Handle a liff:// navigation relayed by the bridge (or an
