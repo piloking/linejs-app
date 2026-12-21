@@ -18,6 +18,7 @@ import type {
   UserDto,
 } from "../backend/types";
 import { Avatar, PopupShell, SearchBox, copyText } from "./components";
+import { VirtualRows } from "./virtual-rows";
 import { errText } from "./format";
 
 /** Square member as the admin UI needs it (role/state may be numeric). */
@@ -338,9 +339,15 @@ export function FriendPicker({ friends, excludeMids, selected, onChange }: {
     <div class="admin-friend-picker">
       <SearchBox value={query} onInput={setQuery} placeholder="友だち検索" />
       {visible.length === 0 && <p class="muted">招待できる友だちがいません。</p>}
-      <ul class="member-list admin-scroll-list">
-        {visible.map((f) => (
-          <li key={f.mid} data-mid={f.mid}>
+      <VirtualRows
+        items={visible}
+        keyOf={(f) => f.mid}
+        estimateHeight={48}
+        className="admin-scroll-list"
+        listClassName="member-list"
+        ariaLabel="友だち一覧"
+        renderItem={(f) => (
+          <li data-mid={f.mid}>
             <label class="check-row admin-check-row">
               <input
                 type="checkbox"
@@ -351,8 +358,8 @@ export function FriendPicker({ friends, excludeMids, selected, onChange }: {
               <span>{f.displayName}</span>
             </label>
           </li>
-        ))}
-      </ul>
+        )}
+      />
     </div>
   );
 }
