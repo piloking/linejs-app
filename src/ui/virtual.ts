@@ -6,7 +6,20 @@
 // heights change above it and when older items are prepended
 // (history loading). Stick-to-bottom is opt-in for chat rooms.
 //
+// Stick-to-bottom follow state (stickBottomRef) is owned here once
+// the user scrolls: an upward gesture (wheel / touch drag / scrollbar
+// drag / keys) detaches synchronously, before the scroll itself, and
+// scrolling more than STICK_BOTTOM_PX away from the bottom detaches
+// in the scroll handler (also synchronous, not rAF). Follow resumes
+// only when scrolling back down to within STICK_BOTTOM_PX of the
+// bottom. While detached, appends / re-renders / resizes never move
+// scrollTop. Callers may still force the flag (initial load, own
+// send, scroll-down button, jump/loadOlder clearing it).
+//
 // The pure range/offset math is exported for unit tests.
+
+/** Distance from the bottom (px) within which follow (re)attaches. */
+export const STICK_BOTTOM_PX = 48;
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 
@@ -93,6 +106,24 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
   const prevKeysRef = useRef<string[]>([]);
   const optionsRef = useRef(options);
   optionsRef.current = options;
+  // Pointer/touch drag in progress: suppress follow snaps until the
+  // gesture ends, then settle from the real scroll position.
+  const interactingRef = useRef(false);
+  const lastAtBottomRef = useRef<boolean | null>(null);
+
+  const distToBottom = (el: HTMLDivElement) =>
+    el.scrollHeight - el.scrollTop - el.clientHeight;
+
+  // Set follow state and notify onScrollState when it flips.
+  const setStick = useCallback((el: HTMLDivElement, stick: boolean) => {
+    const ref = optionsRef.current.stickBottomRef;
+    if (!ref) return;
+    ref.current = stick;
+    if (lastAtBottomRef.current !== stick) {
+      lastAtBottomRef.current = stick;
+      optionsRef.current.onScrollState?.({ scrollTop: el.scrollTop, atBottom: stick });
+    }
+  }, []);
 
   const heights = useMemo(
     () =>
@@ -106,6 +137,14 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
   offsetsRef.current = offsets;
   const keysRef = useRef(keys);
   keysRef.current = keys;
+  // Heights the current render assumed (measured or estimated), by
+  // key. ResizeObserver compares against these, not the measured
+  // cache: measureRef writes the cache synchronously on mount, so
+  // comparing cache-vs-observed would see "no change" and the spacer
+  // would keep the (over-)estimated total height — blank space below
+  // the last item.
+  const assumedRef = useRef(new Map<string, number>());
+  assumedRef.current = new Map(keys.map((key, i) => [key, heights[i]]));
 
   const range = computeRange(offsets, scrollTop, viewportHeight, overscanPx);
 
@@ -128,9 +167,11 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
     prevKeysRef.current = keys;
   }, [keys, anchorPrepend]);
 
-  // Stick to bottom on append / height change while pinned.
+  // Stick to bottom on append / height change while pinned. Never
+  // while the user is dragging (scrollbar/touch): the gesture-end
+  // settle decides follow from the final position.
   useLayoutEffect(() => {
-    if (stickBottomRef?.current) scrollToBottom();
+    if (stickBottomRef?.current && !interactingRef.current) scrollToBottom();
   }, [keys.length, offsets, stickBottomRef, scrollToBottom]);
 
   const itemObserverRef = useRef<ResizeObserver | null>(null);
@@ -147,14 +188,14 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
           if (!key) continue;
           const height = entry.borderBoxSize?.[0]?.blockSize ?? (entry.target as HTMLElement).offsetHeight;
           if (!height) continue;
-          const prev = measuredRef.current.get(key);
-          if (prev === undefined || Math.abs(prev - height) > 0.5) {
-            measuredRef.current.set(key, height);
+          const assumed = assumedRef.current.get(key);
+          measuredRef.current.set(key, height);
+          if (assumed === undefined || Math.abs(assumed - height) > 0.5) {
             changed = true;
             // Anchor: growth/shrinkage above the viewport shifts content.
             const index = keysRef.current.indexOf(key);
-            if (index >= 0 && offsetsRef.current[index] < currentScrollTop && prev !== undefined) {
-              aboveDelta += height - prev;
+            if (index >= 0 && offsetsRef.current[index] < currentScrollTop && assumed !== undefined) {
+              aboveDelta += height - assumed;
             }
           }
         }
@@ -205,32 +246,103 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
     const el = containerRef.current;
     if (!el) return;
     let raf = 0;
+    let prevScrollTop = el.scrollTop;
+    const hasStick = () => Boolean(optionsRef.current.stickBottomRef);
+    // Follow state updates synchronously in the scroll handler. The
+    // old rAF-deferred update (plus an 80px atBottom threshold) let
+    // append/measure re-renders snap back to the bottom before the
+    // flag cleared, so small-step upward scrolling never escaped.
     const onScroll = () => {
+      const top = el.scrollTop;
+      if (hasStick()) {
+        const dist = distToBottom(el);
+        if (dist > STICK_BOTTOM_PX) {
+          setStick(el, false);
+        } else if (top >= prevScrollTop) {
+          // Moving down (or a programmatic snap) into the bottom
+          // zone re-attaches. Moving up through the zone does not:
+          // the gesture already detached and must stay detached.
+          setStick(el, true);
+        }
+      }
+      prevScrollTop = top;
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         setScrollTop(el.scrollTop);
-        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        optionsRef.current.onScrollState?.({ scrollTop: el.scrollTop, atBottom });
         if (el.scrollTop < (optionsRef.current.nearTopPx ?? 240)) {
           optionsRef.current.onNearTop?.();
         }
       });
     };
+    // Upward user gestures detach immediately, before the scroll
+    // they cause, so no re-render can snap back mid-gesture. Only
+    // when there is room to scroll up (short rooms stay attached).
+    const detachOnGesture = () => {
+      if (hasStick() && el.scrollTop > 0) setStick(el, false);
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) detachOnGesture();
+    };
+    let touchY: number | null = null;
+    const onTouchStart = (e: TouchEvent) => {
+      interactingRef.current = true;
+      touchY = e.touches[0]?.clientY ?? null;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY;
+      if (y !== undefined && touchY !== null && y - touchY > 4) detachOnGesture();
+      if (y !== undefined) touchY = y;
+    };
+    const settleGesture = () => {
+      interactingRef.current = false;
+      touchY = null;
+      if (!hasStick()) return;
+      // Respect where the user left the viewport: a drag/touch that
+      // ends away from the very bottom stays detached (momentum
+      // scroll after touchend still goes through onScroll and can
+      // attach when it reaches the bottom zone moving down).
+      setStick(el, distToBottom(el) <= 8);
+    };
+    const onPointerDown = () => { interactingRef.current = true; };
+    const onPointerUp = () => { if (interactingRef.current) settleGesture(); };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") detachOnGesture();
+    };
     el.addEventListener("scroll", onScroll, { passive: true });
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("touchend", settleGesture, { passive: true });
+    el.addEventListener("touchcancel", settleGesture, { passive: true });
+    el.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    window.addEventListener("pointercancel", onPointerUp, { passive: true });
+    el.addEventListener("keydown", onKeyDown);
     let resizeObserver: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(() => {
         setViewportHeight(el.clientHeight);
-        if (optionsRef.current.stickBottomRef?.current) el.scrollTop = el.scrollHeight;
+        if (optionsRef.current.stickBottomRef?.current && !interactingRef.current) {
+          el.scrollTop = el.scrollHeight;
+        }
       });
       resizeObserver.observe(el);
     }
     return () => {
       el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", settleGesture);
+      el.removeEventListener("touchcancel", settleGesture);
+      el.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      el.removeEventListener("keydown", onKeyDown);
       cancelAnimationFrame(raf);
       resizeObserver?.disconnect();
     };
-  }, [keys.length > 0]);
+  }, [keys.length > 0, setStick]);
 
   useEffect(
     () => () => {
