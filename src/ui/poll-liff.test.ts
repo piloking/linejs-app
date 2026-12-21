@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatappDto } from "../backend/types";
 import {
   liffIdFromChatappUrl,
+  openPollLiff,
   pickPollLiffId,
   POLL_FALLBACK_LIFF_ID,
+  resetPollLiffCache,
 } from "./poll-liff";
+import { OPEN_LIFF_EVENT, type LiffLaunch } from "./links";
 
 const app = (partial: Partial<ChatappDto>): ChatappDto => ({
   chatappId: "",
@@ -36,8 +39,30 @@ describe("poll liff resolution", () => {
     expect(pickPollLiffId(apps)).toBe("1477715170-ZzYyXxWw");
   });
 
-  it("returns null when absent (caller falls back with confirm)", () => {
+  it("returns null when absent (caller falls back, still trusted)", () => {
     expect(pickPollLiffId([])).toBeNull();
     expect(POLL_FALLBACK_LIFF_ID).toBe("1477715170-Pl2JnXpR");
+  });
+  afterEach(() => {
+    resetPollLiffCache();
+    vi.unstubAllGlobals();
+  });
+
+  it("fallback launch is trusted (no confirm) when the API lookup fails", async () => {
+    const dispatched: LiffLaunch[] = [];
+    vi.stubGlobal("window", {
+      dispatchEvent: (e: CustomEvent<LiffLaunch>) => {
+        dispatched.push(e.detail);
+        return true;
+      },
+    });
+    const backend = {
+      getChatapps: async () => { throw new Error("offline"); },
+    } as never;
+    await openPollLiff(backend);
+    expect(dispatched).toEqual([
+      { liffId: POLL_FALLBACK_LIFF_ID, trusted: true },
+    ]);
+    expect(OPEN_LIFF_EVENT).toBe("linejs-app:open-liff");
   });
 });
