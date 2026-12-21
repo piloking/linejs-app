@@ -24,10 +24,15 @@
 // the bridge, so an in-iframe liff:// navigation (a LIFF app
 // restarting itself, e.g. SquareMain -> liff://app/<own id>?...) is
 // NOT captured there and simply fails inside the frame; only the
-// extension bridge relays it here as "liff-navigate", which re-issues
-// the view and re-displays (same liffId: no re-confirm, capped at 3
-// consecutive restarts; different liffId: endpoint/scopes confirm
-// again). Tokens are never logged or persisted; the LIFF
+// extension bridge relays it here as "liff-navigate". Per APK
+// behaviour (LIFF-WEBVIEW.md), a navigation to the SAME liffId as
+// the current launch is ignored entirely: no re-issue, no restart,
+// the carried feature_token is unused, display continues as-is.
+// A navigation to a DIFFERENT liffId re-issues the view and goes
+// through the endpoint/scopes confirm again, carrying every query
+// parameter through (user instruction; the APK carries only
+// feature_token), capped at MAX_RESTARTS restarts in total as a
+// loop guard. Tokens are never logged or persisted; the LIFF
 // frame cannot reach the linejs-app session token or E2EE keys
 // (cross-origin iframe, no shared storage). One LIFF at a time;
 // closing unregisters everything.
@@ -102,8 +107,12 @@ export function buildLiffIframeUrl(view: LiffViewDto, launch: LiffLaunch): strin
   return url.toString();
 }
 
-/** Max consecutive same-liffId restarts before giving up (loop cap). */
-const MAX_SAME_ID_RESTARTS = 3;
+/**
+ * Max liff:// restarts (different-liffId navigations) per overlay
+ * before giving up (loop cap, e.g. two apps bouncing between each
+ * other). Same-liffId navigations are ignored and do not count.
+ */
+const MAX_RESTARTS = 5;
 
 type Phase =
   | { name: "confirm" }
@@ -178,7 +187,7 @@ export function LiffOverlay({
   // registered per "open" phase and must not act on a stale launch.
   const [currentLaunch, setCurrentLaunch] = useState<LiffLaunch>(launch);
   const currentLaunchRef = useRef<LiffLaunch>(launch);
-  const sameIdRestartsRef = useRef(0);
+  const restartsRef = useRef(0);
   const restartingRef = useRef(false);
 
   const cleanupExtension = useCallback(async () => {
@@ -323,34 +332,34 @@ export function LiffOverlay({
 
   /**
    * Handle a liff:// navigation relayed by the bridge (or an
-   * openWindow with a liff:// URL): re-issue the view for the target
-   * liffId and re-display, carrying every query parameter through
-   * buildLiffIframeUrl. Same liffId restarts immediately (the user
-   * already confirmed this app/origin) but at most
-   * MAX_SAME_ID_RESTARTS times in a row; a different liffId goes
-   * through the ready phase so endpoint/scopes are confirmed again
-   * (which also resets the same-id counter). Returns false when the
-   * URL does not resolve to a LIFF launch.
+   * openWindow with a liff:// URL). Same liffId as the current
+   * launch: ignored entirely (APK behaviour) — no re-issue, no
+   * restart, display untouched, not an error, and not counted
+   * toward the loop cap. Different liffId: re-issue the view and
+   * go through the ready phase so endpoint/scopes are confirmed
+   * again, carrying every query parameter through
+   * buildLiffIframeUrl; at most MAX_RESTARTS such restarts per
+   * overlay, beyond that an error phase (loop guard). Returns
+   * false when the URL does not resolve to a LIFF launch.
    */
   const handleLiffNavigate = (url: string): boolean => {
     const action = resolveLink(url);
     if (action.kind !== "liff") return false;
-    if (restartingRef.current) return true; // one restart at a time
     const next = action.launch;
-    const sameId = next.liffId === currentLaunchRef.current.liffId;
-    if (sameId) {
-      sameIdRestartsRef.current += 1;
-      if (sameIdRestartsRef.current > MAX_SAME_ID_RESTARTS) {
-        setPhase({
-          name: "error",
-          message:
-            `LIFFアプリが同じアプリ（${next.liffId}）への再起動を` +
-            `${MAX_SAME_ID_RESTARTS}回を超えて繰り返したため、無限ループ防止で停止しました。`,
-        });
-        return true;
-      }
-    } else {
-      sameIdRestartsRef.current = 0;
+    if (next.liffId === currentLaunchRef.current.liffId) {
+      // Self-navigation: event only, feature_token unused.
+      return true;
+    }
+    if (restartingRef.current) return true; // one restart at a time
+    restartsRef.current += 1;
+    if (restartsRef.current > MAX_RESTARTS) {
+      setPhase({
+        name: "error",
+        message:
+          `LIFFアプリの別アプリへの遷移（再起動）が` +
+          `${MAX_RESTARTS}回を超えたため、無限ループ防止で停止しました。`,
+      });
+      return true;
     }
     currentLaunchRef.current = next;
     setCurrentLaunch(next);
@@ -362,11 +371,7 @@ export function LiffOverlay({
         viewRef.current = view;
         const origin = new URL(view.url).origin;
         originRef.current = origin;
-        if (sameId) {
-          await startDisplay(view, origin, next);
-        } else {
-          setPhase({ name: "ready", view, origin });
-        }
+        setPhase({ name: "ready", view, origin });
       } catch (e) {
         if (e instanceof LiffConsentRequiredError) {
           setPhase({ name: "consent", consentUrl: e.consentUrl });
@@ -460,10 +465,10 @@ export function LiffOverlay({
         case "openWindow": {
           const url = typeof data.params?.url === "string" ? data.params.url : "";
           if (/^liff:\/\//i.test(url.trim())) {
-            // Same restart path as an intercepted liff://
-            // navigation; no external-browser confirmation.
-            // Respond before the restart re-renders/unmounts
-            // this iframe.
+            // Same path as an intercepted liff:// navigation
+            // (same liffId ignored, different liffId restarts);
+            // no external-browser confirmation. Respond before a
+            // restart re-renders/unmounts this iframe.
             const handled = handleLiffNavigate(url.trim());
             respond(apiName, callbackId, {}, handled ? undefined : unsupported(apiName));
             return;

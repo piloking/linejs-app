@@ -244,30 +244,56 @@ describe("LiffOverlay", () => {
     expect(hash.get("access_token")).toBe("dummy-access");
   });
 
-  it("liff-navigate same liffId: re-issue + re-display without confirm, params carried", async () => {
+  it("liff-navigate same liffId: ignored, no re-issue, display kept", async () => {
     const { root, issueSpy, registered, dnrRules, iframe, dispatch } =
+      await openExtensionLiff();
+    const srcBefore = iframe()!.src;
+    // Repeated self-navigations (more than the restart cap) are all
+    // ignored: not errors, and not counted toward the loop cap.
+    for (let i = 0; i < 6; i++) {
+      dispatch({
+        source: "linejs-app-liff-bridge",
+        type: "liff-navigate",
+        url: `liff://app/mock-liff-1?feature_token=dummy-carried&foo=bar&i=${i}`,
+      });
+      await flush();
+    }
+    expect(issueSpy).toHaveBeenCalledTimes(1); // initial issue only
+    expect(registered).toHaveLength(1);
+    expect(dnrRules).toHaveLength(1);
+    expect(iframe()).toBeTruthy();
+    expect(iframe()!.src).toBe(srcBefore);
+    expect(root.textContent).not.toContain("スコープ:");
+    expect(root.textContent).not.toContain("無限ループ防止");
+  });
+
+  it("liff-navigate different liffId: ready confirm, all params carried", async () => {
+    const { root, issueSpy, registered, iframe, dispatch } =
       await openExtensionLiff();
     dispatch({
       source: "linejs-app-liff-bridge",
       type: "liff-navigate",
-      url: "liff://app/mock-liff-1?feature_token=dummy-carried&foo=bar&baz=1",
+      url: "liff://app/mock-liff-2?feature_token=dummy-carried&foo=bar&foo=baz&x=1",
     });
     await flush();
 
-    // No ready/confirm phase: iframe is back directly, re-issued once,
-    // bridge + DNR re-registered for the (same) origin.
     expect(issueSpy).toHaveBeenCalledTimes(2);
-    expect(issueSpy).toHaveBeenLastCalledWith("mock-liff-1", undefined);
-    expect(registered).toHaveLength(2);
-    expect(dnrRules).toHaveLength(2);
+    expect(issueSpy).toHaveBeenLastCalledWith("mock-liff-2", undefined);
+    expect(iframe()).toBeNull();
+    expect(root.textContent).toContain("mock-liff-2");
+    expect(root.textContent).toContain("スコープ:");
+    buttonByText(root, "表示する").click();
+    await flush();
     const src = new URL(iframe()!.src);
-    expect(src.pathname).toBe("/liff-app/mock-liff-1");
-    expect(src.searchParams.get("foo")).toBe("bar");
-    expect(src.searchParams.get("baz")).toBe("1");
+    expect(src.pathname).toBe("/liff-app/mock-liff-2");
+    // Every query parameter carried, duplicates included.
+    expect(src.searchParams.getAll("foo")).toEqual(["bar", "baz"]);
+    expect(src.searchParams.get("x")).toBe("1");
     expect(src.searchParams.get("feature_token")).toBe("dummy-carried");
+    // Carried feature_token wins in the hash over the issued one.
     const hash = new URLSearchParams(src.hash.replace(/^#/, ""));
     expect(hash.get("feature_token")).toBe("dummy-carried");
-    expect(root.textContent).not.toContain("スコープ:");
+    expect(registered).toHaveLength(2);
 
     // Bridge calls accept both the carried and the issued token.
     for (const token of ["dummy-carried", "mock-liff-feature-token"]) {
@@ -295,68 +321,88 @@ describe("LiffOverlay", () => {
     expect(JSON.stringify(rejected)).toContain("INVALID_FEATURE_TOKEN");
   });
 
-  it("liff-navigate different liffId: ready confirm before display", async () => {
-    const { root, issueSpy, registered, iframe, dispatch } =
-      await openExtensionLiff();
-    dispatch({
-      source: "linejs-app-liff-bridge",
-      type: "liff-navigate",
-      url: "liff://app/mock-liff-2?x=1",
-    });
-    await flush();
-
-    expect(issueSpy).toHaveBeenLastCalledWith("mock-liff-2", undefined);
-    expect(iframe()).toBeNull();
-    expect(root.textContent).toContain("mock-liff-2");
-    expect(root.textContent).toContain("スコープ:");
-    buttonByText(root, "表示する").click();
-    await flush();
-    const src = new URL(iframe()!.src);
-    expect(src.pathname).toBe("/liff-app/mock-liff-2");
-    expect(src.searchParams.get("x")).toBe("1");
-    expect(registered).toHaveLength(2);
-  });
-
-  it("liff-navigate same liffId loop: capped at 3 restarts, then error", async () => {
+  it("liff-navigate loop: capped at 5 restarts total, then error", async () => {
     const { root, issueSpy, iframe, dispatch } = await openExtensionLiff();
-    for (let i = 0; i < 3; i++) {
+    // Bounce between two apps; each restart needs the ready confirm.
+    // Same-liffId navigations interleaved must not consume the cap.
+    let current = "mock-liff-1";
+    for (let i = 0; i < 5; i++) {
       dispatch({
         source: "linejs-app-liff-bridge",
         type: "liff-navigate",
-        url: `liff://app/mock-liff-1?feature_token=dummy-${i}`,
+        url: `liff://app/${current}?feature_token=dummy-self-${i}`,
       });
       await flush();
       expect(iframe()).toBeTruthy();
+      const next = current === "mock-liff-1" ? "mock-liff-2" : "mock-liff-1";
+      dispatch({
+        source: "linejs-app-liff-bridge",
+        type: "liff-navigate",
+        url: `liff://app/${next}?feature_token=dummy-${i}`,
+      });
+      await flush();
+      expect(iframe()).toBeNull(); // ready confirm
+      buttonByText(root, "表示する").click();
+      await flush();
+      expect(iframe()).toBeTruthy();
+      current = next;
     }
-    expect(issueSpy).toHaveBeenCalledTimes(4); // initial + 3 restarts
+    expect(issueSpy).toHaveBeenCalledTimes(6); // initial + 5 restarts
+    const next = current === "mock-liff-1" ? "mock-liff-2" : "mock-liff-1";
     dispatch({
       source: "linejs-app-liff-bridge",
       type: "liff-navigate",
-      url: "liff://app/mock-liff-1?feature_token=dummy-loop",
+      url: `liff://app/${next}?feature_token=dummy-loop`,
     });
     await flush();
-    expect(issueSpy).toHaveBeenCalledTimes(4); // no 4th re-issue
+    expect(issueSpy).toHaveBeenCalledTimes(6); // no 6th re-issue
     expect(iframe()).toBeNull();
     expect(root.textContent).toContain("無限ループ防止");
-    expect(root.textContent).toContain("3回");
+    expect(root.textContent).toContain("5回");
   });
 
-  it("openWindow with liff:// URL: same restart, no external confirm", async () => {
+  it("openWindow liff:// same liffId: ignored, no external confirm", async () => {
     const { root, issueSpy, iframe, dispatch } = await openExtensionLiff();
+    const srcBefore = iframe()!.src;
     const posted = dispatch({
       source: "linejs-app-liff-bridge",
       type: "call",
       apiName: "openWindow",
       featureToken: "mock-liff-feature-token",
-      callbackId: "cb-open",
+      callbackId: "cb-open-same",
       params: { url: "liff://app/mock-liff-1?feature_token=dummy-open&y=2" },
     });
     await flush();
     expect(root.textContent).not.toContain("外部ページを開こうとしています");
     expect(JSON.stringify(posted)).not.toContain("NOT_SUPPORTED");
     expect(JSON.stringify(posted)).not.toContain("USER_CANCELLED");
+    expect(issueSpy).toHaveBeenCalledTimes(1); // no re-issue
+    expect(iframe()).toBeTruthy();
+    expect(iframe()!.src).toBe(srcBefore);
+  });
+
+  it("openWindow liff:// different liffId: restart via ready confirm", async () => {
+    const { root, issueSpy, iframe, dispatch } = await openExtensionLiff();
+    const posted = dispatch({
+      source: "linejs-app-liff-bridge",
+      type: "call",
+      apiName: "openWindow",
+      featureToken: "mock-liff-feature-token",
+      callbackId: "cb-open-diff",
+      params: { url: "liff://app/mock-liff-2?feature_token=dummy-open&y=2" },
+    });
+    await flush();
+    expect(root.textContent).not.toContain("外部ページを開こうとしています");
+    expect(JSON.stringify(posted)).not.toContain("NOT_SUPPORTED");
+    expect(JSON.stringify(posted)).not.toContain("USER_CANCELLED");
     expect(issueSpy).toHaveBeenCalledTimes(2);
+    expect(issueSpy).toHaveBeenLastCalledWith("mock-liff-2", undefined);
+    expect(iframe()).toBeNull(); // ready confirm first
+    expect(root.textContent).toContain("スコープ:");
+    buttonByText(root, "表示する").click();
+    await flush();
     const src = new URL(iframe()!.src);
+    expect(src.pathname).toBe("/liff-app/mock-liff-2");
     expect(src.searchParams.get("y")).toBe("2");
     expect(new URLSearchParams(src.hash.replace(/^#/, "")).get("feature_token"))
       .toBe("dummy-open");
