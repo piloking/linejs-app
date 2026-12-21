@@ -104,6 +104,28 @@ try {
   check("bubble-own is blob url", applied.bubbleOwn.includes("blob:"), applied.bubbleOwn);
   check("color variables applied", applied.roomBg !== "" && applied.green !== "",
     `--room-bg=${applied.roomBg} --green=${applied.green}`);
+  const railBg = () => page.evaluate(() => {
+    const cs = getComputedStyle(document.querySelector(".rail"));
+    return { image: cs.backgroundImage, color: cs.backgroundColor };
+  });
+  const desktopRail = await railBg();
+  check("desktop vertical nav: solid color, no theme image",
+    desktopRail.image === "none" && desktopRail.color !== "rgba(0, 0, 0, 0)",
+    JSON.stringify(desktopRail));
+  const desktopIcon = await page.evaluate(() => {
+    const el = document.querySelector(".nav-list-item .rail-icon > *");
+    const r = el?.getBoundingClientRect();
+    return r ? { width: r.width, height: r.height } : null;
+  });
+  check("desktop nav icon is 50x50",
+    desktopIcon?.width === 50 && desktopIcon?.height === 50, JSON.stringify(desktopIcon));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await sleep(300);
+  const mobileRail = await railBg();
+  check("mobile horizontal nav: theme image kept",
+    mobileRail.image.includes("blob:"), JSON.stringify(mobileRail));
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await sleep(300);
 
   await page.evaluate(() => { location.hash = "#/chats/c-group-dev"; });
   await page.waitForSelector(".talk-room", { timeout: 15000 });
