@@ -1,18 +1,29 @@
-// LIFF in-app display (extension build) + external fallback
-// (bookmarklet build).
+// LIFF in-app display (host overlay).
 //
 // Flow: user confirms -> backend.issueLiffView (/LIFF1) -> endpoint
-// origin/scopes shown -> user confirms display -> extension requests
-// host permission for the endpoint origin only, registers the
-// window._liff bridge content script (extension/liff-bridge.js, MAIN
-// world) and a tab-scoped declarativeNetRequest rule that strips
-// X-Frame-Options/CSP for that origin's sub_frame loads -> iframe with
-// tokens in the hash (access_token/context_token/feature_token) so the
-// LIFF SDK runs in-client. Bridge calls are answered here; sending
-// fetches from the SDK are held for confirmation by the bridge script.
-// Tokens are never logged or persisted; the LIFF frame cannot reach
-// the linejs-app session token or E2EE keys (cross-origin iframe, no
-// shared storage). One LIFF at a time; closing unregisters everything.
+// origin/scopes shown -> user confirms display -> iframe with tokens
+// in the hash (access_token/context_token/feature_token) so the LIFF
+// SDK runs in-client. The iframe carries allow-same-origin: without
+// it the page gets an opaque origin and its JS dies on
+// localStorage/sessionStorage/cookie access (SecurityError) — the
+// v0.9.10 liff-sample bug, where the page was nested inside the
+// extension panel sandbox (allow-scripts allow-forms only) and
+// inherited that. Extension-requested display (lineext.liff.open)
+// therefore lands here, never in the panel.
+//
+// Extension build additionally requests host permission for the
+// endpoint origin only, registers the window._liff bridge content
+// script (extension/liff-bridge.js, MAIN world) and a tab-scoped
+// declarativeNetRequest rule that strips X-Frame-Options/CSP for
+// that origin's sub_frame loads. Bridge calls are answered here;
+// sending fetches from the SDK are held for confirmation by the
+// bridge script. Non-extension (bookmarklet/web) cannot inject the
+// bridge or strip framing headers, so bridge APIs are unavailable
+// and some endpoints refuse framing; external-browser fallback
+// stays available. Tokens are never logged or persisted; the LIFF
+// frame cannot reach the linejs-app session token or E2EE keys
+// (cross-origin iframe, no shared storage). One LIFF at a time;
+// closing unregisters everything.
 
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import {
@@ -84,22 +95,51 @@ interface ConfirmRequest {
   resolve: (ok: boolean) => void;
 }
 
+export type LiffDisplayForm = "extension" | "web" | "bookmarklet";
+
+/**
+ * Display form: extension build injects the _liff bridge + Line UA
+ * and strips framing headers; plain web page can iframe (allow-
+ * same-origin) but cannot inject, so isInClient stays false and
+ * some apps stop at login; bookmarklet (legy origin) falls back to
+ * external browser explicitly.
+ */
+export function liffDisplayForm(): LiffDisplayForm {
+  if (isExtensionRuntime()) return "extension";
+  try {
+    if (/(^|\.)line-apps\.com$/.test(location.hostname)) return "bookmarklet";
+  } catch { /* ignore */ }
+  return "web";
+}
+
 export function LiffOverlay({
   backend,
   launch,
   chatMid,
   onClose,
   extensionOverride,
+  autoIssue,
 }: {
   backend: LineBackend;
   launch: LiffLaunch;
+  /** Talk/squareChat mid when launched from that talk; undefined
+   * outside a talk = none context (APK majority, LIFF-CONTEXT.md). */
   chatMid?: string;
   onClose: () => void;
   /** Test hook: force extension/bookmarklet form. App never passes it. */
   extensionOverride?: boolean;
+  /** Extension-requested open: approval already happened in the
+   * host, so skip the first confirm and issue immediately. The
+   * endpoint/scopes display confirm still runs. */
+  autoIssue?: boolean;
 }) {
-  const extension = extensionOverride ?? isExtensionRuntime();
-  const [phase, setPhase] = useState<Phase>({ name: "confirm" });
+  const form: LiffDisplayForm = extensionOverride !== undefined
+    ? (extensionOverride ? "extension" : "bookmarklet")
+    : liffDisplayForm();
+  const extension = form === "extension";
+  const [phase, setPhase] = useState<Phase>(
+    autoIssue && form !== "bookmarklet" ? { name: "issuing" } : { name: "confirm" },
+  );
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [scanReq, setScanReq] = useState<{
     resolve: (value: string | null) => void;
@@ -153,10 +193,31 @@ export function LiffOverlay({
     }
   };
 
+  const autoIssuedRef = useRef(false);
+  useEffect(() => {
+    if (!autoIssue || form === "bookmarklet" || autoIssuedRef.current) return;
+    autoIssuedRef.current = true;
+    void issue();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoIssue]);
+
   const startDisplay = async (view: LiffViewDto, origin: string) => {
     setPhase({ name: "starting", view, origin });
     const chrome = chromeLike();
     try {
+      if (!extension) {
+        // Bookmarklet/web: no bridge injection or framing-header
+        // stripping, but the iframe itself (allow-same-origin) lets
+        // the page JS/storage run. Framing-refusing endpoints stay
+        // blank; the error phase's external fallback covers that.
+        setPhase({
+          name: "open",
+          view,
+          origin,
+          iframeUrl: buildLiffIframeUrl(view, launch),
+        });
+        return;
+      }
       const pattern = `${origin}/*`;
       const already = await chrome?.permissions?.contains?.({ origins: [pattern] })
         .catch(() => false);
@@ -345,25 +406,24 @@ export function LiffOverlay({
 
         {phase.name === "confirm" && (
           <div class="liff-body">
-            {extension ? (
+            {form === "bookmarklet" ? (
               <p>
-                LIFFアプリ（{launch.liffId}）を拡張版の内蔵表示で開きます。
-                トークン発行（issueLiffView）後、エンドポイントとスコープを
-                確認してから表示します。
+                ブックマークレット版ではLIFFの内蔵表示はできません
+                （ブリッジ注入とLine UA付与が不可のため、isInClientが
+                falseになりログイン画面で止まるアプリがあります）。
+                外部ブラウザモードで開くか、Chrome拡張版を使ってください。
               </p>
             ) : (
               <p>
-                ブックマークレット版ではLIFFの内蔵表示はできません
-                （別オリジンへのブリッジ注入が不可のため）。
-                外部ブラウザモードで開くか、Chrome拡張版を使ってください。
+                LIFFアプリ（{launch.liffId}）を内蔵表示で開きます。
+                トークン発行（issueLiffView）後、エンドポイントとスコープを
+                確認してから表示します。
+                {form === "web" &&
+                  "この形態ではブリッジ注入とLine UA付与ができないため、isInClientはfalseになり、一部アプリはログイン画面で止まります。実機相当の表示はChrome拡張版を使ってください。"}
               </p>
             )}
             <div class="liff-actions">
-              {extension ? (
-                <button type="button" class="btn btn-primary" onClick={() => void issue()}>
-                  トークンを発行する
-                </button>
-              ) : (
+              {form === "bookmarklet" ? (
                 <button
                   type="button"
                   class="btn btn-primary"
@@ -371,6 +431,21 @@ export function LiffOverlay({
                 >
                   外部ブラウザで開く
                 </button>
+              ) : (
+                <>
+                  <button type="button" class="btn btn-primary" onClick={() => void issue()}>
+                    トークンを発行する
+                  </button>
+                  {form === "web" && (
+                    <button
+                      type="button"
+                      class="btn"
+                      onClick={() => window.open(externalUrl, "_blank", "noopener,noreferrer")}
+                    >
+                      外部ブラウザで開く
+                    </button>
+                  )}
+                </>
               )}
               <button type="button" class="btn" onClick={close}>{tt("common.btn.cancel", "キャンセル")}</button>
             </div>
@@ -386,10 +461,10 @@ export function LiffOverlay({
             <p>エンドポイント: {phase.origin}</p>
             <p>スコープ: {phase.view.scopes.join(", ") || "（なし）"}</p>
             <p class="muted">
-              表示時にこのオリジンへのホスト権限（ブリッジ注入と
-              iframe埋め込みヘッダ除去のため）をChromeに確認します。
+              {extension
+                ? "表示時にこのオリジンへのホスト権限（ブリッジ注入とiframe埋め込みヘッダ除去のため）をChromeに確認します。メッセージ送信は都度確認します。"
+                : "ブリッジ注入と埋め込みヘッダ除去はできないため、一部機能・一部アプリは表示できません。"}
               LIFFアプリからlinejs-app本体のトークンやE2EE鍵には触れません。
-              メッセージ送信は都度確認します。
             </p>
             <div class="liff-actions">
               <button

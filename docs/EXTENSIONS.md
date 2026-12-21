@@ -180,6 +180,15 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 `lineext.ready()` で初期化完了（manifest/options）を待てる。
 `lineext.manifest` / `lineext.options` は初期化後に参照可能。
 
+型定義: `types/lineext.d.ts`（Pages配信:
+https://piloking.github.io/linejs-app/lineext.d.ts ）。
+manifest/options、talk/square/note/ui/storage/liff等の全API、
+イベント封筒、ボタンlocation、hookを含む。JS+JSDocでは
+`/// <reference path="./lineext.d.ts" />` で参照する。
+LINEオブジェクト（Message等）は `@evex-dev/linejs-types` の形で、
+d.ts自体は同パッケージに依存せず構造的に宣言する（保証フィールド+
+index signature）。完全な形が要る場合は同パッケージを入れてキャストする。
+
 データ形式の原則（2026-12-20 ユーザー指示）:
 イベントも API 応答も host 側で正規化するが、渡すデータの型は
 可能な限り `@evex-dev/linejs-types` の型定義を使う。
@@ -336,11 +345,31 @@ const token = await lineext.liff.requestToken({
 //     chatMid?, squareChatMid?, liffId},  // getContext()相当JSON
 //   contextToken?(要求時のみ), endpointUrl, appName, channelId}
 // featureToken は渡さない。
-// endpointUrl + hash（access_token/context_token/id_token）を
-// パネル内iframeに表示すれば実LIFFページを開ける（liff-sampleの
-// 「LIFFページを表示」）。liff宣言のある拡張のパネルCSPだけ
-// frame-src https:（+localhost http、mock用）を許可する。
-// フレーミングヘッダで拒否されるページは表示できない。
+
+// LIFFページ表示（liff.token）。本体側オーバーレイで表示する。
+// パネル内iframeに実LIFFページを入れ子表示してはいけない:
+// パネルはsandbox（allow-scripts allow-forms、allow-same-origin
+// なし）で、入れ子ページが不透明オリジンを継承し、
+// localStorage/sessionStorage/cookieアクセスがSecurityErrorに
+// なってページJSが死ぬ（v0.9.10 liff-sampleの実機バグ）。
+// 本体オーバーレイのiframeはallow-same-origin付きで、拡張版は
+// window._liffブリッジ注入（MAIN world・document_start、
+// navigator.userAgentに「 Line/26.20.0 LIFF」付与。isInClientは
+// UA判定で、通常Chrome UAではhashにtokenがあってもfalse）+
+// フレーミングヘッダ除去も行う。hashにはaccess/context/id/
+// feature_token全て付く（feature_tokenが無いとブリッジAPIが
+// 例外になり初回initも失敗し得る）。contextはトーク内=chat、
+// オープンチャット内=squareChat、それ以外=none。ブックマーク
+// レット版はブリッジ注入不可のため外部ブラウザへフォール
+// バック明示、通常ウェブ版はiframe表示するがisInClient=false
+// で一部アプリはログイン画面で止まる旨を表示する。
+// 承認はrequestTokenと同じくidごと。トークンは拡張に渡らない。
+const opened = await lineext.liff.open({
+  liffId: "1656508316-k7jNojXm",      // 省略可（宣言が1件のとき）
+  scopes: ["profile", "openid"],
+  context: { chatMid },               // or { squareChatMid }
+});
+// opened: {liffId, opened: true}
 ```
 
 ## 5. 同梱拡張
@@ -364,7 +393,7 @@ const token = await lineext.liff.requestToken({
 | Markdown有効化 | `markdown`（Worker） | ui.render | 描画は host 側サブセット |
 | midコピー / midでユーザー検索 | `mid-tools`（panel） | ui.button, ui.panel, clipboard.write, friends.read, ui.toast | 検索は友だち+自分のみ |
 | 生thriftデータ表示 | `raw-thrift`（panel） | ui.button, ui.panel, debug.raw, clipboard.write, ui.toast | 全locationの追加メニューから起動。JSONツリー・検索・コピー・DL、binary hex/base64切替 |
-| LIFFトークン サンプル | `liff-sample`（panel） | ui.panel, ui.customTab, liff.token, ui.toast | カスタムタブ実演込み。liffId指定可（既定1656508316-k7jNojXm、`"*"`宣言でidごと実行時承認）、hashつきiframe表示 |
+| LIFFトークン サンプル | `liff-sample`（panel） | ui.panel, ui.customTab, liff.token, ui.toast | カスタムタブ実演込み。liffId指定可（既定1656508316-k7jNojXm、`"*"`宣言でidごと実行時承認）、実ページは本体オーバーレイ表示（lineext.liff.open） |
 
 ## 6. スマホUI
 

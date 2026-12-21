@@ -384,7 +384,9 @@ try {
     await tab.click();
     const text = await waitPanel("liff-sample", /LIFFトークン サンプル/);
     assert(text.includes("トークンを要求"), "request button missing");
-    assert(text.includes("1656508316-k7jNojXm"), "real liffId not shown");
+    const frame0 = page.frameLocator('.ext-panel[data-ext-id="liff-sample"] iframe');
+    assert((await frame0.locator("#liffId").inputValue()) === "1656508316-k7jNojXm",
+      "real liffId not shown");
     return "panel visible";
   });
   await attempt("liff-sample", "panel トークンを要求 -> approval -> token JSON", async () => {
@@ -514,8 +516,10 @@ try {
       `${b.textContent.trim()}<${b.title || ""}>`));
   console.log("chatHeader buttons:", headerBtns.join(" | "));
 
-  await attempt("read-users", "chatHeader 既読 -> panel", async () => {
-    await clickExact(".room-actions", "既読", "既読ユーザーの表示");
+  await attempt("read-users", "chatMenu 既読 -> panel (⋯ menu)", async () => {
+    await page.locator('button[aria-label="その他の操作"]').first().click();
+    await page.waitForSelector(".room-header-menu", { timeout: 8000 });
+    await clickExact(".room-header-menu", "既読", "既読ユーザーの表示");
     const text = await waitPanel("read-users", /既読/);
     return text.replace(/\s+/g, " ").slice(0, 160);
   });
@@ -545,13 +549,8 @@ try {
   });
   await closePanel("mid-tools");
 
-  await attempt("raw-thrift", "chatHeader 生データ", async () => {
-    await clickExact(".room-actions", "生データ", "生thriftデータ表示");
-    const text = await waitPanel("raw-thrift", /chat c-group-dev/);
-    return text.replace(/\s+/g, " ").slice(0, 140);
-  });
-  await closePanel("raw-thrift");
-
+  // 生データ/既読 are ⋯-menu only (v0.9.11 dedupe); chatMenu
+  // 生データ is covered by the loop below.
   for (const [label, kind] of [["生データ", "chatMenu"], ["グループ生データ", "groupMenu"]]) {
     await attempt("raw-thrift", `${kind} ${label} (その他の操作 menu)`, async () => {
       await page.locator('button[aria-label="その他の操作"]').first().click();

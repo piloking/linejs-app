@@ -90,7 +90,7 @@ export function App({ backend }: { backend: LineBackend }) {
   const [hiddenTabs, setHiddenTabs] = useState<Set<string>>(new Set());
   const [ownProfileOpen, setOwnProfileOpen] = useState(false);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
-  const [liffLaunch, setLiffLaunch] = useState<{ launch: LiffLaunch; chatMid?: string; seq: number } | null>(null);
+  const [liffLaunch, setLiffLaunch] = useState<{ launch: LiffLaunch; chatMid?: string; seq: number; autoIssue?: boolean } | null>(null);
   const [inviteLaunch, setInviteLaunch] = useState<{ launch: InviteLaunch; seq: number } | null>(null);
   const [nameOverrides, setNameOverrides] = useState<Map<string, string>>(new Map());
   const panelContainerRef = useRef<HTMLDivElement>(null);
@@ -272,6 +272,15 @@ export function App({ backend }: { backend: LineBackend }) {
         confirmLiff: (input) =>
           new Promise((resolve) => { setLiffRemember(false); setLiffReq({ input, resolve }); }),
         openExternal: (url) => { window.open(url, "_blank", "noopener,noreferrer"); },
+        // lineext.liff.open: host overlay display (panel-nested
+        // iframe would inherit the opaque-origin sandbox and the
+        // LIFF page JS would die on storage access).
+        openLiff: ({ liffId, contextMid }) => setLiffLaunch({
+          launch: { liffId },
+          chatMid: contextMid,
+          seq: Date.now(),
+          autoIssue: true,
+        }),
         openPanel: (extId) => setPanelVisible(panelContainerRef.current, extId),
         closePanel: () => setPanelVisible(panelContainerRef.current, null),
         applyTheme: (extId, variables) => {
@@ -753,7 +762,7 @@ export function App({ backend }: { backend: LineBackend }) {
       )}
       {liffReq && (
         <PopupShell
-          title="LIFFトークンの要求"
+          title={liffReq.input.purpose === "open" ? "LIFFページの表示" : "LIFFトークンの要求"}
           onClose={() => { liffReq.resolve({ approved: false, remember: false }); setLiffReq(null); }}
           footer={(
             <>
@@ -764,25 +773,37 @@ export function App({ backend }: { backend: LineBackend }) {
               </button>
               <button type="button" class="btn btn-primary ext-touch-btn button-confirm"
                 onClick={() => { liffReq.resolve({ approved: true, remember: liffRemember }); setLiffReq(null); }}>
-                承認して渡す
+                {liffReq.input.purpose === "open" ? "承認して表示" : "承認して渡す"}
               </button>
             </>
           )}
         >
-          <p>拡張機能「<strong>{liffReq.input.extName}</strong>」がLIFFトークンを要求しています（{liffReq.input.runtimeLabel}）。</p>
+          <p>拡張機能「<strong>{liffReq.input.extName}</strong>」が{liffReq.input.purpose === "open" ? "LIFFページの表示" : "LIFFトークン"}を要求しています（{liffReq.input.runtimeLabel}）。</p>
           <dl class="profile-meta">
             <dt>liffId</dt><dd class="mono">{liffReq.input.liffId}</dd>
             <dt>スコープ</dt>
             <dd>{liffReq.input.scopes.map((sc) => `${sc}（${LIFF_SCOPE_DESCRIPTIONS[sc] ?? sc}）`).join("、")}</dd>
             <dt>文脈</dt>
             <dd>{liffReq.input.contextMid ? `${liffReq.input.contextKind} ${liffReq.input.contextMid}` : tt("square.create.default.category", "なし")}</dd>
-            <dt>渡す情報</dt>
-            <dd>
-              accessToken{liffReq.input.scopes.includes("openid") ? "、idToken" : ""}、
-              context JSON（type / viewType / userId / トークID等）
-              {liffReq.input.includeContextToken ? "、contextToken生文字列" : ""}
-              。featureTokenは渡しません。トークンは保存・ログ記録されません。
-            </dd>
+            {liffReq.input.purpose === "open" ? (
+              <>
+                <dt>表示方法</dt>
+                <dd>
+                  本体側オーバーレイで表示します。トークンは拡張機能に渡しません。
+                  トークンは保存・ログ記録されません。
+                </dd>
+              </>
+            ) : (
+              <>
+                <dt>渡す情報</dt>
+                <dd>
+                  accessToken{liffReq.input.scopes.includes("openid") ? "、idToken" : ""}、
+                  context JSON（type / viewType / userId / トークID等）
+                  {liffReq.input.includeContextToken ? "、contextToken生文字列" : ""}
+                  。featureTokenは渡しません。トークンは保存・ログ記録されません。
+                </dd>
+              </>
+            )}
           </dl>
           <label class="check-row">
             <input type="checkbox" checked={liffRemember} aria-label="次回から確認しない"
@@ -1169,6 +1190,7 @@ export function App({ backend }: { backend: LineBackend }) {
           backend={backend}
           launch={liffLaunch.launch}
           chatMid={liffLaunch.chatMid}
+          autoIssue={liffLaunch.autoIssue}
           onClose={() => setLiffLaunch(null)}
         />
       )}

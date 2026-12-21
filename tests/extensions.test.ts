@@ -520,7 +520,7 @@ describe("panel html", () => {
     expect(html).not.toContain("frame-src");
   });
 
-  it("allows frame-src only for LIFF-declaring panels (liff-sample iframe)", async () => {
+  it("panels stay frameless even for LIFF-declaring extensions (host overlay display)", async () => {
     const bundled = BUNDLED_EXTENSIONS.find((b) => b.id === "liff-sample")!;
     const files = await readZip(bundled.buildZip());
     const record = {
@@ -528,9 +528,12 @@ describe("panel html", () => {
       enabled: true, options: {}, installedAt: 0, updatedAt: 0, order: 0,
     } satisfies InstalledExtension;
     const html = buildPanelHtml(record);
-    expect(html).toContain("frame-src https: http://127.0.0.1:* http://localhost:*");
+    // No frame-src: LIFF pages nested in the panel sandbox inherit
+    // the opaque origin and their JS dies on storage access.
+    // Display goes through lineext.liff.open (host overlay).
+    expect(html).not.toContain("frame-src");
     expect(html).toContain("connect-src 'none'");
-    expect(html).toContain('id="liffFrame"');
+    expect(html).not.toContain('id="liffFrame"');
     expect(html).toContain("LIFFページを表示");
     // liffId input defaults to the sample id; manifest declares "*"
     // (any id, per-request approval).

@@ -2,8 +2,8 @@
   "manifestVersion": 1,
   "id": "liff-sample",
   "name": "LIFFトークン サンプル",
-  "version": "1.0.4",
-  "description": "liff.token権限とカスタムタブ（ui.customTab）のサンプル。liffIdを指定して（既定1656508316-k7jNojXm）トークン+context JSONを要求し、hashつきエンドポイントURLをパネル内iframeで表示します。指定idごとに実行時承認",
+  "version": "1.0.5",
+  "description": "liff.token権限とカスタムタブ（ui.customTab）のサンプル。liffIdを指定して（既定1656508316-k7jNojXm）トークン+context JSONを要求し、実ページは本体側オーバーレイで表示します（lineext.liff.open）。指定idごとに実行時承認",
   "author": "piloking",
   "ui": {
     "panel": {

@@ -1,6 +1,12 @@
 // LIFF native bridge injected into the LIFF endpoint iframe (MAIN world,
-// document_start) by the extension build only. Reproduces the
-// window._liff surface the LIFF SDK expects (LIFF-SDK.md survey):
+// document_start) by the extension build only. Also appends
+// " Line/26.20.0 LIFF" to navigator.userAgent before the SDK loads:
+// isInClient/getLineVersion are UA判定 (LIFF-SDK.md §7) and stay
+// false/null on a plain Chrome UA even with hash tokens. Spoofing
+// the UA makes the _liff bridge mandatory (SDK init waits for the
+// ready event, no timeout), which this script provides below.
+// Reproduces the window._liff surface the LIFF SDK expects
+// (LIFF-SDK.md survey):
 //   window._liff.postMessage(apiName, featureToken, callbackId, paramsJSON)
 //   -> host answers with a same-named event, detail={callbackId,data|error}
 // Calls are relayed to the parent app page via postMessage; the parent
@@ -10,6 +16,15 @@
 // user confirmation in the parent before they proceed.
 (() => {
   if (window._liff && window._liff.__linejsAppBridge) return;
+  try {
+    const ua = navigator.userAgent;
+    if (!/Line\/\d+\.\d+\.\d+ LIFF/.test(ua)) {
+      Object.defineProperty(navigator, "userAgent", {
+        get: () => `${ua} Line/26.20.0 LIFF`,
+        configurable: true,
+      });
+    }
+  } catch { /* UA stays plain; isInClient remains false */ }
   const FEATURES = ["closeWindow", "openWindow", "scanCode", "scanCodeV2"];
   let confirmSeq = 0;
   const confirmWaiters = new Map();

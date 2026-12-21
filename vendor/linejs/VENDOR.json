@@ -1,7 +1,7 @@
 {
   "repo": "https://github.com/piloking/linejs",
   "branch": "browser-standard",
-  "commit": "dd158a729d4ec3b5a3eb98e8539bb58ae207fe0f",
+  "commit": "4179b895671eea0ca0da0d5ef7c99543ed69910e",
   "paths": [
     "packages/linejs/base",
     "packages/types/line_types.ts",

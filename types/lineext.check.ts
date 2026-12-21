@@ -1,0 +1,63 @@
+// Compile-time usage check for lineext.d.ts (not shipped in the app).
+// Included in tsconfig so `npm run typecheck` verifies the public
+// extension API types against representative call sites.
+
+const manifest: LineExt.Manifest = {
+  manifestVersion: 1,
+  id: "sample",
+  name: "sample",
+  version: "1.0.0",
+  ui: {
+    panel: { entry: "panel.html", title: "sample" },
+    buttons: [{ id: "b", location: "chatMenu", label: "x" }],
+    customTabs: [{ id: "t", label: "T" }],
+  },
+  scopes: ["talk.read", "liff.token"],
+  liff: { apps: [{ liffId: "*", scopes: ["profile", "openid"] }] },
+  options: { flag: { type: "boolean", label: "flag", default: true } },
+};
+void manifest;
+
+async function check(): Promise<void> {
+  const { options } = await lineext.ready();
+  void options;
+  const me = await lineext.profile.me();
+  void me.displayName;
+  const page = await lineext.talk.listMessages("c1");
+  void page.messages[0]?.text;
+  await lineext.talk.sendText("c1", "hi", { replyToId: "1" });
+  await lineext.square.sendText("m1", "hi");
+  const notes = await lineext.note.list({ kind: "group", chatMid: "c1" });
+  void notes[0]?.comments;
+  await lineext.storage.set("k", { a: 1 });
+  const value = await lineext.storage.get<{ a: number }>("k");
+  void value?.a;
+  const ok: boolean = await lineext.ui.confirm({ title: "t" });
+  void ok;
+  const res = await lineext.network.fetch("https://example.com/");
+  void res.bodyText;
+  const token = await lineext.liff.requestToken({
+    liffId: "1656508316-k7jNojXm",
+    scopes: ["profile"],
+  });
+  void token.context.type;
+  const opened = await lineext.liff.open({ liffId: "1656508316-k7jNojXm" });
+  void opened.opened;
+  const raw = await lineext.debug.getRaw({ kind: "chat", chatMid: "c1" });
+  void raw;
+  const logs = await lineext.debug.getLogs(10);
+  void logs[0]?.level;
+
+  lineext.on("message.received", (payload) => {
+    void payload.message.text;
+  });
+  lineext.on("button.clicked", (payload) => {
+    void payload.context.location;
+  });
+  lineext.hook("beforeSend", (payload) => {
+    if (payload.text === "x") return { action: "cancel" };
+    return { action: "allow" };
+  });
+  lineext.hook("renderMessage", () => ({ badges: ["b"] }));
+}
+void check;

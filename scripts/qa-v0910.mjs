@@ -222,7 +222,9 @@ try {
   await page.locator(".popup button", { hasText: /閉じる|キャンセル/ }).last().click();
   await sleep(500);
 
-  // ---- liff-sample: install, open panel, iframe display ----
+  // ---- liff-sample: install, open panel, host overlay display ----
+  // v0.9.11: display moved from panel-nested iframe (opaque origin,
+  // storage SecurityError) to host overlay via lineext.liff.open.
   await page.evaluate(() => { location.hash = "#/settings/extensions"; });
   await page.waitForSelector(".ext-page", { timeout: 15000 });
   const section = page.locator("details.ext-section", {
@@ -242,43 +244,52 @@ try {
   check("liff-sample: liffId input defaults to the sample id",
     (await frame.locator("#liffId").inputValue()) === "1656508316-k7jNojXm");
   await frame.locator("#open").click();
-  await page.waitForSelector("text=承認して渡す", { timeout: 10000 });
-  await page.locator("button", { hasText: "承認して渡す" }).click();
+  await page.waitForSelector("text=承認して表示", { timeout: 10000 });
+  await page.locator("button", { hasText: "承認して表示" }).click();
+  await page.waitForSelector(".liff-overlay button.btn-primary", { timeout: 15000 });
+  await page.locator(".liff-overlay button.btn-primary").first().click();
   const iframeSrc = await waitFor(async () => {
-    const src = await frame.locator("#liffFrame").getAttribute("src").catch(() => null);
+    const src = await page.locator(".liff-frame").getAttribute("src").catch(() => null);
     return Boolean(src && src.includes("/liff-app/1656508316-k7jNojXm"));
   }).then(async (ok) => ok
-    ? frame.locator("#liffFrame").getAttribute("src")
+    ? page.locator(".liff-frame").getAttribute("src")
     : null);
-  check("liff-sample: iframe src is endpoint URL", Boolean(iframeSrc),
-    (iframeSrc ?? "none").replace(/access_token=[^&]+/, "access_token=***"));
+  check("liff-sample: host overlay iframe src is endpoint URL", Boolean(iframeSrc),
+    (iframeSrc ?? "none").replace(/(access_token|context_token|id_token)=[^&]+/g, "$1=<redacted>"));
   check("liff-sample: iframe hash carries access_token",
-    Boolean(iframeSrc && /#access_token=mock-liff-access-/.test(iframeSrc)));
+    Boolean(iframeSrc && iframeSrc.includes("#access_token=")));
   check("liff-sample: iframe hash carries context_token",
     Boolean(iframeSrc && iframeSrc.includes("context_token=")));
-  // The mock LIFF page itself renders inside the nested iframe.
-  const liffFrame = page.frameLocator(
-    '.ext-panel[data-ext-id="liff-sample"] iframe',
-  ).frameLocator("#liffFrame");
-  check("liff-sample: mock LIFF page rendered in iframe",
+  const liffFrame = page.frameLocator(".liff-frame");
+  check("liff-sample: mock LIFF page rendered in overlay iframe",
     await waitFor(async () =>
       (await liffFrame.locator("body").innerText({ timeout: 1000 }).catch(() => ""))
-        .length > 0, 10000));
+        .includes("モックLIFFアプリ"), 10000));
+  check("liff-sample: storage probe ok",
+    await waitFor(async () =>
+      (await liffFrame.locator("#storage").innerText({ timeout: 1000 }).catch(() => ""))
+        === "storage: ok", 10000));
+  await page.locator(".liff-overlay .liff-header button").first().click();
+  await sleep(500);
 
-  // Specified liffId: issued for that id, approval again per id.
+  // Specified liffId: approval again per id, overlay uses that id.
   await frame.locator("#liffId").fill("1234567890-AbCdEfGh");
   await frame.locator("#open").click();
-  await page.waitForSelector("text=承認して渡す", { timeout: 10000 });
+  await page.waitForSelector("text=承認して表示", { timeout: 10000 });
   check("liff-sample: approval dialog shows the specified liffId",
     (await page.locator("body").innerText()).includes("1234567890-AbCdEfGh"));
-  await page.locator("button", { hasText: "承認して渡す" }).click();
-  check("liff-sample: iframe src uses the specified liffId",
+  await page.locator("button", { hasText: "承認して表示" }).click();
+  await page.waitForSelector(".liff-overlay button.btn-primary", { timeout: 15000 });
+  await page.locator(".liff-overlay button.btn-primary").first().click();
+  check("liff-sample: overlay iframe src uses the specified liffId",
     await waitFor(async () => {
-      const src = await frame.locator("#liffFrame")
+      const src = await page.locator(".liff-frame")
         .getAttribute("src").catch(() => null);
       return Boolean(src && src.includes("/liff-app/1234567890-AbCdEfGh") &&
         src.includes("#access_token="));
     }, 10000));
+  await page.locator(".liff-overlay .liff-header button").first().click();
+  await sleep(500);
 
   check("no page errors", errors.length === 0, errors.join(" | "));
 } finally {

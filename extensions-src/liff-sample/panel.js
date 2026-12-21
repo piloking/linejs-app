@@ -51,22 +51,26 @@ document.getElementById("request").addEventListener("click", async () => {
 
 document.getElementById("open").addEventListener("click", async () => {
   const result = document.getElementById("result");
-  const frame = document.getElementById("liffFrame");
   result.textContent = "要求中...";
   try {
-    // Display needs the contextToken in the hash (LIFF SDK in-client
-    // hand-off), so always request it here; the approval dialog
-    // discloses that.
-    const token = await requestToken(true);
-    const url = new URL(token.endpointUrl);
-    const hash = new URLSearchParams();
-    hash.set("access_token", token.accessToken);
-    if (token.contextToken) hash.set("context_token", token.contextToken);
-    if (token.idToken) hash.set("id_token", token.idToken);
-    url.hash = hash.toString();
-    frame.hidden = false;
-    frame.src = url.toString();
-    showToken(token);
+    // Display goes through the host overlay (lineext.liff.open).
+    // Nesting the LIFF page in this panel iframe breaks it: the
+    // panel sandbox lacks allow-same-origin, so the nested page
+    // gets an opaque origin and its JS dies on storage access.
+    // The host issues its own token; none is returned here.
+    const chatMid = document.getElementById("chatMid").value.trim();
+    const context = chatMid
+      ? (chatMid.startsWith("m") || chatMid.startsWith("t")
+          ? { squareChatMid: chatMid } : { chatMid })
+      : undefined;
+    const liffId = document.getElementById("liffId").value.trim();
+    if (!liffId) throw new Error("liffIdを入力してください");
+    const opened = await lineext.liff.open({
+      liffId,
+      scopes: ["profile", "openid"],
+      context,
+    });
+    result.textContent = JSON.stringify(opened, null, 2);
   } catch (e) {
     result.textContent = "表示できませんでした: " + e.message;
   }

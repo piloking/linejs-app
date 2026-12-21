@@ -207,6 +207,15 @@ export const SDK_SOURCE = `
       // Resolves {liffId, accessToken, idToken?, scopes, context, ...}
       // where context is LIFF SDK getContext()-shaped JSON.
       requestToken: (options) => call("liff.requestToken", options || {}),
+      // Show the LIFF page in the host overlay (liff.token scope,
+      // same declaration + per-id approval). Display must not happen
+      // in a panel-nested iframe: the panel sandbox lacks
+      // allow-same-origin, so the nested page gets an opaque origin
+      // and its JS dies on storage/cookie access. The host overlay
+      // issues its own token; none is returned here.
+      // options: {liffId?, scopes?, context?: {chatMid?, squareChatMid?}}
+      // Resolves {liffId, opened: true}.
+      open: (options) => call("liff.open", options || {}),
     },
   };
 })();

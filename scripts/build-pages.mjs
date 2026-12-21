@@ -59,6 +59,9 @@ copyFileSync(bundleSrc, join(outDir, bundleName));
 // release only has to overwrite it for registered bookmarklets to pick
 // up the new version (the loader cache-busts per click).
 copyFileSync(bundleSrc, join(outDir, "linejs-app.js"));
+// Extension API type definitions (types/lineext.d.ts).
+copyFileSync(join(repoRoot, "types", "lineext.d.ts"), join(outDir, "lineext.d.ts"));
+console.log("copied lineext.d.ts (extension API types)");
 console.log("copied linejs-app.js (fixed-name latest bundle)");
 
 // CRX + extension zip downloads. Require them so the landing page

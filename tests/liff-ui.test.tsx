@@ -82,6 +82,7 @@ describe("LiffOverlay", () => {
     expect(iframe).toBeTruthy();
     expect(iframe.src).toContain("/liff-app/mock-liff-1#");
     expect(iframe.src).toContain("access_token=mock-liff-access-mock-liff-1");
+    expect(iframe.src).toContain("feature_token=mock-liff-feature-token");
     expect(registered).toHaveLength(1);
     expect(JSON.stringify(registered[0])).toContain("liff-bridge.js");
     expect(JSON.stringify(dnrRules)).toContain("x-frame-options");

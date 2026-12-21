@@ -54,6 +54,9 @@ export interface LiffApprovalInput {
   contextKind?: string;
   includeContextToken: boolean;
   runtimeLabel: string;
+  /** "token": hand tokens to the extension. "open": host overlay
+   * display only; tokens never reach the extension. */
+  purpose: "token" | "open";
 }
 
 export interface HostUi {
@@ -63,6 +66,9 @@ export interface HostUi {
   confirmLiff?(input: LiffApprovalInput): Promise<{ approved: boolean; remember: boolean }>;
   /** Open an external URL (LIFF consent page) after user approval. */
   openExternal?(url: string): void;
+  /** Show the LIFF page in the host overlay (liff.open). The overlay
+   * issues its own token; nothing is handed to the extension. */
+  openLiff?(input: { liffId: string; contextMid?: string }): void;
   openPanel(extId: string): void;
   closePanel(extId: string): void;
   applyTheme(extId: string, variables: Record<string, string> | null): void;
@@ -166,6 +172,7 @@ const METHOD_SCOPES: Record<string, Scope | null> = {
   "debug.getRaw": "debug.raw",
   "debug.getLogs": "debug.logs",
   "liff.requestToken": "liff.token",
+  "liff.open": "liff.token",
   "ui.addTab": "ui.customTab",
   "ui.removeTab": "ui.customTab",
   "ui.setTabBadge": "ui.customTab",
@@ -819,6 +826,7 @@ export class ExtensionHost {
         return logStore.entries().slice(-limit);
       }
       case "liff.requestToken": return this.#requestLiffToken(record, p);
+      case "liff.open": return this.#openLiff(record, p);
       default: throw new Error(`unknown method: ${method}`);
     }
   }
@@ -873,10 +881,23 @@ export class ExtensionHost {
     }
   }
 
-  async #requestLiffToken(
+  /**
+   * Validate a LIFF request against the manifest declaration and run
+   * the per-id runtime approval (remembered grants skip the dialog).
+   * Shared by liff.requestToken (tokens to the extension) and
+   * liff.open (host overlay display; tokens stay in the host).
+   */
+  async #approveLiff(
     record: InstalledExtension,
     p: Record<string, unknown>,
-  ): Promise<unknown> {
+    purpose: "token" | "open",
+  ): Promise<{
+    liffId: string;
+    requestedScopes: string[];
+    contextReq: LiffContextRequest;
+    contextMid?: string;
+    includeContextToken: boolean;
+  }> {
     const apps = record.manifest.liff?.apps ?? [];
     // "*" declaration: any liffId, scopes capped by the declaration;
     // the actual id goes through the per-request approval below.
@@ -908,7 +929,7 @@ export class ExtensionHost {
     if (contextMid !== undefined && !/^[ucrmt][A-Za-z0-9_-]{2,127}$/.test(contextMid)) {
       throw new Error(`invalid context mid: ${contextMid}`);
     }
-    const includeContextToken = p.includeContextToken === true;
+    const includeContextToken = purpose === "open" || p.includeContextToken === true;
     const contextKind = !contextMid ? undefined
       : contextMid.startsWith("u") ? "1:1トーク"
       : contextMid.startsWith("c") ? "グループ"
@@ -924,6 +945,7 @@ export class ExtensionHost {
         contextKind,
         includeContextToken,
         runtimeLabel: this.#runtimeLabel,
+        purpose,
       };
       let approved = false;
       let remember = false;
@@ -932,20 +954,24 @@ export class ExtensionHost {
       } else {
         approved = await this.#ui.confirm(
           {
-            title: "LIFFトークンの要求",
+            title: purpose === "open" ? "LIFFページの表示" : "LIFFトークンの要求",
             body: [
-              `拡張機能「${record.manifest.name}」がLIFFトークンを要求しています。`,
+              purpose === "open"
+                ? `拡張機能「${record.manifest.name}」がLIFFページの表示を要求しています。表示は本体側オーバーレイで行い、トークンは拡張機能に渡しません。`
+                : `拡張機能「${record.manifest.name}」がLIFFトークンを要求しています。`,
               `liffId: ${liffId}`,
               `スコープ: ${requestedScopes.map((sc) => `${sc}（${LIFF_SCOPE_DESCRIPTIONS[sc] ?? sc}）`).join(", ")}`,
               contextMid ? `文脈: ${contextKind} ${contextMid}` : "文脈: なし",
-              `渡す情報: accessToken${requestedScopes.includes("openid") ? "、idToken" : ""}、context JSON（type/userId/トークID等）${includeContextToken ? "、contextToken生文字列" : ""}`,
+              ...(purpose === "open" ? [] : [
+                `渡す情報: accessToken${requestedScopes.includes("openid") ? "、idToken" : ""}、context JSON（type/userId/トークID等）${includeContextToken ? "、contextToken生文字列" : ""}`,
+              ]),
               `実行形態: ${this.#runtimeLabel}`,
             ].join("\n"),
           },
           record.manifest.name,
         );
       }
-      if (!approved) throw new Error("liff token request denied by user");
+      if (!approved) throw new Error("liff request denied by user");
       if (remember) {
         rememberLiffGrant({
           extId: record.id,
@@ -956,6 +982,35 @@ export class ExtensionHost {
         });
       }
     }
+    return { liffId, requestedScopes, contextReq, contextMid, includeContextToken };
+  }
+
+  /**
+   * liff.open: show the LIFF page in the host overlay. The panel is a
+   * sandbox iframe without allow-same-origin, so a LIFF page nested
+   * inside it inherits the opaque origin and its JS dies on
+   * localStorage/sessionStorage/cookie access (SecurityError). The
+   * host overlay iframe carries allow-same-origin, so the real LIFF
+   * SDK runs there; the overlay issues its own token and the
+   * extension receives none.
+   */
+  async #openLiff(
+    record: InstalledExtension,
+    p: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (!this.#ui.openLiff) throw new Error("liff.open is not available in this runtime");
+    const { liffId, contextMid } = await this.#approveLiff(record, p, "open");
+    this.#ui.openLiff({ liffId, contextMid });
+    logEvent("info", "liff", `${record.id} liff open liffId=${liffId}`);
+    return { liffId, opened: true };
+  }
+
+  async #requestLiffToken(
+    record: InstalledExtension,
+    p: Record<string, unknown>,
+  ): Promise<unknown> {
+    const { liffId, requestedScopes, contextReq, contextMid, includeContextToken } =
+      await this.#approveLiff(record, p, "token");
     let view;
     try {
       view = await this.#backend.issueLiffView(liffId, contextMid);
