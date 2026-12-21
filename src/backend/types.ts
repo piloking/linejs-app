@@ -67,6 +67,8 @@ export interface UserDto {
   statusMessage?: string;
   pictureUrl?: string;
   isFriend: boolean;
+  /** Square bot (v… mid; not a SquareMember, resolved via getSquareBot). */
+  isBot?: boolean;
 }
 
 /** Display name for the chat with oneself (i18n Keep.info.from.keepmemo). */
@@ -321,7 +323,6 @@ export function compareSquareChats(a: SquareChatDto, b: SquareChatDto): number {
   );
 }
 
-/** Note (ノート) scope: a group chat, or a Square chat. */
 export interface StickerPackageDto {
   packageId: string;
   name: string;
@@ -334,16 +335,50 @@ export interface StickerPackageDto {
   stickers: { stickerId: string; imageUrl: string; animationUrl?: string }[];
 }
 
-export interface NoteScope {
-  kind: "group" | "square";
-  /** Group chatMid for kind="group", squareChatMid for kind="square". */
-  chatMid: string;
+/**
+ * Note (ノート) scope.
+ *
+ * Group notes belong to the group chat (homeId = group chatMid,
+ * "c..."). Square (OpenChat) notes belong to the Square itself
+ * (homeId = squareMid, "s..."), NOT to a Square chat: every chat in
+ * one Square shares one note list. The square scope therefore
+ * carries both ids: squareMid is the note home, chatMid
+ * (squareChatMid, "m...") is only the return/navigation context.
+ * Never substitute chatMid for squareMid.
+ */
+export type NoteScope =
+  | { kind: "group"; chatMid: string }
+  | { kind: "square"; chatMid: string; squareMid: string };
+
+/** Note home id: group chatMid for group, squareMid for Square. */
+export function noteHomeId(scope: NoteScope): string {
+  return scope.kind === "square" ? scope.squareMid : scope.chatMid;
+}
+
+/**
+ * Validate an untrusted note scope (extension RPC). A Square scope
+ * without squareMid is rejected rather than guessing the Square
+ * from the squareChatMid.
+ */
+export function parseNoteScope(value: unknown): NoteScope {
+  const scope = (value ?? {}) as { kind?: unknown; chatMid?: unknown; squareMid?: unknown };
+  const chatMid = typeof scope.chatMid === "string" ? scope.chatMid : "";
+  if (scope.kind === "group" && chatMid) return { kind: "group", chatMid };
+  if (scope.kind === "square" && chatMid) {
+    const squareMid = typeof scope.squareMid === "string" ? scope.squareMid : "";
+    if (squareMid && squareMid !== chatMid) {
+      return { kind: "square", chatMid, squareMid };
+    }
+    throw new Error("note scope (square) には squareMid（オープンチャット本体のmid）が必要です");
+  }
+  throw new Error('note scope は {kind:"group",chatMid} か {kind:"square",chatMid,squareMid} です');
 }
 
 export interface NoteDto {
   postId: string;
+  /** Note home id: group chatMid ("c...") or squareMid ("s..."). */
   chatMid: string;
-  /** Note text only; notes have no title concept. */
+  /** Note text only; notes have no title concept. May be empty (media-only). */
   text: string;
   authorMid: string;
   authorName: string;
@@ -352,6 +387,17 @@ export interface NoteDto {
   likeCount: number;
   likedByMe: boolean;
   commentCount: number;
+  /**
+   * Comments embedded in the post itself. There is no separate
+   * comment-list fetch: list/get already carry them.
+   */
+  comments: NoteCommentDto[];
+  /**
+   * The note has media attached. The media body is not part of the
+   * DTO and is never displayed; this flag only drives the
+   * placeholder shown for an empty text.
+   */
+  hasMedia: boolean;
 }
 
 export interface NoteCommentDto {
@@ -364,6 +410,39 @@ export interface NoteCommentDto {
 }
 
 export interface NoteInput { text: string }
+
+/**
+ * Album (アルバム) of a talk chat: group (c...) or 1:1 peer (u...)
+ * only. Square/OpenChat has no albums. Wire details are linejs'
+ * Moa service (base.moa, /ext/album REST + album OBS); see
+ * src/backend/linejs/album.ts.
+ */
+export interface AlbumDto {
+  albumId: string;
+  /** Owning talk chatMid (group mid or 1:1 peer mid). */
+  chatMid: string;
+  title: string;
+  mediaCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AlbumMediaDto {
+  /** Photo id used for deletion (wire id/photoId, stringified). */
+  mediaId: string;
+  albumId: string;
+  chatMid: string;
+  kind: "image" | "video";
+  /** OBS object id; the body is fetched via downloadAlbumMedia. */
+  oid: string;
+  width?: number;
+  height?: number;
+  /** Shot/creation time (epoch ms, 0 when unknown). */
+  createdAt: number;
+  ownerMid?: string;
+}
+
+export interface AlbumInput { title: string }
 
 export type ReactionInput =
   | string
@@ -492,17 +571,41 @@ export interface LineBackend {
   /** Create a combination sticker; returns its id (send as normal sticker). Talk only. */
   createCombinationSticker?(layouts: CombinationLayout[]): Promise<{ id: string; packageId?: string }>;
   canCreateCombinationSticker?(packageIds: string[]): Promise<{ canCreate: boolean; usablePackageIds: string[] }>;
-  // Notes (group / Square). Real-server wire format is unverified; see
-  // src/backend/linejs/note.ts and README.
+  // Notes (group / Square; Square notes are per-Square, see NoteScope).
+  // Square wire format is APK-derived and not live-verified yet; see
+  // src/backend/linejs/note.ts and README. Comments come embedded in
+  // NoteDto.comments; there is no comment-list call, and note media
+  // is never fetched or displayed (NoteDto.hasMedia only).
   listNotes(scope: NoteScope): Promise<NoteDto[]>;
   getNote(scope: NoteScope, postId: string): Promise<NoteDto>;
   createNote(scope: NoteScope, input: NoteInput): Promise<NoteDto>;
   updateNote(scope: NoteScope, postId: string, input: NoteInput): Promise<NoteDto>;
   deleteNote(scope: NoteScope, postId: string): Promise<void>;
-  listNoteComments(scope: NoteScope, postId: string): Promise<NoteCommentDto[]>;
   createNoteComment(scope: NoteScope, postId: string, text: string): Promise<NoteCommentDto>;
   likeNote(scope: NoteScope, postId: string): Promise<NoteDto>;
   unlikeNote(scope: NoteScope, postId: string): Promise<NoteDto>;
+  // Albums (group / 1:1 talk chats only; Square has none). Media
+  // bodies live in album OBS and are fetched as Blobs, never as
+  // direct URLs (auth headers are required).
+  listAlbums(chatMid: string): Promise<AlbumDto[]>;
+  listAlbumMedia(chatMid: string, albumId: string): Promise<AlbumMediaDto[]>;
+  createAlbum(chatMid: string, input: AlbumInput): Promise<AlbumDto>;
+  renameAlbum(chatMid: string, albumId: string, title: string): Promise<AlbumDto>;
+  deleteAlbum(chatMid: string, albumId: string): Promise<void>;
+  /** Upload files to album OBS and register them; returns the refreshed media list. */
+  addAlbumMedia(
+    chatMid: string,
+    albumId: string,
+    files: File[],
+    options?: MediaTransferOptions,
+  ): Promise<AlbumMediaDto[]>;
+  deleteAlbumMedia(chatMid: string, albumId: string, mediaIds: string[]): Promise<void>;
+  downloadAlbumMedia(
+    chatMid: string,
+    albumId: string,
+    media: AlbumMediaDto,
+    options?: MediaTransferOptions,
+  ): Promise<Blob>;
   /** Issue a LIFF view (endpoint URL + tokens) for in-app display. */
   issueLiffView(liffId: string, chatMid?: string): Promise<LiffViewDto>;
   /**

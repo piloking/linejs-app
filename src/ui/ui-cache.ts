@@ -20,7 +20,7 @@
 // invalidated notes entry leaves a marker so a stale IndexedDB copy
 // (e.g. its delete failed) cannot resurrect. Callers only see the
 // load/save/clear functions below, never which backend held the data.
-import type { NoteDto, NoteScope } from "../backend/types";
+import { noteHomeId, type NoteDto, type NoteScope } from "../backend/types";
 
 export const NOTES_CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -30,9 +30,13 @@ const NOTES_STORE = "notes";
 
 export const draftStorageKey = (chatMid: string) => `linejs-app:draft:${chatMid}`;
 
-/** Cache identity of a notes list; includes the account so lists never mix across accounts. */
+/**
+ * Cache identity of a notes list; includes the account so lists
+ * never mix across accounts. Square notes key by squareMid, so all
+ * chats in one Square share the cached list.
+ */
 export function notesScopeKey(accountMid: string, scope: NoteScope): string {
-  return `${accountMid}:${scope.kind}:${scope.chatMid}`;
+  return `${accountMid}:${scope.kind}:${noteHomeId(scope)}`;
 }
 
 export const notesStorageKey = (accountMid: string, scope: NoteScope) =>
@@ -312,7 +316,11 @@ function isNoteDto(value: unknown): value is NoteDto {
     && typeof note.updatedAt === "number"
     && typeof note.likeCount === "number"
     && typeof note.likedByMe === "boolean"
-    && typeof note.commentCount === "number";
+    && typeof note.commentCount === "number"
+    // Embedded comments + media flag; entries cached before they
+    // existed are rejected so the list is refetched in the new shape.
+    && Array.isArray(note.comments)
+    && typeof note.hasMedia === "boolean";
 }
 
 function lsLoadNotes(accountMid: string, scope: NoteScope): NotesCacheEntry | null {

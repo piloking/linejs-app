@@ -3,7 +3,7 @@ import {
   type BackendEvent,
   type LineBackend,
   type MessageDto,
-  type NoteScope,
+  parseNoteScope,
   type RawTarget,
 } from "../backend/types";
 import { logEvent, logStore } from "../debug/log";
@@ -121,7 +121,6 @@ const METHOD_SCOPES: Record<string, Scope | null> = {
   "square.unsend": "square.write",
   "note.list": "note.read",
   "note.get": "note.read",
-  "note.listComments": "note.read",
   "note.create": "note.write",
   "note.update": "note.write",
   "note.delete": "note.write",
@@ -483,15 +482,14 @@ export class ExtensionHost {
       case "square.unsend":
         await backend.unsend(str(p.chatMid, "chatMid"), str(p.messageId, "messageId"));
         return null;
-      case "note.list": return backend.listNotes(p.scope as NoteScope);
-      case "note.get": return backend.getNote(p.scope as NoteScope, str(p.postId, "postId"));
-      case "note.create": return backend.createNote(p.scope as NoteScope, p.input as { text: string });
-      case "note.update": return backend.updateNote(p.scope as NoteScope, str(p.postId, "postId"), p.input as { text: string });
-      case "note.delete": await backend.deleteNote(p.scope as NoteScope, str(p.postId, "postId")); return null;
-      case "note.listComments": return backend.listNoteComments(p.scope as NoteScope, str(p.postId, "postId"));
-      case "note.createComment": return backend.createNoteComment(p.scope as NoteScope, str(p.postId, "postId"), str(p.text, "text"));
-      case "note.like": return backend.likeNote(p.scope as NoteScope, str(p.postId, "postId"));
-      case "note.unlike": return backend.unlikeNote(p.scope as NoteScope, str(p.postId, "postId"));
+      case "note.list": return backend.listNotes(parseNoteScope(p.scope));
+      case "note.get": return backend.getNote(parseNoteScope(p.scope), str(p.postId, "postId"));
+      case "note.create": return backend.createNote(parseNoteScope(p.scope), p.input as { text: string });
+      case "note.update": return backend.updateNote(parseNoteScope(p.scope), str(p.postId, "postId"), p.input as { text: string });
+      case "note.delete": await backend.deleteNote(parseNoteScope(p.scope), str(p.postId, "postId")); return null;
+      case "note.createComment": return backend.createNoteComment(parseNoteScope(p.scope), str(p.postId, "postId"), str(p.text, "text"));
+      case "note.like": return backend.likeNote(parseNoteScope(p.scope), str(p.postId, "postId"));
+      case "note.unlike": return backend.unlikeNote(parseNoteScope(p.scope), str(p.postId, "postId"));
       case "storage.get": return (await this.#store.kvGet(extId, str(p.key, "key"))) ?? null;
       case "storage.set": {
         const key = str(p.key, "key");

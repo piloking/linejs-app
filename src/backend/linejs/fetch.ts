@@ -61,7 +61,7 @@ export class ObsDisabledError extends Error {
   }
 }
 
-const OBS_HOSTS = new Set(["obs.line-apps.com", "obs.line-scdn.net"]);
+const OBS_HOSTS = new Set(["obs.line-apps.com", "obs.line-scdn.net", "obs-jp.line-apps.com"]);
 
 /**
  * Mutable control the backend fills in while an OBS transfer is running.

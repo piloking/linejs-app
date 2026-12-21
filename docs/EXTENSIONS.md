@@ -214,9 +214,17 @@ lineext.square.list() / listChats() / listMessages(mid, cursor?)
 lineext.square.listMembers(mid) / sendText(mid, text) / markRead / react / unsend
 lineext.note.list(scope) / get(scope, id) / create(scope, {text})
 lineext.note.update(scope, id, input) / delete(scope, id)
-lineext.note.listComments(scope, id) / createComment(scope, id, text)
+lineext.note.createComment(scope, id, text)
 lineext.note.like(scope, id) / unlike(scope, id)
-  // scope = { kind: "group" | "square", chatMid }
+  // scope = { kind: "group", chatMid }
+  //       | { kind: "square", chatMid, squareMid }
+  // オープンチャットノートはSquare本体（squareMid）単位で、同一Square内の
+  // 全チャットで同じ一覧。chatMidはsquareChatMid（戻り先コンテキスト）。
+  // squareMid欠落のsquare scopeはエラー（chatMidから推測しない）。
+  // NoteDto.chatMidはノートのhome（group: c… / square: squareMid s…）。
+  // list / get の戻りは NoteDto。コメントは NoteDto.comments に
+  // 埋め込まれて返る（コメント一覧取得APIは無い）。ノートの
+  // media本体は含まれず、NoteDto.hasMedia（boolean）のみ。
 lineext.friends.list() / searchByMid(mid) / search(query)
 lineext.profile.me()
 

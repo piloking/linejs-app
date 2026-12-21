@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { NoteScope } from "../backend/types";
 
-export type MainTab = "friends" | "chats" | "squares" | "addFriend" | "settings" | "notes";
+export type MainTab = "friends" | "chats" | "squares" | "addFriend" | "settings" | "notes" | "albums";
 export type SettingsTab = "basic" | "chats" | "friends" | "notifications" | "shortcuts" | "about_line" | "connection" | "extensions" | "debug" | "storage";
 
 export interface Route {
@@ -17,6 +17,11 @@ export interface Route {
   /** Note view within the scope; "list" when absent. */
   noteView?: "list" | "new" | "detail" | "edit";
   notePostId?: string;
+  /** Album chat (tab="albums"): group / 1:1 talk chatMid. */
+  albumChatMid?: string;
+  /** Album view within the chat; "list" when absent. */
+  albumView?: "list" | "detail";
+  albumId?: string;
   settingsTab: SettingsTab;
 }
 
@@ -27,27 +32,49 @@ const SETTINGS_TABS: SettingsTab[] = ["basic", "chats", "friends", "notification
  *   #/friends, #/chats, #/addFriend, #/chats/:messageBoxId, #/friends/:mid,
  *   #/settings/:tab,
  *   #/squares, #/squares/:squareMid, #/squares/:squareMid/:squareChatMid,
- *   #/notes/:kind/:chatMid[/new|/:postId[/edit]]   (kind = group|square)
+ *   #/notes/group/:chatMid[/new|/:postId[/edit]]
+ *   #/notes/square/:squareMid/:squareChatMid[/new|/:postId[/edit]]
+ * Square notes belong to the Square (squareMid); the chat segment is
+ * only the return context. The old #/notes/square/:squareChatMid
+ * form has no squareMid and cannot open notes (lands on #/squares).
+ *   #/albums/:chatMid[/:albumId]   (group / 1:1 talk only)
  * Square / note routes are linejs-app additions (the official extension
  * has neither).
  */
 export function parseHash(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
-  const [head, a, b, c, d] = parts;
+  const [head, a, b, c, d, e] = parts;
   if (head === "chats") return { tab: "chats", chatMid: a, settingsTab: "basic" };
   if (head === "friends") return { tab: "friends", chatMid: a, settingsTab: "basic" };
   if (head === "addFriend") return { tab: "addFriend", settingsTab: "basic" };
   if (head === "squares") {
     return { tab: "squares", squareMid: a, squareChatMid: b, settingsTab: "basic" };
   }
-  if (head === "notes" && (a === "group" || a === "square") && b) {
-    const noteScope: NoteScope = { kind: a, chatMid: b };
+  if (head === "notes" && a === "group" && b) {
+    const noteScope: NoteScope = { kind: "group", chatMid: b };
     if (!c) return { tab: "notes", noteScope, noteView: "list", settingsTab: "basic" };
     if (c === "new") return { tab: "notes", noteScope, noteView: "new", settingsTab: "basic" };
     if (d === "edit") {
       return { tab: "notes", noteScope, noteView: "edit", notePostId: c, settingsTab: "basic" };
     }
     return { tab: "notes", noteScope, noteView: "detail", notePostId: c, settingsTab: "basic" };
+  }
+  if (head === "notes" && a === "square") {
+    // b = squareMid, c = squareChatMid (return context only). A
+    // missing chat segment is the old chat-only form: the Square
+    // cannot be guessed from it, so land on the Square list.
+    if (!b || !c) return { tab: "squares", settingsTab: "basic" };
+    const noteScope: NoteScope = { kind: "square", squareMid: b, chatMid: c };
+    if (!d) return { tab: "notes", noteScope, noteView: "list", settingsTab: "basic" };
+    if (d === "new") return { tab: "notes", noteScope, noteView: "new", settingsTab: "basic" };
+    if (e === "edit") {
+      return { tab: "notes", noteScope, noteView: "edit", notePostId: d, settingsTab: "basic" };
+    }
+    return { tab: "notes", noteScope, noteView: "detail", notePostId: d, settingsTab: "basic" };
+  }
+  if (head === "albums" && a) {
+    if (!b) return { tab: "albums", albumChatMid: a, albumView: "list", settingsTab: "basic" };
+    return { tab: "albums", albumChatMid: a, albumView: "detail", albumId: b, settingsTab: "basic" };
   }
   if (head === "settings") {
     const tab = SETTINGS_TABS.includes(a as SettingsTab) ? (a as SettingsTab) : "basic";
@@ -70,12 +97,18 @@ export const squareChatPath = (squareMid: string, squareChatMid: string) =>
   `#/squares/${encodeURIComponent(squareMid)}/${encodeURIComponent(squareChatMid)}`;
 
 export const notesPath = (scope: NoteScope) =>
-  `#/notes/${scope.kind}/${encodeURIComponent(scope.chatMid)}`;
+  scope.kind === "square"
+    ? `#/notes/square/${encodeURIComponent(scope.squareMid)}/${encodeURIComponent(scope.chatMid)}`
+    : `#/notes/group/${encodeURIComponent(scope.chatMid)}`;
 export const noteNewPath = (scope: NoteScope) => `${notesPath(scope)}/new`;
 export const notePath = (scope: NoteScope, postId: string) =>
   `${notesPath(scope)}/${encodeURIComponent(postId)}`;
 export const noteEditPath = (scope: NoteScope, postId: string) =>
   `${notePath(scope, postId)}/edit`;
+
+export const albumsPath = (chatMid: string) => `#/albums/${encodeURIComponent(chatMid)}`;
+export const albumPath = (chatMid: string, albumId: string) =>
+  `${albumsPath(chatMid)}/${encodeURIComponent(albumId)}`;
 
 export function useRoute(): Route {
   const [route, setRoute] = useState<Route>(() => parseHash(location.hash));

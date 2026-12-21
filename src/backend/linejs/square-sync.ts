@@ -88,6 +88,8 @@ const EVENT_TYPE_BY_NUMBER: Record<number, string> = {
   28: "NOTIFICATION_SQUARE_CHAT_DELETE",
   29: "NOTIFICATION_MESSAGE",
   30: "NOTIFIED_UPDATE_SQUARE_CHAT_PROFILE_NAME",
+  33: "NOTIFIED_ADD_BOT",
+  34: "NOTIFIED_REMOVE_BOT",
   41: "MUTATE_MESSAGE",
 };
 
@@ -240,11 +242,41 @@ export function applyFetchedSquareChat(
   return upsertChat(state, raw);
 }
 
+/** Square bot membership change carried by NOTIFIED_ADD_BOT (33) /
+ * NOTIFIED_REMOVE_BOT (34). squareMember is the operator; the bot
+ * itself is only botMid + botDisplayName (icon needs getSquareBot). */
+export interface SquareBotEvent {
+  kind: "add" | "remove";
+  squareChatMid: string;
+  botMid: string;
+  botDisplayName?: string;
+}
+
+/** Extract the bot add/remove payload, or null for other events. */
+export function squareBotEventOf(event: LINETypes.SquareEvent): SquareBotEvent | null {
+  const type = squareEventTypeName(event.type);
+  if (type !== "NOTIFIED_ADD_BOT" && type !== "NOTIFIED_REMOVE_BOT") return null;
+  const payload = event.payload ?? ({} as LINETypes.SquareEvent["payload"]);
+  const p =
+    type === "NOTIFIED_ADD_BOT" ? payload.notifiedAddBot : payload.notifiedRemoveBot;
+  if (!p?.squareChatMid || !p.botMid) return null;
+  return {
+    kind: type === "NOTIFIED_ADD_BOT" ? "add" : "remove",
+    squareChatMid: p.squareChatMid,
+    botMid: p.botMid,
+    botDisplayName: p.botDisplayName || undefined,
+  };
+}
+
 /**
  * Fold one SquareEvent into the state. Returns true when the joined
  * Square/SquareChat lists changed (callers may emit chat-updated).
  * Message/read events update last-message/unread in place; the caller
  * still handles emitting message/read backend events separately.
+ * Bot add/remove (33/34) carries no Square/SquareChat state: it
+ * returns true so callers notice the membership change, and the
+ * caller applies the members/contacts side via squareBotEventOf()
+ * (see square-bot.ts).
  */
 export function applySquareEvent(state: SquareSyncState, event: LINETypes.SquareEvent): boolean {
   const type = squareEventTypeName(event.type);
@@ -391,6 +423,11 @@ export function applySquareEvent(state: SquareSyncState, event: LINETypes.Square
       }
       return false;
     }
+    case "NOTIFIED_ADD_BOT":
+    case "NOTIFIED_REMOVE_BOT":
+      // No Square/SquareChat fold state; membership side is the
+      // caller's (squareBotEventOf + square-bot.ts).
+      return squareBotEventOf(event) !== null;
     default:
       return false;
   }

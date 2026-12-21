@@ -13,13 +13,14 @@ import {
 } from "./backend/types";
 import { loadSettings, loadUi, saveUi, type UiSettings } from "./state/settings";
 import { setLocale } from "./i18n";
-import { chatPath, navigate, notesPath, squareChatPath, useRoute, type MainTab } from "./ui/router";
+import { albumsPath, chatPath, navigate, notesPath, squareChatPath, useRoute, type MainTab } from "./ui/router";
 import { Login } from "./ui/Login";
 import { AddFriend, ChatsList, FriendsList } from "./ui/Lists";
 import { Icon, type IconName } from "./ui/icons";
 import { TalkRoom, type IncomingEvent } from "./ui/TalkRoom";
 import { SquareRoom, SquaresList } from "./ui/Square";
 import { NotesPage } from "./ui/Notes";
+import { AlbumsPage } from "./ui/Albums";
 import { Settings } from "./ui/Settings";
 import { LiffOverlay } from "./ui/Liff";
 import { OPEN_LIFF_EVENT, type LiffLaunch } from "./ui/links";
@@ -787,20 +788,29 @@ export function App({ backend }: { backend: LineBackend }) {
       ? route.noteScope?.kind === "square"
         ? "squares"
         : "chats"
-      : route.tab;
+      : route.tab === "albums"
+        ? "chats"
+        : route.tab;
   const roomOpen = Boolean(route.chatMid || route.squareChatMid);
 
   const noteTitle = route.noteScope
     ? route.noteScope.kind === "square"
-      ? squareChats?.find((c) => c.mid === route.noteScope!.chatMid)?.name
+      ? squares?.find((sq) => sq.mid === (route.noteScope as { squareMid: string }).squareMid)?.name
+        ?? squareChats?.find((c) => c.mid === route.noteScope!.chatMid)?.name
       : chats?.find((c) => c.mid === route.noteScope!.chatMid)?.name
     : undefined;
+  const albumTitle = route.albumChatMid
+    ? chats?.find((c) => c.mid === route.albumChatMid)?.name
+    : undefined;
+  const backFromAlbums = () => {
+    if (!route.albumChatMid) { navigate("#/chats"); return; }
+    navigate(chatPath("chats", route.albumChatMid));
+  };
   const backFromNotes = () => {
     const scope = route.noteScope;
     if (!scope) { navigate("#/chats"); return; }
     if (scope.kind === "group") { navigate(chatPath("chats", scope.chatMid)); return; }
-    const squareChat = squareChats?.find((c) => c.mid === scope.chatMid);
-    navigate(squareChat ? squareChatPath(squareChat.squareMid, squareChat.mid) : "#/squares");
+    navigate(squareChatPath(scope.squareMid, scope.chatMid));
   };
 
   const allTabs: { id: MainTab; label: string; icon: IconName; badge?: number }[] = [
@@ -900,9 +910,22 @@ export function App({ backend }: { backend: LineBackend }) {
 
       <div class="main-area">
         {!connected && <div class="connection-banner" role="alert">接続が切れています。再接続を待っています…</div>}
-        {route.tab === "settings" ? settingsEl : route.tab === "notes" && route.noteScope ? (
+        {route.tab === "settings" ? settingsEl : route.tab === "albums" && route.albumChatMid ? (
+          <AlbumsPage
+            key={`${route.albumChatMid}:${route.albumView}:${route.albumId ?? ""}`}
+            backend={backend}
+            chatMid={route.albumChatMid}
+            view={route.albumView ?? "list"}
+            albumId={route.albumId}
+            profile={profile}
+            title={albumTitle}
+            obsEnabled={conn.obsMode !== "disabled"}
+            nameOf={(mid) => friends?.find((f) => f.mid === mid)?.displayName ?? mid.slice(0, 8)}
+            onBack={backFromAlbums}
+          />
+        ) : route.tab === "notes" && route.noteScope ? (
           <NotesPage
-            key={`${route.noteScope.kind}:${route.noteScope.chatMid}:${route.noteView}:${route.notePostId ?? ""}`}
+            key={`${route.noteScope.kind}:${route.noteScope.kind === "square" ? route.noteScope.squareMid : route.noteScope.chatMid}:${route.noteView}:${route.notePostId ?? ""}`}
             backend={backend}
             scope={route.noteScope}
             view={route.noteView ?? "list"}
@@ -971,6 +994,11 @@ export function App({ backend }: { backend: LineBackend }) {
                 onOpenNotes={
                   activeChat?.type === "group" || route.chatMid.startsWith("c")
                     ? () => navigate(notesPath({ kind: "group", chatMid: route.chatMid! }))
+                    : undefined
+                }
+                onOpenAlbums={
+                  activeChat?.type !== "room"
+                    ? () => navigate(albumsPath(route.chatMid!))
                     : undefined
                 }
                 ui={ui}

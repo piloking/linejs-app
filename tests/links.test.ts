@@ -62,10 +62,22 @@ describe("resolveLink", () => {
     expect(resolveLink("line://square/main")).toEqual({ kind: "route", path: "#/squares" });
     expect(resolveLink("line://square/join?squareMid=x").kind).toBe("notice");
     const chatMid = `m${"a".repeat(32)}`;
-    expect(resolveLink(`line://square/note?squareChatMid=${chatMid}`)).toEqual({
-      kind: "route",
-      path: `#/notes/square/${chatMid}`,
-    });
+    const squareMid = `s${"d".repeat(32)}`;
+    // Square notes need the Square itself (squareMid) plus a chat
+    // context; both present opens the note list / detail.
+    expect(resolveLink(
+      `line://square/note?squareMid=${squareMid}&squareChatMid=${chatMid}`,
+    )).toEqual({ kind: "route", path: `#/notes/square/${squareMid}/${chatMid}` });
+    expect(resolveLink(
+      `line://square/post?squareMid=${squareMid}&squareChatMid=${chatMid}&postId=post-1`,
+    )).toEqual({ kind: "route", path: `#/notes/square/${squareMid}/${chatMid}/post-1` });
+    // Chat mid alone cannot identify the Square: no guessing.
+    const chatOnly = resolveLink(`line://square/note?squareChatMid=${chatMid}`);
+    expect(chatOnly.kind).toBe("route");
+    if (chatOnly.kind === "route") {
+      expect(chatOnly.path).toBe("#/squares");
+      expect(chatOnly.notice).toContain("特定できない");
+    }
     const groupMid = `c${"b".repeat(32)}`;
     expect(resolveLink(`line://group/posts?homeId=${groupMid}`)).toEqual({
       kind: "route",

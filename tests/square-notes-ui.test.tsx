@@ -93,6 +93,9 @@ describe("Notes UI (mock data)", () => {
     expect(el.textContent).toContain("ノート");
     expect(el.textContent).toContain(target.text.split("\n")[0]);
     expect(el.textContent).toContain("新規作成");
+    // Media-only seed note shows the placeholder, not a blank card.
+    expect(notes.some((n) => n.hasMedia && !n.text)).toBe(true);
+    expect(el.textContent).toContain("（メディア）");
 
     render(null, el);
     el = mount(
@@ -110,16 +113,37 @@ describe("Notes UI (mock data)", () => {
     expect(el.textContent).toContain(target.text.split("\n")[0]);
     expect(el.textContent).toContain("いいね");
     expect(el.textContent).toContain("コメント");
-    const comments = await b.listNoteComments(scope, target.postId);
-    expect(el.textContent).toContain(comments[0].text);
+    // Embedded comments render without a comment-list fetch.
+    expect(target.comments.length).toBeGreaterThan(0);
+    expect(el.textContent).toContain(target.comments[0].text);
     // Someone else's note: no edit/delete affordances.
     expect(el.textContent).not.toContain("削除");
+
+    // Media-only note detail: placeholder instead of a blank body.
+    const mediaOnly = notes.find((n) => n.hasMedia && !n.text)!;
+    render(null, el);
+    el = mount(
+      <NotesPage
+        backend={b}
+        scope={scope}
+        view="detail"
+        postId={mediaOnly.postId}
+        profile={profile}
+        title="開発チーム"
+        onBack={() => {}}
+      />,
+    );
+    await flush();
+    expect(el.textContent).toContain("（メディア）");
+    expect(el.textContent).toContain("コメントはまだありません");
   });
 
   it("square note list renders from the Square scope", async () => {
     const { backend: b, profile } = await loggedInBackend();
     const squareChat = (await b.listSquareChats()).find((c) => c.name === "雑談")!;
-    const scope = { kind: "square" as const, chatMid: squareChat.mid };
+    const scope = {
+      kind: "square" as const, chatMid: squareChat.mid, squareMid: squareChat.squareMid,
+    };
     const el = mount(
       <NotesPage backend={b} scope={scope} view="list" profile={profile} title="雑談" onBack={() => {}} />,
     );

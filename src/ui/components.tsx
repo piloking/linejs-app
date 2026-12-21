@@ -262,6 +262,8 @@ export interface ProfileModalUser {
   pictureUrl?: string;
   isFriend?: boolean;
   isSelf?: boolean;
+  /** Square bot (v… mid). */
+  isBot?: boolean;
 }
 
 /**
@@ -287,6 +289,9 @@ export function setProfileChatOpener(
  */
 export function profileChatTarget(user: ProfileModalUser): "chat" | "keepMemo" | null {
   if (user.isSelf) return "keepMemo";
+  // Square bots (v…) have no 1:1 Talk peer either; the u… check
+  // already excludes them, isBot is belt-and-braces.
+  if (user.isBot) return null;
   return user.mid.startsWith("u") ? "chat" : null;
 }
 
@@ -325,7 +330,7 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
         <button type="button" class="popup-close button-close profile-close" aria-label={tt("chat.btn.close.tooltip", "閉じる")} onClick={onClose}>
           <Icon name="close" size={18} />
         </button>
-        {!user.isSelf && (
+        {!user.isSelf && !user.isBot && (
           <button
             type="button"
             class={`profile-favorite button-favorite ${favorite ? "active" : ""}`}
@@ -343,6 +348,7 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
             <div class="profile-name-box name-box">
               <strong class="profile-name">{user.displayName}</strong>
               {user.isSelf && <span class="profile-self-badge">自分</span>}
+              {user.isBot && <span class="profile-self-badge">Bot</span>}
               {favorite && <span class="profile-fav-badge">{tt("talk.label.favorite.title", "お気に入り")}</span>}
             </div>
             <div class="profile-description-box description-box">
@@ -406,10 +412,16 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
             <dl class="profile-meta">
               <dt>mid</dt>
               <dd class="mono">{user.mid}</dd>
-              {!user.isSelf && (
+              {!user.isSelf && !user.isBot && (
                 <>
                   <dt>{tt("menu.menubar.view.friend", "友だち")}</dt>
                   <dd>{user.isFriend ? tt("menu.menubar.view.friend", "友だち") : "友だち一覧にいません"}</dd>
+                </>
+              )}
+              {user.isBot && (
+                <>
+                  <dt>種別</dt>
+                  <dd>オープンチャット Bot</dd>
                 </>
               )}
             </dl>

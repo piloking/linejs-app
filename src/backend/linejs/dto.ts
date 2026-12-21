@@ -400,3 +400,29 @@ export function squareMemberToUserDto(raw: LINETypes.SquareMember): UserDto {
     isFriend: false,
   };
 }
+
+/**
+ * Square bot as returned by getSquareBot (/BP1). Bots are not
+ * SquareMembers: the v… mid never appears in getSquareChatMembers,
+ * and name/icon are only available from this dedicated RPC. The
+ * shape mirrors LINETypes.SquareBot; it is declared locally because
+ * the vendored linejs-types re-export list does not carry it yet
+ * (same intersection/wire pattern as album.ts).
+ */
+export interface SquareBotWire {
+  botMid: string;
+  active?: boolean;
+  displayName?: string;
+  profileImageObsHash?: string;
+  iconType?: number;
+}
+
+export function squareBotToUserDto(raw: SquareBotWire): UserDto {
+  return {
+    mid: raw.botMid,
+    displayName: raw.displayName ?? "",
+    pictureUrl: obsHashUrl(raw.profileImageObsHash),
+    isFriend: false,
+    isBot: true,
+  };
+}

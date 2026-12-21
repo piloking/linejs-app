@@ -2,7 +2,7 @@
 // has no Square surface; this reuses TalkRoom for the room itself
 // (history / send / read / reactions branch on squareChatMid in both
 // backends) and only adds the Square -> SquareChat list navigation.
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type {
   ChatDto,
   ConnectionSettings,
@@ -86,10 +86,14 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
                 `既読にできませんでした: ${err instanceof Error ? err.message : String(err)}`));
           },
         } as ContextMenuItem] : []),
-        {
+        // Notes belong to the Square; without its mid there is no
+        // note entry (never guess it from the squareChatMid).
+        ...(chat.squareMid ? [{
           label: tt("setting.shortcut.open.note", "ノートを開く"),
-          onClick: () => navigate(notesPath({ kind: "square", chatMid: chat.mid })),
-        },
+          onClick: () => navigate(notesPath({
+            kind: "square", chatMid: chat.mid, squareMid: chat.squareMid,
+          })),
+        } as ContextMenuItem] : []),
         { label: "midをコピー", onClick: () => copyMid(chat.mid) },
         ...(extButtons.length ? [
           { separator: true } as ContextMenuItem,
@@ -253,22 +257,72 @@ interface SquareRoomProps {
 /** TalkRoom bound to a Square chat, with member-name resolution. */
 export function SquareRoom({ backend, square, squareChat, profile, friends, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides }: SquareRoomProps) {
   const [members, setMembers] = useState<UserDto[] | undefined>(undefined);
+  const membersJsonRef = useRef("");
   useEffect(() => {
     let cancelled = false;
     setMembers(undefined);
+    membersJsonRef.current = "";
     backend
       .listSquareMembers(squareChat.mid)
-      .then((list) => { if (!cancelled) setMembers(list); })
+      .then((list) => {
+        if (cancelled) return;
+        membersJsonRef.current = JSON.stringify(list);
+        setMembers(list);
+      })
       .catch(() => { if (!cancelled) setMembers([]); });
     return () => { cancelled = true; };
   }, [backend, squareChat.mid]);
+
+  // Members resolve after the first load too: a bot profile landing
+  // (getSquareBot), an AddBot/RemoveBot event, or a member refresh
+  // all surface as chat-updated / member for this chat. Reload
+  // debounced and only re-render when the list actually changed;
+  // the backend throttles its member RPC and emits chat-updated
+  // only on change, so this cannot loop.
+  const lastSeqRef = useRef(0);
+  const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    let relevant = false;
+    for (const item of incoming) {
+      if (item.seq <= lastSeqRef.current) continue;
+      lastSeqRef.current = item.seq;
+      const ev = item.event;
+      if (
+        (ev.type === "chat-updated" || ev.type === "member") &&
+        ev.chatMid === squareChat.mid
+      ) {
+        relevant = true;
+      }
+    }
+    if (!relevant) return;
+    if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+    reloadTimerRef.current = setTimeout(() => {
+      reloadTimerRef.current = null;
+      backend
+        .listSquareMembers(squareChat.mid)
+        .then((list) => {
+          const json = JSON.stringify(list);
+          if (json !== membersJsonRef.current) {
+            membersJsonRef.current = json;
+            setMembers(list);
+          }
+        })
+        .catch(() => {});
+    }, 300);
+  }, [backend, squareChat.mid, incoming]);
+  useEffect(() => () => {
+    if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+  }, []);
 
   const chat: ChatDto = {
     mid: squareChat.mid,
     type: "group",
     name: squareChat.name,
     pictureUrl: squareChat.pictureUrl ?? square?.pictureUrl,
-    memberCount: members?.length,
+    // Bots ride in members for name/icon resolution but are not
+    // counted in the member-count display (server counting is
+    // unconfirmed; keep the previous count).
+    memberCount: members?.filter((m) => !m.isBot).length,
     unreadCount: squareChat.unreadCount,
     lastMessage: squareChat.lastMessage,
     lastMessageText: squareChat.lastMessageText,
@@ -285,7 +339,11 @@ export function SquareRoom({ backend, square, squareChat, profile, friends, ui, 
       kind="square"
       members={members}
       subtitle={square?.name}
-      onOpenNotes={() => navigate(notesPath({ kind: "square", chatMid: squareChat.mid }))}
+      onOpenNotes={squareChat.squareMid
+        ? () => navigate(notesPath({
+            kind: "square", chatMid: squareChat.mid, squareMid: squareChat.squareMid,
+          }))
+        : undefined}
       ui={ui}
       conn={conn}
       incoming={incoming}

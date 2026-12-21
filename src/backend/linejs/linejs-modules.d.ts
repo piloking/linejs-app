@@ -18,7 +18,7 @@ declare module "@evex-dev/linejs/base" {
 }
 
 declare module "@evex-dev/linejs/service" {
-  export { ShopService } from "../../../vendor/linejs/base/service/mod.ts";
+  export { MoaService, ShopService } from "../../../vendor/linejs/base/service/mod.ts";
 }
 
 declare module "@evex-dev/linejs/storage" {

@@ -39,6 +39,7 @@ const LIFF_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{2,}$/;
 
 const MID_RE = /^[ucr][0-9a-f]{32}$/i;
 const SQUARE_CHAT_MID_RE = /^m[0-9a-f]{32}$/i;
+const SQUARE_MID_RE = /^s[0-9a-f]{32}$/i;
 
 const notice = (message: string): LinkAction => ({ kind: "notice", message });
 const unsupported = (what: string): LinkAction =>
@@ -196,16 +197,22 @@ function resolveLineUri(url: URL): LinkAction {
     case "square": {
       const chatMid = param("squareChatMid") ?? param("chatMid");
       if (a === "note" || a === "post") {
-        if (chatMid && SQUARE_CHAT_MID_RE.test(chatMid)) {
+        // Square notes belong to the Square itself: both the
+        // squareMid (home) and a squareChatMid (return context) are
+        // required. With only the chat mid the Square cannot be
+        // guessed, so land on the Square list with a notice.
+        const squareMid = param("squareMid") ?? param("homeId");
+        if (chatMid && SQUARE_CHAT_MID_RE.test(chatMid)
+          && squareMid && SQUARE_MID_RE.test(squareMid)) {
           const postId = param("postId") ?? param("noteId");
-          return {
-            kind: "route",
-            path: postId
-              ? `#/notes/square/${encodeURIComponent(chatMid)}/${encodeURIComponent(postId)}`
-              : `#/notes/square/${encodeURIComponent(chatMid)}`,
-          };
+          const base = `#/notes/square/${encodeURIComponent(squareMid)}/${encodeURIComponent(chatMid)}`;
+          return { kind: "route", path: postId ? `${base}/${encodeURIComponent(postId)}` : base };
         }
-        return { kind: "route", path: "#/squares" };
+        return {
+          kind: "route",
+          path: "#/squares",
+          notice: "オープンチャット本体が特定できないためノートを開けません",
+        };
       }
       if (!a || a === "main" || a === "home") {
         return { kind: "route", path: "#/squares" };

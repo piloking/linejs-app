@@ -46,12 +46,26 @@ describe("router: note routes", () => {
       notePostId: "note-1",
     });
 
-    const square = { kind: "square" as const, chatMid: "m-hobby-talk" };
+    const square = { kind: "square" as const, chatMid: "m-hobby-talk", squareMid: "s-hobby" };
+    expect(notesPath(square)).toBe("#/notes/square/s-hobby/m-hobby-talk");
     expect(parseHash(notesPath(square))).toMatchObject({
       tab: "notes",
       noteScope: square,
       noteView: "list",
     });
+    expect(parseHash(noteNewPath(square))).toMatchObject({
+      tab: "notes", noteScope: square, noteView: "new",
+    });
+    expect(parseHash(notePath(square, "note-1"))).toMatchObject({
+      tab: "notes", noteScope: square, noteView: "detail", notePostId: "note-1",
+    });
+    expect(parseHash(noteEditPath(square, "note-1"))).toMatchObject({
+      tab: "notes", noteScope: square, noteView: "edit", notePostId: "note-1",
+    });
+    // Old chat-only square note route: no squareMid, cannot open
+    // notes (the Square is never guessed from the squareChatMid).
+    expect(parseHash("#/notes/square/m-hobby-talk")).toMatchObject({ tab: "squares" });
+    expect(parseHash("#/notes/square/m-hobby-talk").noteScope).toBeUndefined();
   });
 
   it("rejects unknown note kinds and keeps existing routes intact", () => {

@@ -1,8 +1,9 @@
 // Note (ノート) UI for group chats and Square chats — a linejs-app
 // addition (the official extension has no note surface either).
-// Routes: #/notes/:kind/:chatMid[/new|/:postId[/edit]] (see router.ts).
+// Routes: #/notes/group/:chatMid[...] and
+// #/notes/square/:squareMid/:squareChatMid[...] (see router.ts).
 import { useCallback, useEffect, useState } from "preact/hooks";
-import type { LineBackend, NoteCommentDto, NoteDto, NoteScope, ProfileDto } from "../backend/types";
+import type { LineBackend, NoteDto, NoteScope, ProfileDto } from "../backend/types";
 import { Icon } from "./icons";
 import {
   Avatar,
@@ -30,10 +31,26 @@ interface Props {
 
 const formatWhen = (ts: number) => (ts ? `${formatDateLabel(ts)} ${formatTime(ts)}` : "");
 
+/**
+ * Placeholder for a note with no text (media-only etc.). Note media
+ * itself is never displayed; hasMedia only picks this label.
+ */
+const emptyNoteLabel = (note: NoteDto) => (note.hasMedia ? "（メディア）" : "（本文なし）");
+
+/** List-card title/body: first non-empty line, then the rest. */
+function noteCardText(note: NoteDto): { title: string; body: string } {
+  if (!note.text.trim()) return { title: emptyNoteLabel(note), body: "" };
+  const lines = note.text.split("\n");
+  const titleIndex = lines.findIndex((line) => line.trim());
+  return {
+    title: lines[titleIndex],
+    body: lines.slice(titleIndex + 1).join("\n").trim(),
+  };
+}
+
 export function NotesPage({ backend, scope, view, postId, profile, title, onBack }: Props) {
   const [notes, setNotes] = useState<NoteDto[] | null>(null);
   const [note, setNote] = useState<NoteDto | null>(null);
-  const [comments, setComments] = useState<NoteCommentDto[] | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -72,18 +89,13 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
     if (!postId) return;
     setError("");
     setNote(null);
-    setComments(null);
     try {
-      const [loaded, loadedComments] = await Promise.all([
-        backend.getNote(scope, postId),
-        backend.listNoteComments(scope, postId),
-      ]);
+      // Comments are embedded in the note; no comment-list fetch.
+      const loaded = await backend.getNote(scope, postId);
       setNote(loaded);
-      setComments(loadedComments);
       setFormText(loaded.text);
     } catch (e) {
       setError(errText(e));
-      setComments([]);
     }
   }, [backend, scope.kind, scope.chatMid, postId]);
 
@@ -147,8 +159,11 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
     void run(async () => {
       const created = await backend.createNoteComment(scope, postId, commentText);
       void invalidateNotesCache(profile.mid, scope);
-      setComments((prev) => [...(prev ?? []), created]);
-      setNote((prev) => (prev ? { ...prev, commentCount: prev.commentCount + 1 } : prev));
+      setNote((prev) =>
+        prev
+          ? { ...prev, comments: [...prev.comments, created], commentCount: prev.commentCount + 1 }
+          : prev,
+      );
       setCommentText("");
     }, "コメントできませんでした");
   };
@@ -242,7 +257,9 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
                   <span class="muted">（更新 {formatWhen(note.updatedAt)}）</span>
                 )}
               </div>
-              <div class="note-body-text">{note.text}</div>
+              <div class={`note-body-text${note.text.trim() ? "" : " muted"}`}>
+                {note.text.trim() ? note.text : emptyNoteLabel(note)}
+              </div>
               <div class="note-actions">
                 <button
                   type="button"
@@ -270,9 +287,8 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
               {notice && <div class="error-box" role="alert">{notice}</div>}
               <section class="note-comments" aria-label="コメント">
                 <h3>コメント</h3>
-                {comments === null && <Spinner />}
-                {comments !== null && comments.length === 0 && <EmptyState text="コメントはまだありません" />}
-                {(comments ?? []).map((comment) => (
+                {note.comments.length === 0 && <EmptyState text="コメントはまだありません" />}
+                {note.comments.map((comment) => (
                   <div key={comment.commentId} class="note-comment">
                     <button
                       type="button"
@@ -333,20 +349,23 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
           <EmptyState text="ノートはまだありません。「新規作成」から書けます。" />
         )}
         <div class="note-list">
-          {(notes ?? []).map((item) => (
-            <button
-              key={item.postId}
-              type="button"
-              class="note-card"
-              onClick={() => navigate(notePath(scope, item.postId))}
-            >
-              <span class="note-card-title">{item.text.split("\n")[0]}</span>
-              <span class="note-card-body">{item.text.split("\n").slice(1).join("\n").trim()}</span>
-              <span class="note-card-meta">
-                {item.authorName} ・ {formatWhen(item.updatedAt)} ・ <Icon name="heart" size={12} /> {item.likeCount} ・ <Icon name="comment" size={12} /> {item.commentCount}
-              </span>
-            </button>
-          ))}
+          {(notes ?? []).map((item) => {
+            const card = noteCardText(item);
+            return (
+              <button
+                key={item.postId}
+                type="button"
+                class="note-card"
+                onClick={() => navigate(notePath(scope, item.postId))}
+              >
+                <span class="note-card-title">{card.title}</span>
+                {card.body && <span class="note-card-body">{card.body}</span>}
+                <span class="note-card-meta">
+                  {item.authorName} ・ {formatWhen(item.updatedAt)} ・ <Icon name="heart" size={12} /> {item.likeCount} ・ <Icon name="comment" size={12} /> {item.commentCount}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
     </section>

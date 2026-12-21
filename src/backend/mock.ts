@@ -9,6 +9,10 @@ import {
   compareChatsByUnread,
   compareSquareChats,
   DEFAULT_SETTINGS,
+  noteHomeId,
+  type AlbumDto,
+  type AlbumInput,
+  type AlbumMediaDto,
   type BackendEvent,
   type ChatDto,
   type ConnectionSettings,
@@ -173,12 +177,15 @@ export class MockBackend implements LineBackend {
   private squareChats: SquareChatDto[];
   private squareMembers = new Map<string, UserDto[]>();
   private squareMessages = new Map<string, MessageDto[]>();
-  /** Notes keyed by `${scope.kind}:${scope.chatMid}`; comments by postId. */
+  /** Notes keyed by `${scope.kind}:${noteHomeId(scope)}` (Square: per-Square); comments embedded. */
   private notes = new Map<string, NoteDto[]>();
+  /** Albums keyed by chatMid (group / 1:1 only), media embedded. */
+  private albums = new Map<string, { album: AlbumDto; media: AlbumMediaDto[] }[]>();
+  /** Album media bodies kept locally so download/display round-trips (mock). */
+  private albumMediaBlobs = new Map<string, Blob>();
   private combinations = new Map<string, CombinationLayout[]>();
   /** Uploaded media kept locally so download/display round-trips (mock). */
   private localMedia = new Map<string, Blob>();
-  private noteComments = new Map<string, NoteCommentDto[]>();
 
   constructor(settings: ConnectionSettings = DEFAULT_SETTINGS, options: MockBackendOptions = {}) {
     this.settings = { ...settings };
@@ -423,7 +430,17 @@ export class MockBackend implements LineBackend {
     ];
     const byMid = (mid: string) => FRIENDS.find((f) => f.mid === mid)!;
     const selfUser: UserDto = { mid: SELF.mid, displayName: SELF.displayName, isFriend: false };
-    this.squareMembers.set("m-hobby-talk", [selfUser, byMid("u-aoi"), byMid("u-sho"), byMid("u-yui")]);
+    // Square bot (v… mid): not a SquareMember on the real server;
+    // name/icon come from getSquareBot and it rides in the members
+    // list for sender/mention/member-list resolution (isBot).
+    const botUser: UserDto = {
+      mid: "v-mock-bot",
+      displayName: "お知らせBot（モック）",
+      pictureUrl: "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='104' height='104'%3E%3Crect width='104' height='104' fill='%237c3aed'/%3E%3Ctext x='52' y='66' font-size='44' text-anchor='middle' fill='white'%3EB%3C/text%3E%3C/svg%3E",
+      isFriend: false,
+      isBot: true,
+    };
+    this.squareMembers.set("m-hobby-talk", [selfUser, byMid("u-aoi"), byMid("u-sho"), byMid("u-yui"), botUser]);
     this.squareMembers.set("m-hobby-photo", [selfUser, byMid("u-misaki"), byMid("u-rin")]);
     this.squareMembers.set("t-dev-qa", [selfUser, byMid("u-ken"), byMid("u-daisuke"), byMid("u-yuma")]);
     const seedSquare = (chatMid: string, list: SeedMessage[]) => {
@@ -434,6 +451,7 @@ export class MockBackend implements LineBackend {
       { fromMid: "u-sho", text: "週末の予定は？", minutesAgo: 120 },
       { fromMid: SELF.mid, text: "近くの山に行こうかと", minutesAgo: 115, readByCount: 2 },
       { fromMid: "u-aoi", text: "山に登る予定です", minutesAgo: 110, reactions: [{ mid: "u-yui", reaction: "👍" }] },
+      { fromMid: "v-mock-bot", text: "Botからのお知らせです（モック）", minutesAgo: 100 },
       { fromMid: "u-yui", text: "天気も良さそうですね", minutesAgo: 25 },
     ]);
     seedSquare("m-hobby-photo", [
@@ -446,21 +464,28 @@ export class MockBackend implements LineBackend {
       { fromMid: "u-yuma", text: "ありがとう、直りました", minutesAgo: 180 },
     ]);
 
-    // --- Note seed: one group (開発チーム) + one Square chat (雑談), plus a
-    // second group note authored by self so edit/delete are exercisable.
+    // --- Note seed: group (開発チーム) + Square (趣味の広場) notes, a
+    // self-authored group note so edit/delete are exercisable, and a
+    // media-only group note (empty text, hasMedia) for the placeholder.
     const seedNote = (
       scope: NoteScope,
-      note: Omit<NoteDto, "postId" | "chatMid" | "commentCount"> & { comments: Omit<NoteCommentDto, "commentId" | "postId">[] },
+      note: Omit<NoteDto, "postId" | "chatMid" | "commentCount" | "comments" | "hasMedia"> & {
+        comments: Omit<NoteCommentDto, "commentId" | "postId">[];
+        hasMedia?: boolean;
+      },
     ) => {
       const postId = this.nextId("note");
-      const { comments, ...rest } = note;
-      const dto: NoteDto = { ...rest, postId, chatMid: scope.chatMid, commentCount: comments.length };
+      const { comments, hasMedia, ...rest } = note;
+      const dto: NoteDto = {
+        ...rest,
+        postId,
+        chatMid: noteHomeId(scope),
+        commentCount: comments.length,
+        comments: comments.map((c) => ({ ...c, commentId: this.nextId("comment"), postId })),
+        hasMedia: hasMedia ?? false,
+      };
       const key = noteScopeKey(scope);
       this.notes.set(key, [...(this.notes.get(key) ?? []), dto]);
-      this.noteComments.set(
-        postId,
-        comments.map((c) => ({ ...c, commentId: this.nextId("comment"), postId })),
-      );
     };
     const nameOf = (mid: string) =>
       mid === SELF.mid ? SELF.displayName : (FRIENDS.find((f) => f.mid === mid)?.displayName ?? mid);
@@ -493,7 +518,22 @@ export class MockBackend implements LineBackend {
       },
     );
     seedNote(
-      { kind: "square", chatMid: "m-hobby-talk" },
+      { kind: "group", chatMid: "c-group-dev" },
+      {
+        // Media-only note: no text, media itself is never displayed.
+        text: "",
+        authorMid: "u-ken",
+        authorName: nameOf("u-ken"),
+        createdAt: now - 30 * 60 * 60_000,
+        updatedAt: now - 30 * 60 * 60_000,
+        likeCount: 0,
+        likedByMe: false,
+        comments: [],
+        hasMedia: true,
+      },
+    );
+    seedNote(
+      { kind: "square", chatMid: "m-hobby-talk", squareMid: "s-hobby" },
       {
         text: "週末登山の持ち物リスト\n\n水 1L、雨具、ヘッドライト、行動食。集合は駅前に8時です。",
         authorMid: "u-aoi",
@@ -508,6 +548,65 @@ export class MockBackend implements LineBackend {
         ],
       },
     );
+
+    // --- Album seed: group (開発チーム) + 1:1 (佐藤 葵) albums with
+    // placeholder SVG media so grid/viewer/delete are exercisable.
+    const seedAlbum = (
+      chatMid: string,
+      title: string,
+      daysAgo: number,
+      media: { kind: AlbumMediaDto["kind"]; ownerMid: string; label: string; color: string }[],
+    ) => {
+      const albumId = this.nextId("album");
+      const createdAt = now - daysAgo * 24 * 60 * 60_000;
+      const items: AlbumMediaDto[] = media.map((m, i) => {
+        const mediaId = this.nextId("album-media");
+        this.albumMediaBlobs.set(
+          mediaId,
+          new Blob(
+            [
+              `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480">` +
+                `<rect width="100%" height="100%" fill="${m.color}"/>` +
+                `<text x="50%" y="50%" font-size="36" fill="#fff" text-anchor="middle">${m.label}</text></svg>`,
+            ],
+            { type: "image/svg+xml" },
+          ),
+        );
+        return {
+          mediaId,
+          albumId,
+          chatMid,
+          kind: m.kind,
+          oid: `mock-oid-${mediaId}`,
+          width: 640,
+          height: 480,
+          createdAt: createdAt + i * 60_000,
+          ownerMid: m.ownerMid,
+        };
+      });
+      const album: AlbumDto = {
+        albumId,
+        chatMid,
+        title,
+        mediaCount: items.length,
+        createdAt,
+        updatedAt: items.length ? items[items.length - 1].createdAt : createdAt,
+      };
+      this.albums.set(chatMid, [...(this.albums.get(chatMid) ?? []), { album, media: items }]);
+    };
+    seedAlbum("c-group-dev", "合宿の写真", 6, [
+      { kind: "image", ownerMid: "u-misaki", label: "mock album 1", color: "#06c755" },
+      { kind: "image", ownerMid: "u-ken", label: "mock album 2", color: "#1e88e5" },
+      { kind: "image", ownerMid: SELF.mid, label: "mock album 3", color: "#8e24aa" },
+      { kind: "video", ownerMid: "u-sho", label: "mock video", color: "#fb8c00" },
+    ]);
+    seedAlbum("c-group-dev", "リリース記念", 1, [
+      { kind: "image", ownerMid: SELF.mid, label: "mock album 4", color: "#00897b" },
+    ]);
+    seedAlbum("c-aoi", "旅行", 3, [
+      { kind: "image", ownerMid: "u-aoi", label: "mock album 5", color: "#5e35b1" },
+      { kind: "image", ownerMid: SELF.mid, label: "mock album 6", color: "#c0ca33" },
+    ]);
   }
 
   // ---- settings / session -------------------------------------------------
@@ -901,7 +1000,7 @@ export class MockBackend implements LineBackend {
     const now = this.nowFn();
     const note: NoteDto = {
       postId: this.nextId("note"),
-      chatMid: scope.chatMid,
+      chatMid: noteHomeId(scope),
       text,
       authorMid: SELF.mid,
       authorName: SELF.displayName,
@@ -910,10 +1009,11 @@ export class MockBackend implements LineBackend {
       likeCount: 0,
       likedByMe: false,
       commentCount: 0,
+      comments: [],
+      hasMedia: false,
     };
     const key = noteScopeKey(scope);
     this.notes.set(key, [...(this.notes.get(key) ?? []), note]);
-    this.noteComments.set(note.postId, []);
     return clone(note);
   }
 
@@ -933,15 +1033,6 @@ export class MockBackend implements LineBackend {
     if (note.authorMid !== SELF.mid) throw new Error("自分のノート以外は削除できません (mock)");
     const key = noteScopeKey(scope);
     this.notes.set(key, (this.notes.get(key) ?? []).filter((n) => n.postId !== postId));
-    this.noteComments.delete(postId);
-  }
-
-  async listNoteComments(scope: NoteScope, postId: string): Promise<NoteCommentDto[]> {
-    this.requireReady();
-    this.requireNote(scope, postId);
-    return clone(
-      [...(this.noteComments.get(postId) ?? [])].sort((a, b) => a.createdAt - b.createdAt),
-    );
   }
 
   async createNoteComment(scope: NoteScope, postId: string, text: string): Promise<NoteCommentDto> {
@@ -957,8 +1048,8 @@ export class MockBackend implements LineBackend {
       text: body,
       createdAt: this.nowFn(),
     };
-    this.noteComments.set(postId, [...(this.noteComments.get(postId) ?? []), comment]);
-    note.commentCount = this.noteComments.get(postId)!.length;
+    note.comments = [...note.comments, comment];
+    note.commentCount = note.comments.length;
     return clone(comment);
   }
 
@@ -984,8 +1075,12 @@ export class MockBackend implements LineBackend {
 
   private requireNoteScope(scope: NoteScope): void {
     if (scope.kind === "square") {
-      if (!this.squareChats.some((c) => c.mid === scope.chatMid)) {
-        throw new Error(`square chat not found: ${scope.chatMid} (mock)`);
+      // Notes belong to the Square (squareMid); the chat is only
+      // context, but it must exist and belong to that Square.
+      const chat = this.squareChats.find((c) => c.mid === scope.chatMid);
+      if (!chat || chat.squareMid !== scope.squareMid
+        || !this.squares.some((sq) => sq.mid === scope.squareMid)) {
+        throw new Error(`square not found: ${scope.squareMid} (mock)`);
       }
       return;
     }
@@ -1000,6 +1095,148 @@ export class MockBackend implements LineBackend {
     const note = (this.notes.get(noteScopeKey(scope)) ?? []).find((n) => n.postId === postId);
     if (!note) throw new Error(`note not found: ${postId} (mock)`);
     return note;
+  }
+
+  // ---- Albums -------------------------------------------------------------
+  // Group / 1:1 talk chats only (Square has no albums).
+
+  async listAlbums(chatMid: string): Promise<AlbumDto[]> {
+    this.requireReady();
+    this.requireAlbumChat(chatMid);
+    return clone(
+      [...(this.albums.get(chatMid) ?? [])]
+        .map((entry) => ({ ...entry.album, mediaCount: entry.media.length }))
+        .sort((a, b) => b.createdAt - a.createdAt),
+    );
+  }
+
+  async listAlbumMedia(chatMid: string, albumId: string): Promise<AlbumMediaDto[]> {
+    this.requireReady();
+    const entry = this.requireAlbum(chatMid, albumId);
+    return clone([...entry.media].sort((a, b) => b.createdAt - a.createdAt));
+  }
+
+  async createAlbum(chatMid: string, input: AlbumInput): Promise<AlbumDto> {
+    this.requireReady();
+    this.requireAlbumChat(chatMid);
+    const title = validateAlbumTitle(input.title);
+    const now = this.nowFn();
+    const album: AlbumDto = {
+      albumId: this.nextId("album"),
+      chatMid,
+      title,
+      mediaCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.albums.set(chatMid, [...(this.albums.get(chatMid) ?? []), { album, media: [] }]);
+    return clone(album);
+  }
+
+  async renameAlbum(chatMid: string, albumId: string, title: string): Promise<AlbumDto> {
+    this.requireReady();
+    const entry = this.requireAlbum(chatMid, albumId);
+    entry.album.title = validateAlbumTitle(title);
+    entry.album.updatedAt = this.nowFn();
+    return clone({ ...entry.album, mediaCount: entry.media.length });
+  }
+
+  async deleteAlbum(chatMid: string, albumId: string): Promise<void> {
+    this.requireReady();
+    const entry = this.requireAlbum(chatMid, albumId);
+    for (const media of entry.media) this.albumMediaBlobs.delete(media.mediaId);
+    this.albums.set(
+      chatMid,
+      (this.albums.get(chatMid) ?? []).filter((e) => e.album.albumId !== albumId),
+    );
+  }
+
+  async addAlbumMedia(
+    chatMid: string,
+    albumId: string,
+    files: File[],
+    options?: MediaTransferOptions,
+  ): Promise<AlbumMediaDto[]> {
+    this.requireReady();
+    const entry = this.requireAlbum(chatMid, albumId);
+    if (this.settings.obsMode === "disabled") throw obsDisabledError();
+    if (files.length === 0) throw new Error("追加するファイルを選んでください (mock)");
+    let loaded = 0;
+    const total = files.reduce((sum, f) => sum + f.size, 0);
+    for (const file of files) {
+      if (options?.signal?.aborted) throw mockAbortError();
+      if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) {
+        throw new Error(`アルバムに追加できるのは写真と動画だけです: ${file.name} (mock)`);
+      }
+      options?.onProgress?.({ phase: "uploading", loaded, total });
+      const mediaId = this.nextId("album-media");
+      this.albumMediaBlobs.set(mediaId, file);
+      entry.media.push({
+        mediaId,
+        albumId,
+        chatMid,
+        kind: file.type.startsWith("video/") ? "video" : "image",
+        oid: `mock-oid-${mediaId}`,
+        createdAt: this.nowFn(),
+        ownerMid: SELF.mid,
+      });
+      loaded += file.size;
+      options?.onProgress?.({ phase: "uploading", loaded, total });
+    }
+    entry.album.updatedAt = this.nowFn();
+    return this.listAlbumMedia(chatMid, albumId);
+  }
+
+  async deleteAlbumMedia(
+    chatMid: string,
+    albumId: string,
+    mediaIds: string[],
+  ): Promise<void> {
+    this.requireReady();
+    const entry = this.requireAlbum(chatMid, albumId);
+    const removing = new Set(mediaIds);
+    for (const mediaId of removing) this.albumMediaBlobs.delete(mediaId);
+    entry.media = entry.media.filter((m) => !removing.has(m.mediaId));
+    entry.album.updatedAt = this.nowFn();
+  }
+
+  async downloadAlbumMedia(
+    chatMid: string,
+    albumId: string,
+    media: AlbumMediaDto,
+    options?: MediaTransferOptions,
+  ): Promise<Blob> {
+    this.requireReady();
+    const entry = this.requireAlbum(chatMid, albumId);
+    if (this.settings.obsMode === "disabled") throw obsDisabledError();
+    if (options?.signal?.aborted) throw mockAbortError();
+    const found = entry.media.find((m) => m.mediaId === media.mediaId);
+    if (!found) throw new Error(`album media not found: ${media.mediaId} (mock)`);
+    options?.onProgress?.({ phase: "downloading", loaded: 0 });
+    const blob =
+      this.albumMediaBlobs.get(found.mediaId) ??
+      new Blob([IMAGE_PLACEHOLDER], { type: "image/svg+xml" });
+    options?.onProgress?.({ phase: "downloading", loaded: blob.size, total: blob.size });
+    return blob;
+  }
+
+  private requireAlbumChat(chatMid: string): void {
+    const chat = this.chats.find((c) => c.mid === chatMid);
+    if (!chat || chat.type === "room") {
+      throw new Error(`album chat not found: ${chatMid} (mock)`);
+    }
+  }
+
+  private requireAlbum(
+    chatMid: string,
+    albumId: string,
+  ): { album: AlbumDto; media: AlbumMediaDto[] } {
+    this.requireAlbumChat(chatMid);
+    const entry = (this.albums.get(chatMid) ?? []).find(
+      (e) => e.album.albumId === albumId,
+    );
+    if (!entry) throw new Error(`album not found: ${albumId} (mock)`);
+    return entry;
   }
 
   // ---- OBS media ----------------------------------------------------------
@@ -1490,7 +1727,13 @@ function requireProxyBase(obsProxyUrl: string): string {
 }
 
 function noteScopeKey(scope: NoteScope): string {
-  return `${scope.kind}:${scope.chatMid}`;
+  return `${scope.kind}:${noteHomeId(scope)}`;
+}
+
+function validateAlbumTitle(title: string): string {
+  const trimmed = title.trim();
+  if (!trimmed) throw new Error("アルバム名を入力してください (mock)");
+  return trimmed;
 }
 
 function validateNoteInput(input: NoteInput): NoteInput {

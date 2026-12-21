@@ -46,6 +46,7 @@ const ALLOWED_HOST_SUFFIXES = [
   "legy-backup.line-apps.com",
   "gw.line.naver.jp",
   "obs.line-apps.com",
+  "obs-jp.line-apps.com",
   "obs.line-scdn.net",
   "stickershop.line-scdn.net",
   "profile.line-scdn.net",

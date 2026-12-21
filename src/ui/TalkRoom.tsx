@@ -38,6 +38,8 @@ interface Props {
   subtitle?: string;
   /** When set, a ノート button is shown in the header. */
   onOpenNotes?: () => void;
+  /** When set, an アルバム button is shown in the header (talk only; Square has no albums). */
+  onOpenAlbums?: () => void;
   ui: UiSettings;
   conn: ConnectionSettings;
   incoming: IncomingEvent[];
@@ -218,7 +220,7 @@ function LinkifiedText({ text, onNotice }: { text: string; onNotice: (t: string)
   );
 }
 
-export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides, squareMid }: Props) {
+export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, onOpenAlbums, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides, squareMid }: Props) {
   const [messages, setMessages] = useState<MessageDto[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [error, setError] = useState("");
@@ -1202,6 +1204,11 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                 <Icon name="note" size={16} /> <span class="room-action-label">{tt("talk.menu.notes", "ノート")}</span>
               </button>
             )}
+            {onOpenAlbums && (
+              <button type="button" class="btn btn-ghost btn-small room-notes-btn" onClick={onOpenAlbums} aria-label={tt("chat.menu.albums", "アルバム")}>
+                <Icon name="mediaDefault" size={16} /> <span class="room-action-label">{tt("chat.menu.albums", "アルバム")}</span>
+              </button>
+            )}
             <button
               type="button"
               class={`btn btn-ghost room-icon-btn ${searchOpen ? "active" : ""}`}
@@ -1250,6 +1257,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             )}
             {onOpenNotes && (
               <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); onOpenNotes(); }}>{tt("talk.menu.notes", "ノート")}</button>
+            )}
+            {onOpenAlbums && (
+              <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); onOpenAlbums(); }}>{tt("chat.menu.albums", "アルバム")}</button>
             )}
             <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); toggleMuted(); }}>
               {muted ? "通知をオンにする（この端末内のみ）" : "通知をオフにする（この端末内のみ）"}
@@ -1900,7 +1910,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
 
       {membersOpen && (
         <PopupShell
-          title={`メンバー${memberList ? `（${memberList.length}人）` : ""}`}
+          title={`メンバー${memberList ? `（${memberList.filter((m) => !m.isBot).length}人）` : ""}`}
           onClose={() => setMembersOpen(false)}
           footer={(
             <button type="button" class="btn btn-outline button-cancel" onClick={() => setMembersOpen(false)}>{tt("chat.btn.close.tooltip", "閉じる")}</button>
@@ -1925,6 +1935,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                     {member.statusMessage && <span class="muted">{member.statusMessage}</span>}
                   </span>
                   {member.mid === profile.mid && <span class="profile-self-badge">自分</span>}
+                  {member.isBot && <span class="profile-self-badge">Bot</span>}
                 </button>
               </li>
             ))}

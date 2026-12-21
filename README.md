@@ -9,7 +9,7 @@ Chrome拡張版も同じUI/adapterを共通化する。
 
 ## 構成
 
-- `src/ui/`, `src/app.tsx` — Preact UI（タブ `/friends` `/chats` `/squares` `/addFriend` × トークルーム、設定6タブ+接続設定、ノート `/notes/:kind/:chatMid`）
+- `src/ui/`, `src/app.tsx` — Preact UI（タブ `/friends` `/chats` `/squares` `/addFriend` × トークルーム、設定6タブ+接続設定、ノート `/notes/group/:chatMid`・`/notes/square/:squareMid/:squareChatMid`）
 - `src/backend/types.ts` — LineBackend adapter契約（DTO+イベント）
 - `src/backend/linejs/` — LinejsBackend（ブラウザ標準化linejs、E2EEはlinejs担当）
 - `vendor/linejs/` — ブラウザ標準化linejsのvendoring（下記）
@@ -31,19 +31,27 @@ Chrome拡張版も同じUI/adapterを共通化する。
   `sendText` / `markRead` / `react` / `unsend` はsquareChatMid
   （m/t始まり）でオープンチャット分岐する。
 - ノート: グループトークルームとオープンチャットのチャットのヘッダ「📝 ノート」から
-  `#/notes/group/:chatMid` / `#/notes/square/:squareChatMid` へ。
+  `#/notes/group/:chatMid` / `#/notes/square/:squareMid/:squareChatMid` へ。
+  オープンチャットノートはSquare本体（squareMid、`s…`）単位で、同一Square内の
+  全チャットで同じ一覧になる（squareChatMidは戻り先コンテキストのみ）。
+  squareMidが取れないチャットではノート導線を出さない。
   一覧→閲覧→作成/編集/削除（自分のノートのみ）、コメント、いいね。
   adapter契約は `listNotes(scope)` / `getNote` / `createNote` /
-  `updateNote` / `deleteNote` / `listNoteComments` / `createNoteComment` /
-  `likeNote` / `unlikeNote`（scope = `{kind:"group"|"square", chatMid}`、
-  DTOは `NoteDto` / `NoteCommentDto`）。
+  `updateNote` / `deleteNote` / `createNoteComment` /
+  `likeNote` / `unlikeNote`（scope = `{kind:"group",chatMid}` |
+  `{kind:"square",chatMid,squareMid}`、
+  DTOは `NoteDto` / `NoteCommentDto`）。コメントは `NoteDto.comments`
+  に埋め込まれて返り、コメント一覧取得APIは呼ばない。ノートの
+  mediaは取得・表示せず、`NoteDto.hasMedia` のみ（本文が空の
+  ノートは一覧・詳細で「（メディア）」/「（本文なし）」表示）。
 - ノートAPIはlinejs側（`base.timeline` の
   `listGroupNotes` / `getGroupNote` / `createGroupNote` /
-  `updateGroupNote` / `deleteGroupNote` / `listGroupNoteComments` /
+  `updateGroupNote` / `deleteGroupNote` /
   `createGroupNoteComment` / `likeGroupNote` / `unlikeGroupNote` と
   オープンチャット版 `listSquareNotes` 等。将来linejs本体へPRできる形で
   browser-standardブランチに置いた）。app側
-  `src/backend/linejs/note.ts` はNoteDto（本文textのみ）への薄い
+  `src/backend/linejs/note.ts` はNoteDto（本文text・埋め込み
+  コメント・hasMedia）への薄い
   アダプタのみで、エンドポイント・ヘッダ・body形は持たない。
   方針: APIは常にlinejs側に置く（fetch.tsのURL組み立て・dto.ts・
   square-sync.tsはapp固有のため移さない）。
@@ -62,13 +70,16 @@ Chrome拡張版も同じUI/adapterを共通化する。
   未検証。author/いいね数/コメント数のフィールド名も未検証
   （緩い正規化で複数表記を許容）。
 - ノートにタイトル概念は無い（2026-12-21廃止）: DTO・UIとも
-  本文textのみ。一覧は本文の先頭行を見出し表示する。オープンチャットの
-  wire title/bodyが返る場合は本文へ統合して表示し、作成時は
-  title空・body=本文で送る。
-- オープンチャットノートはvylineでも未実装で裏付けが無いため、従来の
-  `/sn` + SQUARE_NOTE `1657618623` + `chatMid` 形式をlinejs側に
-  移しただけで**実サーバー未検証のまま**（channelAccessToken
-  抽出だけグループと共通）。
+  本文textのみ（+埋め込みコメントとhasMedia）。一覧は本文の
+  先頭行を見出し表示する。オープンチャットノートもtitle/bodyは無く
+  textのみ。
+- オープンチャットノートはAPK調査（`line-apk-census/SQUARE-NOTE.md`）で
+  グループノートと同一Note APIのhomeIdルーティングと確定:
+  `/sn` + SQUARE_NOTE `1657618623` + `homeId`=squareMid（`s…`）+
+  `sourceType=SQUARE_POST_LIST` 等、linejs側
+  `listSquareNotes({homeId})` / `createSquareNote({homeId,text})` 等の
+  形式に追随した。コメント/いいねの`actorId`は自squareMemberMidが
+  分かる場合のみ送る。**実サーバー未検証**（一覧1本の実証が先）。
 - ノートの接続先hostは設定endpointに追従する（既定
   legy-jp。legy-mock-proxy相手でも同じ経路）。
 

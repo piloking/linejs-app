@@ -2,14 +2,58 @@
 // (base.timeline.listGroupNotes / listSquareNotes / ... in linejs).
 //
 // All wire details live in linejs: group notes use the HOME channel
-// channelAccessToken + homeId form (list live-verified 2026-12-21),
-// Square notes keep the previous /sn form and remain UNVERIFIED.
-// Notes have no title concept (abolished 2026-12-21): the DTO is
-// text only. Square wire title/body fields, when present, are joined
-// into the text for display; creation sends title "" + body = text.
+// channelAccessToken + homeId form (list live-verified 2026-12-21);
+// Square notes use the same Note API routed to /sn with
+// homeId = squareMid ("s...", the Square itself, not a squareChatMid
+// "m...") in the APK form, and remain UNVERIFIED on a real server.
+// Notes have no title concept (abolished 2026-12-21): text only,
+// for Square notes too (no title/body anywhere).
+// Comments are embedded in the post (NotePost.comments) and mapped
+// into NoteDto.comments; the comment-list API is never called.
+// Note media is never fetched or displayed: only the hasMedia flag
+// crosses into the DTO, for the empty-text placeholder.
 
 import type { NoteComment, NotePost, Timeline } from "@evex-dev/linejs/base";
-import type { NoteCommentDto, NoteDto, NoteInput, NoteScope } from "../types";
+import {
+  noteHomeId,
+  type NoteCommentDto,
+  type NoteDto,
+  type NoteInput,
+  type NoteScope,
+} from "../types";
+
+/**
+ * Square note methods in their current linejs signature
+ * (homeId = squareMid, text only). The vendored linejs still
+ * declares the previous squareChatMid/title/body form; intersect
+ * with the new shape until the vendor copy is updated, after which
+ * this intersection is a no-op and can be dropped.
+ */
+type SquareNoteTimeline = Timeline & {
+  listSquareNotes(options: { homeId: string; postLimit?: number }): Promise<NotePost[]>;
+  getSquareNote(options: { homeId: string; postId: string }): Promise<NotePost>;
+  createSquareNote(options: { homeId: string; text: string }): Promise<NotePost>;
+  updateSquareNote(options: { homeId: string; postId: string; text: string }): Promise<NotePost>;
+  deleteSquareNote(options: { homeId: string; postId: string }): Promise<void>;
+  createSquareNoteComment(options: {
+    homeId: string;
+    postId: string;
+    text: string;
+    actorId?: string;
+  }): Promise<NoteComment>;
+  likeSquareNote(options: { homeId: string; postId: string; actorId?: string }): Promise<NotePost>;
+  unlikeSquareNote(options: { homeId: string; postId: string }): Promise<NotePost>;
+};
+
+/**
+ * NotePost as parsed by linejs, with the embedded comments and the
+ * media flag. Optional here so a post shape without them (e.g. a
+ * create/like response) still maps, to no comments / no media.
+ */
+type NotePostEmbedded = NotePost & {
+  comments?: NoteComment[];
+  hasMedia?: boolean;
+};
 
 function validateInput(input: NoteInput): NoteInput {
   const text = input.text.trim();
@@ -19,19 +63,17 @@ function validateInput(input: NoteInput): NoteInput {
   return { text };
 }
 
-function postText(post: NotePost): string {
-  if (post.text) return post.text;
-  const title = post.title?.trim() ?? "";
-  const body = post.body?.trim() ?? "";
-  if (title && body) return `${title}\n\n${body}`;
-  return title || body;
-}
-
 export interface NoteAdapterDeps {
   /** linejs Timeline service (base.timeline) of the current client. */
   timeline: () => Timeline;
   profileMid: () => string;
   profileName: () => string;
+  /**
+   * Own squareMemberMid ("p...") in a Square, when known. Sent as
+   * actorId on Square comment/like only then; omitted when unknown
+   * (whether the server requires it is unverified).
+   */
+  selfSquareMemberMid?: (squareMid: string) => string | undefined;
 }
 
 export class NoteAdapter {
@@ -50,12 +92,12 @@ export class NoteAdapter {
     }
   }
 
-  #toDto(post: NotePost, scope: NoteScope): NoteDto {
+  #toDto(post: NotePostEmbedded, scope: NoteScope): NoteDto {
     const authorMid = post.authorMid;
     return {
       postId: post.postId,
-      chatMid: post.homeId || scope.chatMid,
-      text: postText(post),
+      chatMid: post.homeId || noteHomeId(scope),
+      text: post.text ?? "",
       authorMid,
       authorName:
         post.authorName ??
@@ -69,6 +111,10 @@ export class NoteAdapter {
       likeCount: post.likeCount,
       likedByMe: post.likedByMe,
       commentCount: post.commentCount,
+      comments: (post.comments ?? []).map((comment: NoteComment) =>
+        this.#commentToDto(comment, post.postId)
+      ),
+      hasMedia: post.hasMedia ?? false,
     };
   }
 
@@ -90,79 +136,97 @@ export class NoteAdapter {
     };
   }
 
+  #timeline(): SquareNoteTimeline {
+    return this.#deps.timeline() as SquareNoteTimeline;
+  }
+
+  /** Square note homeId; never falls back to the squareChatMid. */
+  #squareHomeId(scope: Extract<NoteScope, { kind: "square" }>): string {
+    if (!scope.squareMid || scope.squareMid === scope.chatMid) {
+      throw new Error("オープンチャット本体（squareMid）が特定できないためノートを開けません");
+    }
+    return scope.squareMid;
+  }
+
+  #actorId(scope: Extract<NoteScope, { kind: "square" }>): { actorId?: string } {
+    const actorId = this.#deps.selfSquareMemberMid?.(scope.squareMid);
+    return actorId ? { actorId } : {};
+  }
+
   async listNotes(scope: NoteScope): Promise<NoteDto[]> {
-    const timeline = this.#deps.timeline();
+    const timeline = this.#timeline();
     const posts = scope.kind === "square"
-      ? await timeline.listSquareNotes({ squareChatMid: scope.chatMid })
+      ? await timeline.listSquareNotes({ homeId: this.#squareHomeId(scope) })
       : await timeline.listGroupNotes({ homeId: scope.chatMid });
     return posts.map((post: NotePost) => this.#toDto(post, scope));
   }
 
   async getNote(scope: NoteScope, postId: string): Promise<NoteDto> {
-    const timeline = this.#deps.timeline();
+    const timeline = this.#timeline();
     const post = scope.kind === "square"
-      ? await timeline.getSquareNote({ squareChatMid: scope.chatMid, postId })
+      ? await timeline.getSquareNote({ homeId: this.#squareHomeId(scope), postId })
       : await timeline.getGroupNote({ homeId: scope.chatMid, postId });
     return this.#toDto(post, scope);
   }
 
   async createNote(scope: NoteScope, input: NoteInput): Promise<NoteDto> {
     const { text } = validateInput(input);
-    const timeline = this.#deps.timeline();
+    const timeline = this.#timeline();
     const post = scope.kind === "square"
-      ? await timeline.createSquareNote({ squareChatMid: scope.chatMid, title: "", body: text })
+      ? await timeline.createSquareNote({ homeId: this.#squareHomeId(scope), text })
       : await timeline.createGroupNote({ homeId: scope.chatMid, text });
     return this.#toDto(post, scope);
   }
 
   async updateNote(scope: NoteScope, postId: string, input: NoteInput): Promise<NoteDto> {
     const { text } = validateInput(input);
-    const timeline = this.#deps.timeline();
+    const timeline = this.#timeline();
     const post = scope.kind === "square"
-      ? await timeline.updateSquareNote({ squareChatMid: scope.chatMid, postId, title: "", body: text })
+      ? await timeline.updateSquareNote({ homeId: this.#squareHomeId(scope), postId, text })
       : await timeline.updateGroupNote({ homeId: scope.chatMid, postId, text });
     return this.#toDto(post, scope);
   }
 
   async deleteNote(scope: NoteScope, postId: string): Promise<void> {
-    const timeline = this.#deps.timeline();
+    const timeline = this.#timeline();
     if (scope.kind === "square") {
-      await timeline.deleteSquareNote({ squareChatMid: scope.chatMid, postId });
+      await timeline.deleteSquareNote({ homeId: this.#squareHomeId(scope), postId });
     } else {
       await timeline.deleteGroupNote({ homeId: scope.chatMid, postId });
     }
   }
 
-  async listNoteComments(scope: NoteScope, postId: string): Promise<NoteCommentDto[]> {
-    const timeline = this.#deps.timeline();
-    const comments = scope.kind === "square"
-      ? await timeline.listSquareNoteComments({ squareChatMid: scope.chatMid, postId })
-      : await timeline.listGroupNoteComments({ homeId: scope.chatMid, postId });
-    return comments.map((comment: NoteComment) => this.#commentToDto(comment, postId));
-  }
-
   async createNoteComment(scope: NoteScope, postId: string, text: string): Promise<NoteCommentDto> {
     const body = text.trim();
     if (!body) throw new Error("コメントを入力してください");
-    const timeline = this.#deps.timeline();
+    const timeline = this.#timeline();
     const comment = scope.kind === "square"
-      ? await timeline.createSquareNoteComment({ squareChatMid: scope.chatMid, postId, text: body })
+      ? await timeline.createSquareNoteComment({
+          homeId: this.#squareHomeId(scope),
+          postId,
+          text: body,
+          ...this.#actorId(scope),
+        })
       : await timeline.createGroupNoteComment({ homeId: scope.chatMid, postId, text: body });
     return this.#commentToDto(comment, postId);
   }
 
   async likeNote(scope: NoteScope, postId: string): Promise<NoteDto> {
-    const timeline = this.#deps.timeline();
+    const timeline = this.#timeline();
     const post = scope.kind === "square"
-      ? await timeline.likeSquareNote({ squareChatMid: scope.chatMid, postId })
+      ? await timeline.likeSquareNote({
+          homeId: this.#squareHomeId(scope),
+          postId,
+          ...this.#actorId(scope),
+        })
       : await timeline.likeGroupNote({ homeId: scope.chatMid, postId });
     return this.#toDto(post, scope);
   }
 
   async unlikeNote(scope: NoteScope, postId: string): Promise<NoteDto> {
-    const timeline = this.#deps.timeline();
+    const timeline = this.#timeline();
     const post = scope.kind === "square"
-      ? await timeline.unlikeSquareNote({ squareChatMid: scope.chatMid, postId })
+      ? await timeline.unlikeSquareNote({ homeId: this.#squareHomeId(scope), postId })
       : await timeline.unlikeGroupNote({ homeId: scope.chatMid, postId });
     return this.#toDto(post, scope);
   }

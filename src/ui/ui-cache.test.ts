@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NoteDto, NoteScope } from "../backend/types";
 import {
   NOTES_CACHE_TTL_MS,
+  notesScopeKey,
   clearDraft,
   draftStorageKey,
   invalidateNotesCache,
@@ -19,7 +20,7 @@ import {
 } from "./ui-cache";
 
 const groupScope: NoteScope = { kind: "group", chatMid: "c-group1" };
-const squareScope: NoteScope = { kind: "square", chatMid: "m-squarechat1" };
+const squareScope: NoteScope = { kind: "square", chatMid: "m-squarechat1", squareMid: "s-square1" };
 
 function note(postId: string): NoteDto {
   return {
@@ -33,6 +34,17 @@ function note(postId: string): NoteDto {
     likeCount: 2,
     likedByMe: false,
     commentCount: 1,
+    comments: [
+      {
+        commentId: "comment-1",
+        postId,
+        authorMid: "u-other",
+        authorName: "相手",
+        text: "コメント",
+        createdAt: 1700000002000,
+      },
+    ],
+    hasMedia: false,
   };
 }
 
@@ -142,5 +154,31 @@ describe("notes cache (localStorage path)", () => {
       JSON.stringify({ savedAt: Date.now(), notes: [{ postId: 1 }] }),
     );
     expect(await loadNotesCache("u-self", groupScope)).toBeNull();
+    // Entries cached before embedded comments/hasMedia are rejected.
+    const legacy = { ...note("post-legacy") } as Record<string, unknown>;
+    delete legacy.comments;
+    delete legacy.hasMedia;
+    localStorage.setItem(
+      notesStorageKey("u-self", groupScope),
+      JSON.stringify({ savedAt: Date.now(), notes: [legacy] }),
+    );
+    expect(await loadNotesCache("u-self", groupScope)).toBeNull();
+  });
+
+  it("square notes cache is shared across chats of one Square, split by Square", async () => {
+    const otherChatSameSquare: NoteScope = {
+      kind: "square", chatMid: "m-squarechat2", squareMid: "s-square1",
+    };
+    const otherSquare: NoteScope = {
+      kind: "square", chatMid: "m-squarechat1", squareMid: "s-square2",
+    };
+    expect(notesScopeKey("u-self", otherChatSameSquare))
+      .toBe(notesScopeKey("u-self", squareScope));
+    expect(notesScopeKey("u-self", otherSquare))
+      .not.toBe(notesScopeKey("u-self", squareScope));
+    await saveNotesCache("u-self", squareScope, [note("post-9")]);
+    expect((await loadNotesCache("u-self", otherChatSameSquare))?.map((n) => n.postId))
+      .toEqual(["post-9"]);
+    expect(await loadNotesCache("u-self", otherSquare)).toBeNull();
   });
 });

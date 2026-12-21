@@ -22,6 +22,9 @@ import {
   updateChatWithMessage,
 } from "../types";
 import type {
+  AlbumDto,
+  AlbumInput,
+  AlbumMediaDto,
   BackendEvent,
   ChatDto,
   ConnectionSettings,
@@ -68,6 +71,7 @@ import {
   type ObsTransferControl,
 } from "./fetch";
 import { NoteAdapter } from "./note";
+import { AlbumAdapter, type MoaLike } from "./album";
 import {
   applyFetchedSquare,
   applyFetchedSquareChat,
@@ -75,9 +79,17 @@ import {
   createSquareSyncState,
   missingSquareIcons,
   restoreSquareSync,
+  squareBotEventOf,
   squareSyncStateFromRecords,
   type SquareSyncState,
 } from "./square-sync";
+import {
+  isBotMid,
+  mergeMemberMidsForPersist,
+  SquareBotResolver,
+  synthesizeSquareMembers,
+  type SquareBotApi,
+} from "./square-bot";
 import {
   CacheDb,
   deserializeRaw,
@@ -168,8 +180,26 @@ export class LinejsBackend implements LineBackend {
   #talkBootstrapInFlight: Promise<void> | null = null;
   /** Lazy single-chat/contact detail refresh dedupe (TTL, design 3.2). */
   #detailRefreshInFlight = new Set<string>();
+  /**
+   * Square bot (v…) profile/membership resolution (square-bot.ts).
+   * The vendored linejs predates BaseClient.squareBot, so it is
+   * received through an intersection type (album.ts pattern) and is
+   * undefined at runtime until the vendor refresh lands.
+   */
+  #squareBots = new SquareBotResolver({
+    api: () =>
+      (this.#base as (BaseClient & { squareBot?: SquareBotApi }) | null)
+        ?.squareBot,
+    db: () => this.#cacheDb(),
+    emitChatUpdated: (chatMid) => this.#emit({ type: "chat-updated", chatMid }),
+    ttlMs: CONTACT_TTL_MS,
+  });
+  /** getSquareChatMembers background refresh dedupe + min interval. */
+  #squareMembersInFlight = new Map<string, Promise<{ list: UserDto[]; changed: boolean }>>();
+  #squareMembersFetchedAt = new Map<string, number>();
   /** Talk sync (/SYNC4) polling fallback revision; null = not baselined. */
   #noteApi: NoteAdapter | null = null;
+  #albumApi: AlbumAdapter | null = null;
   /** Progress/cancel plumbing for the OBS transfer in flight (fetch.ts). */
   #obsControl: ObsTransferControl = createObsTransferControl();
   // OBS encrypted access tokens live in linejs (base.obs): issuance,
@@ -196,6 +226,7 @@ export class LinejsBackend implements LineBackend {
     // the in-memory verification so that check actually runs.
     const count = await this.#storage.importEntries(entries, mode);
     this.#dbOwnerMid = "";
+    this.#squareBots.reset();
     this.#squareSync = createSquareSyncState();
     this.#squareSyncOwnerMid = "";
     this.#squareSyncLoaded = false;
@@ -318,6 +349,7 @@ export class LinejsBackend implements LineBackend {
     this.#settings = settings;
     if (transportChanged) {
       this.#noteApi?.clearTokens();
+      this.#albumApi?.clearTokens();
       this.#base?.obs.clearEncryptedAccessTokens();
     }
     if (!transportChanged || !this.#base) return;
@@ -339,6 +371,7 @@ export class LinejsBackend implements LineBackend {
 
   dispose(): void {
     this.#noteApi?.clearTokens();
+    this.#albumApi?.clearTokens();
     this.#base?.obs.clearEncryptedAccessTokens();
     this.#stopListen();
     this.#generation++;
@@ -487,6 +520,7 @@ export class LinejsBackend implements LineBackend {
 
   async logout(): Promise<void> {
     this.#noteApi?.clearTokens();
+    this.#albumApi?.clearTokens();
     this.#base?.obs.clearEncryptedAccessTokens();
     this.#stopListen();
     this.#generation++;
@@ -512,6 +546,8 @@ export class LinejsBackend implements LineBackend {
         : []),
     ]);
     this.#dbOwnerMid = "";
+    this.#squareBots.reset();
+    this.#squareMembersFetchedAt.clear();
     this.#squareSync = createSquareSyncState();
     this.#squareSyncOwnerMid = "";
     this.#squareSyncLoaded = false;
@@ -1854,6 +1890,12 @@ export class LinejsBackend implements LineBackend {
           await this.#onSquareEvent(event);
         } else {
           applySquareEvent(this.#squareSync, event);
+          // Bot membership/profile side of the fold (AddBot name is
+          // saved immediately; icon fetch runs in the background).
+          const botEvent = squareBotEventOf(event);
+          if (botEvent) {
+            await this.#squareBots.applyBotEvent(botEvent).catch(() => {});
+          }
           const raw = squareEventMessage(event);
           if (raw) {
             const chatMid =
@@ -1867,6 +1909,11 @@ export class LinejsBackend implements LineBackend {
                 messageToDto(raw, { chatMid, e2eeState: "plain" }),
                 raw,
               );
+              if (raw.from && isBotMid(raw.from)) {
+                await this.#squareBots
+                  .noteBotSender(chatMid, raw.from)
+                  .catch(() => {});
+              }
             }
           }
         }
@@ -1982,48 +2029,110 @@ export class LinejsBackend implements LineBackend {
    * SquareChat members from the DB (members + contacts stores),
    * returned immediately with a background refresh; fetched and
    * persisted on first use. Also records memberCount on the
-   * squareChats record.
+   * squareChats record. Known Square bots (v… in the members store,
+   * learned from AddBot events / bot senders) are synthesized into
+   * the list resolved via contacts -- getSquareChatMembers never
+   * returns them -- and their profiles refresh in the background.
+   * memberCount counts SquareMembers only (whether the server
+   * counts bots is unconfirmed, so the display stays as before).
    */
   async listSquareMembers(squareChatMid: string): Promise<UserDto[]> {
     const base = this.#requireReady();
     const db = await this.#ensureDbReady();
-    const fetchAndPersist = async (): Promise<UserDto[]> => {
-      const res = await continueRequest({
-        handler: (arg: { squareChatMid: string; limit: number; continuationToken?: string }) =>
-          base.square.getSquareChatMembers(arg),
-        arg: { squareChatMid, limit: 100 },
-      });
-      const members: UserDto[] = (res.squareChatMembers ?? []).map(squareMemberToUserDto);
-      const now = Date.now();
-      await db.putMembers(squareChatMid, members.map((m) => m.mid));
-      for (const member of members) {
-        await db.putContact({ ...member, updatedAt: now });
-      }
-      await db.updateSquareChat(squareChatMid, (record) => ({
-        ...record,
-        memberCount: members.length,
-        updatedAt: now,
-      }));
-      const chat = this.#squareSync.chats.get(squareChatMid);
-      if (chat) chat.memberCount = members.length;
-      return members;
+    const fetchAndPersist = (): Promise<{ list: UserDto[]; changed: boolean }> => {
+      const running = this.#squareMembersInFlight.get(squareChatMid);
+      if (running) return running;
+      const run = (async () => {
+        const res = await continueRequest({
+          handler: (arg: { squareChatMid: string; limit: number; continuationToken?: string }) =>
+            base.square.getSquareChatMembers(arg),
+          arg: { squareChatMid, limit: 100 },
+        });
+        const members: UserDto[] = (res.squareChatMembers ?? []).map(squareMemberToUserDto);
+        const now = Date.now();
+        const existingMids = await db.getMembers(squareChatMid);
+        const contacts = new Map(
+          (await db.allContacts()).map((c) => [c.mid, c] as const),
+        );
+        // putMembers replaces the list; bots are not in the fetch
+        // result, so merge their known mids back in or the refresh
+        // would wipe bot membership on every room open.
+        const mergedMids = mergeMemberMidsForPersist(
+          members.map((m) => m.mid),
+          existingMids,
+        );
+        const changed =
+          mergedMids.length !== existingMids.length ||
+          mergedMids.some((mid) => !existingMids.includes(mid)) ||
+          members.some((member) => {
+            const prev = contacts.get(member.mid);
+            return !prev ||
+              prev.displayName !== member.displayName ||
+              prev.pictureUrl !== member.pictureUrl;
+          });
+        await db.putMembers(squareChatMid, mergedMids);
+        for (const member of members) {
+          const record: ContactRecord = { ...member, updatedAt: now };
+          await db.putContact(record);
+          contacts.set(member.mid, record);
+        }
+        const memberCount = members.filter((m) => !isBotMid(m.mid)).length;
+        await db.updateSquareChat(squareChatMid, (record) => ({
+          ...record,
+          memberCount,
+          updatedAt: now,
+        }));
+        const chat = this.#squareSync.chats.get(squareChatMid);
+        if (chat) chat.memberCount = memberCount;
+        this.#squareMembersFetchedAt.set(squareChatMid, now);
+        return { list: synthesizeSquareMembers(mergedMids, contacts), changed };
+      })();
+      this.#squareMembersInFlight.set(squareChatMid, run);
+      void run
+        .catch(() => {})
+        .finally(() => {
+          if (this.#squareMembersInFlight.get(squareChatMid) === run) {
+            this.#squareMembersInFlight.delete(squareChatMid);
+          }
+        });
+      return run;
     };
     const memberMids = await db.getMembers(squareChatMid);
     if (memberMids.length) {
-      void fetchAndPersist()
-        .then(() => this.#emit({ type: "chat-updated", chatMid: squareChatMid }))
-        .catch(() => {});
+      // Background refresh, throttled: SquareRoom reloads members
+      // on chat-updated, and an unthrottled fetch+emit here would
+      // loop (reload -> fetch -> chat-updated -> reload). The emit
+      // also fires only when the member list actually changed.
+      const fetchedAt = this.#squareMembersFetchedAt.get(squareChatMid) ?? 0;
+      if (Date.now() - fetchedAt >= 30_000) {
+        void fetchAndPersist()
+          .then(({ changed }) => {
+            if (changed) this.#emit({ type: "chat-updated", chatMid: squareChatMid });
+          })
+          .catch(() => {});
+      }
+      for (const mid of memberMids) {
+        if (isBotMid(mid)) this.#squareBots.scheduleFetch(mid, squareChatMid);
+      }
       const contacts = new Map(
         (await db.allContacts()).map((c) => [c.mid, c] as const),
       );
-      return memberMids.map((mid) => {
-        const contact = contacts.get(mid);
-        return contact
-          ? contactRecordToDto(contact)
-          : { mid, displayName: mid.slice(0, 12), isFriend: false };
-      });
+      return synthesizeSquareMembers(memberMids, contacts);
     }
-    return fetchAndPersist();
+    const { list } = await fetchAndPersist();
+    for (const member of list) {
+      if (member.isBot) this.#squareBots.scheduleFetch(member.mid, squareChatMid);
+    }
+    return list;
+  }
+
+  /** Register bot senders seen in a history page (membership + profile). */
+  #noteBotSenders(chatMid: string, messages: MessageDto[]): void {
+    for (const mid of new Set(messages.map((m) => m.fromMid))) {
+      if (isBotMid(mid)) {
+        void this.#squareBots.noteBotSender(chatMid, mid).catch(() => {});
+      }
+    }
   }
 
   async listSquareMessages(squareChatMid: string, cursor?: string): Promise<MessagePage> {
@@ -2053,6 +2162,7 @@ export class LinejsBackend implements LineBackend {
       const older = all.filter((d) => compareIds(d.id, beforeId) < 0);
       const page = older.slice(-PAGE_SIZE);
       const record = await db.getSquareChat(squareChatMid);
+      this.#noteBotSenders(squareChatMid, page);
       return {
         messages: page,
         nextCursor:
@@ -2078,6 +2188,7 @@ export class LinejsBackend implements LineBackend {
         // page further; fall through to the initial fetch for one.
         (total > dtos.length || record?.historyComplete || record?.historyAnchor)
       ) {
+        this.#noteBotSenders(squareChatMid, dtos);
         return {
           messages: dtos,
           nextCursor:
@@ -2108,6 +2219,7 @@ export class LinejsBackend implements LineBackend {
     );
     await db.putMessages(fetched);
     const dtos = fetched.map((f) => f.dto);
+    this.#noteBotSenders(squareChatMid, dtos);
     // BACKWARD pages arrive descending; normalize to ascending.
     dtos.sort((a, b) => a.createdAt - b.createdAt || compareIds(a.id, b.id));
     const oldestEvent = cursor ? events[events.length - 1] : events[0];
@@ -2172,11 +2284,13 @@ export class LinejsBackend implements LineBackend {
     this.#requireReady();
     if (!this.#noteApi) {
       // Wire details are linejs' Timeline note API; this is only the
-      // NoteDto (text only) adapter over base.timeline.
+      // NoteDto adapter over base.timeline (text + embedded
+      // comments + hasMedia flag; media itself is not displayed).
       this.#noteApi = new NoteAdapter({
         timeline: () => this.#requireReady().timeline,
         profileMid: () => this.#base?.profile?.mid ?? "",
         profileName: () => this.#base?.profile?.displayName ?? "",
+        selfSquareMemberMid: (squareMid) => this.#squareSync.selfMember.get(squareMid),
       });
     }
     return this.#noteApi;
@@ -2202,10 +2316,6 @@ export class LinejsBackend implements LineBackend {
     return this.#notes().deleteNote(scope, postId);
   }
 
-  async listNoteComments(scope: NoteScope, postId: string): Promise<NoteCommentDto[]> {
-    return this.#notes().listNoteComments(scope, postId);
-  }
-
   async createNoteComment(scope: NoteScope, postId: string, text: string): Promise<NoteCommentDto> {
     return this.#notes().createNoteComment(scope, postId, text);
   }
@@ -2216,6 +2326,71 @@ export class LinejsBackend implements LineBackend {
 
   async unlikeNote(scope: NoteScope, postId: string): Promise<NoteDto> {
     return this.#notes().unlikeNote(scope, postId);
+  }
+
+  // ---------------------------------------------------------------- albums ---
+  //
+  // Talk chats only (group / 1:1); Square has no albums. Wire details
+  // are linejs' Moa service; this is only the AlbumDto adapter over
+  // base.moa (see album.ts). Media bodies go through album OBS, so
+  // upload/download follow the same OBS-mode gate as message media.
+
+  #albums(): AlbumAdapter {
+    this.#requireReady();
+    if (!this.#albumApi) {
+      this.#albumApi = new AlbumAdapter({
+        moa: () => this.#requireReady().moa as MoaLike,
+      });
+    }
+    return this.#albumApi;
+  }
+
+  async listAlbums(chatMid: string): Promise<AlbumDto[]> {
+    return this.#albums().listAlbums(chatMid);
+  }
+
+  async listAlbumMedia(chatMid: string, albumId: string): Promise<AlbumMediaDto[]> {
+    return this.#albums().listAlbumMedia(chatMid, albumId);
+  }
+
+  async createAlbum(chatMid: string, input: AlbumInput): Promise<AlbumDto> {
+    return this.#albums().createAlbum(chatMid, input);
+  }
+
+  async renameAlbum(chatMid: string, albumId: string, title: string): Promise<AlbumDto> {
+    return this.#albums().renameAlbum(chatMid, albumId, title);
+  }
+
+  async deleteAlbum(chatMid: string, albumId: string): Promise<void> {
+    return this.#albums().deleteAlbum(chatMid, albumId);
+  }
+
+  async addAlbumMedia(
+    chatMid: string,
+    albumId: string,
+    files: File[],
+    options?: MediaTransferOptions,
+  ): Promise<AlbumMediaDto[]> {
+    this.#requireObs();
+    return this.#albums().addAlbumMedia(chatMid, albumId, files, options);
+  }
+
+  async deleteAlbumMedia(
+    chatMid: string,
+    albumId: string,
+    mediaIds: string[],
+  ): Promise<void> {
+    return this.#albums().deleteAlbumMedia(chatMid, albumId, mediaIds);
+  }
+
+  async downloadAlbumMedia(
+    chatMid: string,
+    albumId: string,
+    media: AlbumMediaDto,
+    options?: MediaTransferOptions,
+  ): Promise<Blob> {
+    this.#requireObs();
+    return this.#albums().downloadAlbumMedia(chatMid, albumId, media, options);
   }
 
   // ----------------------------------------------------------------- media --
@@ -2707,6 +2882,20 @@ export class LinejsBackend implements LineBackend {
     const changed = applySquareEvent(this.#squareSync, event);
     const type = String(event.type);
     const payload = event.payload ?? ({} as LINETypes.SquareEvent["payload"]);
+    // Bot add/remove (33/34): membership + immediate display name in
+    // the DB, icon via background getSquareBot (square-bot.ts).
+    const botEvent = squareBotEventOf(event);
+    if (botEvent) {
+      await this.#squareBots.applyBotEvent(botEvent).catch(() => {});
+      this.#emit({
+        type: "member",
+        chatMid: botEvent.squareChatMid,
+        mid: botEvent.botMid,
+        joined: botEvent.kind === "add",
+      });
+      this.#emit({ type: "chat-updated", chatMid: botEvent.squareChatMid });
+      return;
+    }
     if (type === "RECEIVE_MESSAGE" || type === "SEND_MESSAGE" || type === "NOTIFICATION_MESSAGE" || type === "29" || type === "0" || type === "1") {
       const raw = squareEventMessage(event);
       const chatMid =
@@ -2750,6 +2939,12 @@ export class LinejsBackend implements LineBackend {
         stateChat.unreadCount = result.unreadCount;
       }
       await this.#persistSquareSync().catch(() => {});
+      // Unknown bot sender: register membership + resolve the
+      // profile in the background (chat-updated on completion
+      // reloads the room's members).
+      if (isBotMid(dto.fromMid)) {
+        void this.#squareBots.noteBotSender(chatMid, dto.fromMid).catch(() => {});
+      }
       if (!result.inserted) return;
       this.#emit({ type: "message", message: dto });
       this.#emit({ type: "chat-updated", chatMid });

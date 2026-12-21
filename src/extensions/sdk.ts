@@ -141,12 +141,14 @@ export const SDK_SOURCE = `
       unsend: (chatMid, messageId) => call("square.unsend", { chatMid, messageId }),
     },
     note: {
+      // scope: {kind:"group",chatMid} | {kind:"square",chatMid,squareMid}
+      // Square notes belong to the Square (squareMid = home); chatMid
+      // is the squareChatMid context. squareMid is required.
       list: (scope) => call("note.list", { scope }),
       get: (scope, postId) => call("note.get", { scope, postId }),
       create: (scope, input) => call("note.create", { scope, input }),
       update: (scope, postId, input) => call("note.update", { scope, postId, input }),
       delete: (scope, postId) => call("note.delete", { scope, postId }),
-      listComments: (scope, postId) => call("note.listComments", { scope, postId }),
       createComment: (scope, postId, text) => call("note.createComment", { scope, postId, text }),
       like: (scope, postId) => call("note.like", { scope, postId }),
       unlike: (scope, postId) => call("note.unlike", { scope, postId }),

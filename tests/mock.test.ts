@@ -326,30 +326,55 @@ describe("MockBackend Square", () => {
 describe("MockBackend notes", () => {
   const groupScope: NoteScope = { kind: "group", chatMid: "c-group-dev" };
 
-  it("seed notes exist for a group and a Square chat, with comments/likes", async () => {
+  it("seed notes exist for a group and a Square, with comments/likes", async () => {
     const b = make();
     await loginQr(b);
     const groupNotes = await b.listNotes(groupScope);
     expect(groupNotes.length).toBeGreaterThanOrEqual(2);
-    expect(groupNotes.every((n) => n.chatMid === "c-group-dev" && n.text && n.authorName)).toBe(true);
+    expect(
+      groupNotes.every(
+        (n) => n.chatMid === "c-group-dev" && n.authorName && (n.text || n.hasMedia),
+      ),
+    ).toBe(true);
+    // Comments are embedded in the note; there is no comment-list call.
     const withComments = groupNotes.find((n) => n.commentCount > 0)!;
-    const comments = await b.listNoteComments(groupScope, withComments.postId);
-    expect(comments).toHaveLength(withComments.commentCount);
-    expect(comments[0].authorName).toBeTruthy();
+    expect(withComments.comments).toHaveLength(withComments.commentCount);
+    expect(withComments.comments[0].authorName).toBeTruthy();
+    expect((await b.getNote(groupScope, withComments.postId)).comments)
+      .toEqual(withComments.comments);
+    // Media-only seed: empty text, hasMedia, no media body in the DTO.
+    const mediaOnly = groupNotes.find((n) => n.hasMedia)!;
+    expect(mediaOnly.text).toBe("");
+    expect(mediaOnly).not.toHaveProperty("media");
 
     const squareChat = (await b.listSquareChats()).find((c) => c.name === "雑談")!;
-    const squareScope: NoteScope = { kind: "square", chatMid: squareChat.mid };
+    const squareScope: NoteScope = {
+      kind: "square", chatMid: squareChat.mid, squareMid: squareChat.squareMid,
+    };
     const squareNotes = await b.listNotes(squareScope);
     expect(squareNotes.length).toBeGreaterThanOrEqual(1);
-    expect(squareNotes[0].chatMid).toBe(squareChat.mid);
+    // NoteDto.chatMid is the note home: the squareMid, not the chat.
+    expect(squareNotes[0].chatMid).toBe(squareChat.squareMid);
+    // Same list from another chat in the same Square.
+    const sibling = (await b.listSquareChats())
+      .find((c) => c.squareMid === squareChat.squareMid && c.mid !== squareChat.mid)!;
+    const viaSibling = await b.listNotes({
+      kind: "square", chatMid: sibling.mid, squareMid: sibling.squareMid,
+    });
+    expect(viaSibling.map((n) => n.postId)).toEqual(squareNotes.map((n) => n.postId));
     expect(squareNotes[0].likeCount).toBeGreaterThan(0);
-    expect((await b.listNoteComments(squareScope, squareNotes[0].postId)).length).toBe(
-      squareNotes[0].commentCount,
-    );
+    expect(squareNotes[0].comments).toHaveLength(squareNotes[0].commentCount);
     // Scopes are isolated: a group postId is not visible from the Square scope.
     await expect(b.getNote(squareScope, groupNotes[0].postId)).rejects.toThrow(/not found/);
     await expect(b.listNotes({ kind: "group", chatMid: "c-aoi" })).rejects.toThrow(/not found/);
-    await expect(b.listNotes({ kind: "square", chatMid: "m-nope" })).rejects.toThrow(/not found/);
+    await expect(b.listNotes({ kind: "square", chatMid: "m-nope", squareMid: "s-nope" }))
+      .rejects.toThrow(/not found/);
+    // A chat paired with a different Square is rejected, not guessed.
+    const otherSquareChat = (await b.listSquareChats())
+      .find((c) => c.squareMid !== squareChat.squareMid)!;
+    await expect(b.listNotes({
+      kind: "square", chatMid: squareChat.mid, squareMid: otherSquareChat.squareMid,
+    })).rejects.toThrow(/not found/);
   });
 
   it("note CRUD + comment + like/unlike (group)", async () => {
@@ -361,6 +386,8 @@ describe("MockBackend notes", () => {
     expect(created.authorMid).toBe("u-self");
     expect(created.likeCount).toBe(0);
     expect(created.likedByMe).toBe(false);
+    expect(created.comments).toEqual([]);
+    expect(created.hasMedia).toBe(false);
     expect((await b.listNotes(groupScope)).some((n) => n.postId === created.postId)).toBe(true);
     expect(await b.getNote(groupScope, created.postId)).toEqual(created);
 
@@ -372,8 +399,13 @@ describe("MockBackend notes", () => {
 
     const comment = await b.createNoteComment(groupScope, created.postId, "コメントです");
     expect(comment.authorMid).toBe("u-self");
-    expect(await b.listNoteComments(groupScope, created.postId)).toEqual([comment]);
-    expect((await b.getNote(groupScope, created.postId)).commentCount).toBe(1);
+    // The created comment is reflected in getNote/listNotes comments.
+    const afterComment = await b.getNote(groupScope, created.postId);
+    expect(afterComment.comments).toEqual([comment]);
+    expect(afterComment.commentCount).toBe(1);
+    expect(
+      (await b.listNotes(groupScope)).find((n) => n.postId === created.postId)?.comments,
+    ).toEqual([comment]);
     await expect(b.createNoteComment(groupScope, created.postId, "  ")).rejects.toThrow();
 
     const liked = await b.likeNote(groupScope, created.postId);
@@ -393,10 +425,12 @@ describe("MockBackend notes", () => {
     const b = make();
     await loginQr(b);
     const squareChat = (await b.listSquareChats()).find((c) => c.name === "雑談")!;
-    const scope: NoteScope = { kind: "square", chatMid: squareChat.mid };
+    const scope: NoteScope = {
+      kind: "square", chatMid: squareChat.mid, squareMid: squareChat.squareMid,
+    };
 
     const created = await b.createNote(scope, { text: "Squareのノート\n\n本文" });
-    expect(created.chatMid).toBe(squareChat.mid);
+    expect(created.chatMid).toBe(squareChat.squareMid);
     await b.createNoteComment(scope, created.postId, "いいね");
     expect((await b.likeNote(scope, created.postId)).likeCount).toBe(1);
     await b.deleteNote(scope, created.postId);
