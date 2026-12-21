@@ -33,6 +33,10 @@ import themeManifest from "../../extensions-src/theme/manifest.json?raw";
 import themePanelHtml from "../../extensions-src/theme/panel.html?raw";
 import themePanelCss from "../../extensions-src/theme/panel.css?raw";
 import themePanelJs from "../../extensions-src/theme/panel.js?raw";
+import noliffManifest from "../../extensions-src/noliff/manifest.json?raw";
+import noliffPanelHtml from "../../extensions-src/noliff/panel.html?raw";
+import noliffPanelCss from "../../extensions-src/noliff/panel.css?raw";
+import noliffPanelJs from "../../extensions-src/noliff/panel.js?raw";
 import rawThriftManifest from "../../extensions-src/raw-thrift/manifest.json?raw";
 import rawThriftPanelHtml from "../../extensions-src/raw-thrift/panel.html?raw";
 import rawThriftPanelCss from "../../extensions-src/raw-thrift/panel.css?raw";
@@ -125,5 +129,11 @@ export const BUNDLED_EXTENSIONS: BundledExtension[] = [
     "panel.html": themePanelHtml,
     "panel.css": themePanelCss,
     "panel.js": themePanelJs,
+  }),
+  bundled("noliff", "noliff", "投票LIFF・SquareメインLIFFをページ表示なしで使う（URIフックで捕捉、liff.fetchのみ）", {
+    "manifest.json": noliffManifest,
+    "panel.html": noliffPanelHtml,
+    "panel.css": noliffPanelCss,
+    "panel.js": noliffPanelJs,
   }),
 ];
