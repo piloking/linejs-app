@@ -39,6 +39,7 @@ import type {
   MessageDto,
   MessagePage,
   NoteCommentDto,
+  NoteCursor,
   NoteDto,
   NoteInput,
   NoteScope,
@@ -3910,8 +3911,8 @@ export class LinejsBackend implements LineBackend {
     return this.#noteApi;
   }
 
-  async listNotes(scope: NoteScope): Promise<NoteDto[]> {
-    return this.#notes().listNotes(scope);
+  async listNotes(scope: NoteScope, cursor?: NoteCursor): Promise<NoteDto[]> {
+    return this.#notes().listNotes(scope, cursor);
   }
 
   async getNote(scope: NoteScope, postId: string): Promise<NoteDto> {
