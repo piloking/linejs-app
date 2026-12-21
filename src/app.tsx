@@ -89,6 +89,7 @@ export function App({ backend }: { backend: LineBackend }) {
   const [liffRemember, setLiffRemember] = useState(false);
   const [hiddenTabs, setHiddenTabs] = useState<Set<string>>(new Set());
   const [ownProfileOpen, setOwnProfileOpen] = useState(false);
+  const [customTabsOpen, setCustomTabsOpen] = useState(false);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [liffLaunch, setLiffLaunch] = useState<{ launch: LiffLaunch; chatMid?: string; seq: number; autoIssue?: boolean } | null>(null);
   const [inviteLaunch, setInviteLaunch] = useState<{ launch: InviteLaunch; seq: number } | null>(null);
@@ -158,6 +159,8 @@ export function App({ backend }: { backend: LineBackend }) {
         launch,
         chatMid: routeRef.current.chatMid ?? routeRef.current.squareChatMid,
         seq: Date.now(),
+        // LINE-provided LIFF (API-resolved): no confirm popup.
+        autoIssue: launch.trusted === true,
       });
     };
     window.addEventListener(OPEN_LIFF_EVENT, onOpenLiff);
@@ -941,6 +944,8 @@ export function App({ backend }: { backend: LineBackend }) {
   ];
   // Extension tab-manager: settings can never be hidden.
   const tabs = allTabs.filter((t) => t.id === "settings" || !hiddenTabs.has(t.id));
+  const customTabs = extHost?.customTabs() ?? [];
+  const customTabsBadge = customTabs.reduce((sum, t) => sum + (t.badge || 0), 0);
 
   return (
     <div class={`app-shell ${roomOpen ? "room-open" : ""}`} data-theme={ui.theme} data-locale-tick={localeTick}>
@@ -963,9 +968,9 @@ export function App({ backend }: { backend: LineBackend }) {
             </li>
           ))}
         </ul>
-        {(extHost?.customTabs() ?? []).length > 0 && (
+        {customTabs.length > 0 && (
           <ul class="nav-list nav-custom-list" aria-label="拡張タブ">
-            {(extHost?.customTabs() ?? []).map((t) => (
+            {customTabs.map((t) => (
               <li key={`${t.extId}:${t.tabId}`} class="nav-list-item">
                 <button
                   type="button"
@@ -982,6 +987,24 @@ export function App({ backend }: { backend: LineBackend }) {
                 </button>
               </li>
             ))}
+          </ul>
+        )}
+        {customTabs.length > 0 && (
+          <ul class="nav-list nav-more-list">
+            <li class="nav-list-item">
+              <button
+                type="button"
+                class={`rail-tab rail-more-tab button-action ${customTabsOpen ? "active" : ""}`}
+                aria-label={customTabsBadge ? `拡張タブ（未読${customTabsBadge}件）` : "拡張タブ"}
+                aria-haspopup="menu"
+                aria-expanded={customTabsOpen}
+                onClick={() => setCustomTabsOpen((open) => !open)}
+              >
+                <span class="rail-icon icon" aria-hidden="true"><Icon name="more" size={24} /></span>
+                <span class="rail-label">拡張</span>
+                {customTabsBadge ? <UnreadBadge count={customTabsBadge} /> : null}
+              </button>
+            </li>
           </ul>
         )}
         <div class="rail-spacer" />
@@ -1018,6 +1041,33 @@ export function App({ backend }: { backend: LineBackend }) {
           </li>
         </ul>
       </nav>
+      {customTabsOpen && customTabs.length > 0 && (
+        <>
+          <div class="menu-backdrop nav-custom-backdrop" onClick={() => setCustomTabsOpen(false)} />
+          <ul class="nav-custom-menu" role="menu" aria-label="拡張タブ">
+            {customTabs.map((t) => (
+              <li key={`${t.extId}:${t.tabId}`}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="nav-custom-menu-item button-action"
+                  aria-label={`${t.label}（拡張機能 ${t.extName}）${t.badge ? `、未読${t.badge}件` : ""}`}
+                  onClick={() => {
+                    setCustomTabsOpen(false);
+                    extHost?.clickTab(t.extId, t.tabId);
+                  }}
+                >
+                  <span class="rail-icon icon" aria-hidden="true">
+                    <CustomTabIcon iconUrl={t.iconUrl} label={t.label} />
+                  </span>
+                  <span class="nav-custom-menu-label">{t.label}</span>
+                  {t.badge ? <UnreadBadge count={t.badge} /> : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {ownProfileOpen && (
         <ProfileModal
           user={{ ...profile, isSelf: true }}

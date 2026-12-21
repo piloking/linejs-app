@@ -34,6 +34,7 @@ import {
   SquareProfileEditDialog,
 } from "./SquareAdmin";
 import { GroupAdminDialog } from "./GroupAdmin";
+import { openPollLiff } from "./poll-liff";
 
 export interface IncomingEvent { seq: number; event: BackendEvent }
 
@@ -1948,6 +1949,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             )}
             {onOpenAlbums && (
               <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); onOpenAlbums(); }}>{tt("chat.menu.albums", "アルバム")}</button>
+            )}
+            {(kind === "square" || chat?.type === "group" || chat?.type === "room") && (
+              <button type="button" role="menuitem"
+                onClick={() => { setHeaderMenu(false); void openPollLiff(backend); }}>
+                投票
+              </button>
             )}
             <button type="button" role="menuitem" onClick={() => { setHeaderMenu(false); toggleMuted(); }}>
               {muted ? "通知をオンにする（この端末内のみ）" : "通知をオフにする（この端末内のみ）"}

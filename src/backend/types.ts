@@ -690,6 +690,16 @@ export type RawTarget =
   | { kind: "squareChat"; squareChatMid: string; squareMid?: string }
   | { kind: "squareMember"; squareChatMid: string; mid: string };
 
+/** ChatApp from getMyChatapps (LINE-provided LIFF apps, e.g. poll). */
+export interface ChatappDto {
+  chatappId: string;
+  name: string;
+  icon?: string;
+  /** Launch URL (liff.line.me/<liffId>... or line://app/<liffId>...). */
+  url: string;
+  availableChatTypes: number[];
+}
+
 /** issueLiffView requires user consent (CONSENT_REQUIRED). */
 export class LiffConsentRequiredError extends Error {
   consentUrl?: string;
@@ -883,6 +893,8 @@ export interface LineBackend {
   ): Promise<Blob>;
   /** Issue a LIFF view (endpoint URL + tokens) for in-app display. */
   issueLiffView(liffId: string, chatMid?: string): Promise<LiffViewDto>;
+  /** LINE-provided ChatApps (getMyChatapps); poll LIFF id is resolved from this. */
+  getChatapps(): Promise<ChatappDto[]>;
   /**
    * Raw linejs-types-shaped struct for the debug.raw extension scope.
    * Implementations must strip tokens / E2EE keys; message `chunks`
