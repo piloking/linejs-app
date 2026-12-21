@@ -152,7 +152,6 @@ describe("picker / menu CSS height allocation", () => {
     expect(rule(".picker-grid")).toContain("flex: 1 1 auto");
     expect(rule(".picker-grid")).toContain("min-height: 0");
     expect(rule(".picker-grid")).toContain("overflow-y: auto");
-    expect(rule(".picker-add")).toContain("flex: none");
   });
 
   it("paid-reaction picker height is capped; phone menu is wider", () => {

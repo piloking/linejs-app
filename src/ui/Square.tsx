@@ -36,10 +36,15 @@ interface SquaresListProps {
   onRetry: () => void;
   /** Mark a SquareChat read up to its latest message (right-click menu). */
   onMarkReadChat?: (chat: SquareChatDto) => Promise<void>;
+  /** Pin/unpin an open chat (right-click menu, local pin). */
+  onTogglePinChat?: (chat: SquareChatDto) => Promise<void>;
+  /** Local notification-off mids (this device only). */
+  localMutedMids?: ReadonlySet<string>;
+  onToggleLocalMute?: (mid: string) => void;
   extHost?: ExtensionHost | null;
 }
 
-export function SquaresList({ squares, squareChats, error, squareMid, activeChatMid, onRetry, onMarkReadChat, extHost }: SquaresListProps) {
+export function SquaresList({ squares, squareChats, error, squareMid, activeChatMid, onRetry, onMarkReadChat, onTogglePinChat, localMutedMids, onToggleLocalMute, extHost }: SquaresListProps) {
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [notice, setNotice] = useState("");
@@ -72,6 +77,24 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
       title: chat.name, x: e.clientX, y: e.clientY,
       items: [
         { label: tt("keep.label.open", "開く"), onClick: () => navigate(squareChatPath(chat.squareMid, chat.mid)) },
+        ...(onTogglePinChat ? [{
+          label: chat.pinned ? "ピン留め解除" : tt("keep.label.pin", "ピン留め"),
+          onClick: () => {
+            void onTogglePinChat(chat).catch((err: unknown) => setNotice(
+              `ピン留めを変更できませんでした: ${err instanceof Error ? err.message : String(err)}`));
+          },
+        } as ContextMenuItem] : []),
+        ...(onToggleLocalMute ? [{
+          label: localMutedMids?.has(chat.mid)
+            ? "この端末の通知オフ解除" : "この端末で通知オフ",
+          title: "この端末の通知・バッジにのみ反映します（サーバー設定は変更しません）",
+          onClick: () => {
+            onToggleLocalMute(chat.mid);
+            setNotice(localMutedMids?.has(chat.mid)
+              ? `「${chat.name}」のこの端末の通知オフを解除しました`
+              : `「${chat.name}」をこの端末で通知オフにしました。この端末の通知・バッジにのみ反映します（サーバー設定は変更しません）`);
+          },
+        } as ContextMenuItem] : []),
         ...(chat.unreadCount > 0 && onMarkReadChat ? [{
           label: "既読にする",
           onClick: () => {
@@ -213,7 +236,12 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
             >
               <Avatar name={chat.name} pictureUrl={chat.pictureUrl} size={52} mid={chat.mid} />
               <span class="list-row-main info">
-                <span class="list-row-name title-box"><strong>{chat.name}</strong></span>
+                <span class="list-row-name title-box">
+                  {chat.pinned && <span class="pin-mark" role="img" aria-label={tt("keep.label.pin", "ピン留め")} title={tt("keep.label.pin", "ピン留め")}><Icon name="pin" size={14} /></span>}
+                  <strong>{chat.name}</strong>
+                  {chat.muted && <span class="mute-mark icon-mute" role="img" aria-label={tt("menu.toast.allNotification.on", "通知オフ")} title={tt("menu.toast.allNotification.on", "通知オフ")}><Icon name="mute" size={14} /></span>}
+                  {!chat.muted && localMutedMids?.has(chat.mid) && <span class="mute-mark icon-mute local-mute-mark" role="img" aria-label="この端末で通知オフ" title="この端末で通知オフ"><Icon name="mute" size={14} /></span>}
+                </span>
                 <span class="list-row-sub description">
                   {chat.mentioned && <span class="mention-mark mention" aria-hidden="true">@</span>}
                   <span class="list-row-preview">{chatLastMessageText(chat)}</span>

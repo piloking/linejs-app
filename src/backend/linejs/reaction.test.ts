@@ -48,13 +48,18 @@ function reactionOp(
   type: 139 | 140,
   curr: unknown,
   actor = PEER,
+  createdTime?: number,
 ): LINETypes.Operation {
-  return operation(
+  const op = operation(
     type,
     "1001",
     JSON.stringify(curr === undefined ? { chatMid: CHAT } : { chatMid: CHAT, curr }),
     type === 140 ? actor : undefined,
   );
+  if (createdTime !== undefined) {
+    (op as unknown as Record<string, unknown>).createdTime = createdTime;
+  }
+  return op;
 }
 
 describe("reaction type conversion (numeric path)", () => {
@@ -93,6 +98,16 @@ describe("parseTalkReactionOperation", () => {
     );
     expect(event?.actorMid).toBe(SELF);
     expect(event?.entry).toEqual({ mid: SELF, reaction: "👍" });
+  });
+
+  it("operation.createdTime becomes entry.atMillis", () => {
+    const event = parseTalkReactionOperation(
+      reactionOp(140, { predefinedReactionType: 3 }, PEER, 1700000001234),
+      SELF,
+    );
+    expect(event?.entry).toEqual({
+      mid: PEER, reaction: "❤️", atMillis: 1700000001234,
+    });
   });
 
   it("curr absent / null / UNDO = cancel", () => {
@@ -245,6 +260,30 @@ describe("reconcileSquareReactionStatus (event 46 aggregate)", () => {
     );
     expect(withoutMine.reactions).toHaveLength(1);
     expect(withoutMine.reactions?.some((r) => r.mid === SELF)).toBe(false);
+  });
+
+  it("myReaction updatedAt becomes own atMillis; known entries keep theirs", () => {
+    const next = reconcileSquareReactionStatus(
+      squareDto([{ mid: "p-a", reaction: "👍", atMillis: 1700000000001 }]),
+      {
+        totalCount: 2,
+        countByReactionType: { NICE: 1, LOVE: 1 },
+        myReaction: {
+          type: "LOVE",
+          reactor: { squareMemberMid: SELF_MEMBER },
+          createdAt: 1700000000002,
+          updatedAt: 1700000000003,
+        },
+      },
+      [SELF_MEMBER],
+      SELF,
+    );
+    expect(next.reactions).toContainEqual({
+      mid: SELF, reaction: "❤️", atMillis: 1700000000003,
+    });
+    expect(next.reactions).toContainEqual({
+      mid: "p-a", reaction: "👍", atMillis: 1700000000001,
+    });
   });
 
   it("accepts the fid-keyed _any shape from older linejs snapshots", () => {

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   applyChatSort,
   chatLastMessageAt,
@@ -13,9 +13,9 @@ import { useVirtualList } from "./virtual";
 import { Icon } from "./icons";
 import type { ExtensionHost } from "../extensions/host";
 import { toLineChat, toLineContact } from "../extensions/normalize";
-import { Avatar, EmptyState, ErrorBox, ListNotice, ProfileModal, RowContextMenu, SearchBox, Spinner, UnreadBadge, searchPlaceholder, toggleFavoriteFriend, useFavoriteFriends, type ContextMenuItem, type ProfileModalUser } from "./components";
+import { Avatar, EmptyState, ErrorBox, ListNotice, ProfileModal, RowContextMenu, SearchBox, Spinner, UnreadBadge, searchPlaceholder, type ContextMenuItem, type ProfileModalUser } from "./components";
 import { formatListTime, tt } from "./format";
-import { PENDING_LINE_ID_KEY } from "./links";
+import { handleLink, normalizePastedLineLink, PENDING_LINE_ID_KEY } from "./links";
 
 interface FriendsProps {
   profile: ProfileDto;
@@ -33,7 +33,6 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
   const [profileUser, setProfileUser] = useState<ProfileModalUser | null>(null);
   const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [notice, setNotice] = useState("");
-  const favorites = useFavoriteFriends();
   const extItems = (
     location: "friendMenu" | "userMenu",
     user: UserDto,
@@ -60,10 +59,6 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
       items: [
         { label: tt("buddy.btn.chat", "トークを開く"), onClick: () => onOpenChat(f.mid) },
         { label: "プロフィール表示", onClick: () => setProfileUser({ ...f, displayName: name }) },
-        {
-          label: favorites.has(f.mid) ? "お気に入りから外す" : tt("talk.menu.addfavorite", "お気に入りに追加"),
-          onClick: () => { toggleFavoriteFriend(f.mid); },
-        },
         ...extItems("friendMenu", f),
       ],
     });
@@ -86,8 +81,8 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
     const list = q
       ? friends.filter((f) => f.displayName.toLowerCase().includes(q) || (f.statusMessage ?? "").toLowerCase().includes(q))
       : friends;
-    return [...list].sort((a, b) => Number(favorites.has(b.mid)) - Number(favorites.has(a.mid)) || a.displayName.localeCompare(b.displayName, "ja"));
-  }, [friends, query, favorites]);
+    return [...list].sort((a, b) => a.displayName.localeCompare(b.displayName, "ja"));
+  }, [friends, query]);
   const friendKeys = useMemo(() => filtered.map((f) => f.mid), [filtered]);
   const estimateFriend = useCallback(() => 72, []);
   const virtual = useVirtualList({ keys: friendKeys, estimateHeight: estimateFriend, anchorPrepend: false });
@@ -110,7 +105,6 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
       <div class="list-section-label category-wrap">
         <span class="category-title">{tt("menu.menubar.view.friend", "友だち")}</span>
         {friends && <span class="category-count count">{friends.length}</span>}
-        {favorites.size > 0 && <span class="category-fav">{tt("talk.label.favorite.title", "お気に入り")} {[...favorites].filter((mid) => friends?.some((f) => f.mid === mid)).length}</span>}
       </div>
       <div class="list-scroll" ref={virtual.scrollRef}>
         {error && <ErrorBox message={error} onRetry={onRetry} />}
@@ -127,7 +121,6 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
               <span class="list-row-main info">
                 <span class="list-row-name name-box">
                   <strong>{nameOverrides?.get(f.mid) ?? f.displayName}</strong>
-                  {favorites.has(f.mid) && <span class="fav-mark" role="img" aria-label={tt("talk.label.favorite.title", "お気に入り")} title={tt("talk.label.favorite.title", "お気に入り")}><Icon name="heart" size={13} /></span>}
                 </span>
                 {f.statusMessage && <span class="list-row-sub description"><span class="list-row-preview">{f.statusMessage}</span></span>}
               </span>
@@ -177,6 +170,13 @@ interface ChatsProps {
   onOpenSquareChat?: (chat: SquareChatDto) => void;
   /** Mark an open chat read (right-click menu in the category). */
   onMarkReadSquareChat?: (chat: SquareChatDto) => Promise<void>;
+  /** Pin/unpin a talk chat (right-click menu, server favorite). */
+  onTogglePinChat?: (chat: ChatDto) => Promise<void>;
+  /** Pin/unpin an open chat (right-click menu, local pin). */
+  onTogglePinSquareChat?: (chat: SquareChatDto) => Promise<void>;
+  /** Local notification-off mids (this device only). */
+  localMutedMids?: ReadonlySet<string>;
+  onToggleLocalMute?: (mid: string) => void;
 }
 
 /** Chat-list category tabs (desktop.chatfolder.tab.*). */
@@ -232,7 +232,7 @@ export function loadChatSortMode(): ChatSortMode {
   return "unread";
 }
 
-export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMarkReadChat, onOpenNotes, extHost, officialMids, squareUnreadCount, squareChats, onOpenSquareChat, onMarkReadSquareChat }: ChatsProps) {
+export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMarkReadChat, onOpenNotes, extHost, officialMids, squareUnreadCount, squareChats, onOpenSquareChat, onMarkReadSquareChat, onTogglePinChat, onTogglePinSquareChat, localMutedMids, onToggleLocalMute }: ChatsProps) {
   const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [notice, setNotice] = useState("");
   const openChatMenu = (e: MouseEvent, c: ChatDto) => {
@@ -242,6 +242,24 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
       title: c.name, x: e.clientX, y: e.clientY,
       items: [
         { label: tt("keep.label.open", "開く"), onClick: () => onOpenChat(c.mid) },
+        ...(onTogglePinChat ? [{
+          label: c.pinned ? "ピン留め解除" : tt("keep.label.pin", "ピン留め"),
+          onClick: () => {
+            void onTogglePinChat(c).catch((err: unknown) => setNotice(
+              `ピン留めを変更できませんでした: ${err instanceof Error ? err.message : String(err)}`));
+          },
+        } as ContextMenuItem] : []),
+        ...(onToggleLocalMute ? [{
+          label: localMutedMids?.has(c.mid)
+            ? "この端末の通知オフ解除" : "この端末で通知オフ",
+          title: "この端末の通知・バッジにのみ反映します（サーバー設定は変更しません）",
+          onClick: () => {
+            onToggleLocalMute(c.mid);
+            setNotice(localMutedMids?.has(c.mid)
+              ? `「${c.name}」のこの端末の通知オフを解除しました`
+              : `「${c.name}」をこの端末で通知オフにしました。この端末の通知・バッジにのみ反映します（サーバー設定は変更しません）`);
+          },
+        } as ContextMenuItem] : []),
         ...(c.unreadCount > 0 && onMarkReadChat ? [{
           label: "既読にする",
           onClick: () => {
@@ -332,7 +350,9 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
           ["official", tt("desktop.chatfolder.tab.officialaccounts", "公式アカウント")],
           ["openchats", tt("desktop.chatfolder.tab.openchats", "オープンチャット")],
         ] as [ChatCategory, string][]).map(([cat, label]) => {
-          const hasUnread = categoryHasUnread(chats, cat, officialMids, squareUnreadCount);
+          const hasUnread = categoryHasUnread(
+            chats?.filter((c) => !c.muted && !localMutedMids?.has(c.mid)) ?? null,
+            cat, officialMids, squareUnreadCount);
           return (
             <button key={cat} type="button" role="tab" data-category={cat}
               aria-selected={category === cat}
@@ -382,6 +402,24 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
                 title: sc.name, x: e.clientX, y: e.clientY,
                 items: [
                   { label: tt("keep.label.open", "開く"), onClick: () => onOpenSquareChat?.(sc) },
+                  ...(onTogglePinSquareChat ? [{
+                    label: sc.pinned ? "ピン留め解除" : tt("keep.label.pin", "ピン留め"),
+                    onClick: () => {
+                      void onTogglePinSquareChat(sc).catch((err: unknown) => setNotice(
+                        `ピン留めを変更できませんでした: ${err instanceof Error ? err.message : String(err)}`));
+                    },
+                  } as ContextMenuItem] : []),
+                  ...(onToggleLocalMute ? [{
+                    label: localMutedMids?.has(sc.mid)
+                      ? "この端末の通知オフ解除" : "この端末で通知オフ",
+                    title: "この端末の通知・バッジにのみ反映します（サーバー設定は変更しません）",
+                    onClick: () => {
+                      onToggleLocalMute(sc.mid);
+                      setNotice(localMutedMids?.has(sc.mid)
+                        ? `「${sc.name}」のこの端末の通知オフを解除しました`
+                        : `「${sc.name}」をこの端末で通知オフにしました。この端末の通知・バッジにのみ反映します（サーバー設定は変更しません）`);
+                    },
+                  } as ContextMenuItem] : []),
                   ...(sc.unreadCount > 0 && onMarkReadSquareChat ? [{
                     label: "既読にする",
                     onClick: () => {
@@ -401,6 +439,7 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
                 <strong>{c.name}</strong>
                 {c.memberCount != null && c.type !== "user" && <span class="member-count">{c.memberCount}</span>}
                 {c.muted && <span class="mute-mark icon-mute" role="img" aria-label={tt("menu.toast.allNotification.on", "通知オフ")} title={tt("menu.toast.allNotification.on", "通知オフ")}><Icon name="mute" size={14} /></span>}
+                {!c.muted && localMutedMids?.has(c.mid) && <span class="mute-mark icon-mute local-mute-mark" role="img" aria-label="この端末で通知オフ" title="この端末で通知オフ"><Icon name="mute" size={14} /></span>}
               </span>
               <span class="list-row-sub description">
                 {c.mentioned && <span class="mention-mark mention" aria-hidden="true">@</span>}
@@ -434,6 +473,102 @@ export function AddFriend() {
     }
   });
   const [searched, setSearched] = useState("");
+  const [paste, setPaste] = useState("");
+  const [notice, setNotice] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState("");
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
+
+  const execute = (raw: string) => {
+    const normalized = normalizePastedLineLink(raw);
+    if (!normalized) {
+      setNotice("実行できません: line:// または line.me/R/... / line.me/ti/... 形式のリンクを入力してください");
+      return false;
+    }
+    setNotice("");
+    handleLink(normalized, setNotice);
+    return true;
+  };
+
+  const stopScan = useCallback(() => {
+    if (scanTimerRef.current !== null) {
+      window.clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    setScanning(false);
+  }, []);
+  useEffect(() => stopScan, [stopScan]);
+
+  const startScan = async () => {
+    setScanError("");
+    setNotice("");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setScanError("カメラを利用できません（getUserMedia未対応）");
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment" },
+      });
+    } catch (e) {
+      setScanError(`カメラを開始できませんでした: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    streamRef.current = stream;
+    setScanning(true);
+    // Wait a tick for the <video> to mount.
+    await new Promise((r) => setTimeout(r, 50));
+    const video = videoRef.current;
+    if (!video) { stopScan(); return; }
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    // Native BarcodeDetector when present; jsQR (dynamically
+    // imported, separate chunk) otherwise.
+    const Detector = (window as { BarcodeDetector?: new (o: { formats: string[] }) => {
+      detect(source: CanvasImageSource): Promise<{ rawValue: string }[]>;
+    } }).BarcodeDetector;
+    const detector = Detector ? new Detector({ formats: ["qr_code"] }) : null;
+    let jsqr: ((data: Uint8ClampedArray, w: number, h: number) => { data: string } | null) | null = null;
+    if (!detector) {
+      try {
+        jsqr = (await import("jsqr")).default;
+      } catch {
+        setScanError("QRデコーダを読み込めませんでした");
+        stopScan();
+        return;
+      }
+    }
+    scanTimerRef.current = window.setInterval(async () => {
+      if (!video.videoWidth || !ctx) return;
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      ctx.drawImage(video, 0, 0);
+      let text: string | null = null;
+      try {
+        if (detector) {
+          const found = await detector.detect(canvas);
+          text = found[0]?.rawValue ?? null;
+        } else if (jsqr) {
+          const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          text = jsqr(img.data, img.width, img.height)?.data ?? null;
+        }
+      } catch { /* keep scanning */ }
+      if (text) {
+        stopScan();
+        if (!execute(text)) {
+          setScanError(`読み取った内容はline://リンクではありません: ${text.slice(0, 80)}`);
+        }
+      }
+    }, 300);
+  };
+
   return (
     <section class="list-pane add-friend" aria-label={tt("menu.menubar.friend.addFriend", "友だち追加")}>
       <header class="list-header"><h1>{tt("menu.menubar.friend.addFriend", "友だち追加")}</h1></header>
@@ -456,14 +591,48 @@ export function AddFriend() {
             「{tt("buddy.btn.addBuddy", "友だち追加")}」ボタンを表示します。
           </div>
         )}
+        <form
+          class="add-friend-search"
+          onSubmit={(e) => { e.preventDefault(); execute(paste); }}
+        >
+          <label class="field">
+            <span>リンクを貼り付けて実行</span>
+            <input
+              value={paste}
+              placeholder="line://... / line.me/R/... / line.me/ti/..."
+              autoComplete="off"
+              aria-label="リンクを貼り付けて実行"
+              onInput={(e) => setPaste((e.currentTarget as HTMLInputElement).value)}
+            />
+          </label>
+          <button type="submit" class="btn btn-primary btn-block" disabled={!paste.trim()}>
+            実行
+          </button>
+        </form>
+        {notice && <div class="notice-box" role="status">{notice}</div>}
         <div class="add-friend-cards">
           <div class="add-card">
             <div class="add-card-title">{tt("common.label.code", "QRコードをスキャン")}</div>
-            <p>カメラによるQR読み取りは未対応です。</p>
+            {scanning ? (
+              <>
+                <video ref={videoRef} class="qr-scan-video" playsInline muted />
+                <button type="button" class="btn btn-outline btn-block" onClick={stopScan}>
+                  スキャンを停止
+                </button>
+              </>
+            ) : (
+              <>
+                <p>カメラでQRコードを読み取り、line://リンクなら実行します。</p>
+                <button type="button" class="btn btn-primary btn-block" onClick={() => void startScan()}>
+                  QRコードをスキャン
+                </button>
+              </>
+            )}
+            {scanError && <p class="qr-scan-error" role="alert">{scanError}</p>}
           </div>
           <div class="add-card">
             <div class="add-card-title">招待リンク</div>
-            <p>招待リンクの発行・受付は未対応です。</p>
+            <p>招待リンクの発行は未対応です。受け取ったリンクは上の貼り付け欄・QRスキャンで実行できます（グループ招待の自動参加はしません）。</p>
           </div>
           <div class="add-card">
             <div class="add-card-title">{tt("talk.label.recommended.title", "知り合いかも？")}</div>

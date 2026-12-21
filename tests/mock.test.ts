@@ -208,7 +208,7 @@ describe("MockBackend sending / events", () => {
 
     await b.react("c-aoi", last.id, "❤️");
     let msg = (await b.listMessages("c-aoi")).messages.find((m) => m.id === last.id)!;
-    expect(msg.reactions).toContainEqual({ mid: "u-self", reaction: "❤️" });
+    expect(msg.reactions).toEqual(expect.arrayContaining([expect.objectContaining({ mid: "u-self", reaction: "❤️", atMillis: expect.any(Number) })]));
     await b.react("c-aoi", last.id, "❤️"); // toggle off
     msg = (await b.listMessages("c-aoi")).messages.find((m) => m.id === last.id)!;
     expect(msg.reactions?.some((r) => r.mid === "u-self")).toBe(false);
@@ -312,7 +312,7 @@ describe("MockBackend Square", () => {
     const reacted = (await b.listSquareMessages(target.mid)).messages.find(
       (m) => m.id === page.messages[0].id,
     )!;
-    expect(reacted.reactions).toContainEqual({ mid: "u-self", reaction: "❤️" });
+    expect(reacted.reactions).toEqual(expect.arrayContaining([expect.objectContaining({ mid: "u-self", reaction: "❤️", atMillis: expect.any(Number) })]));
 
     await b.unsend(target.mid, sent.id);
     const unsent = (await b.listSquareMessages(target.mid)).messages.find((m) => m.id === sent.id)!;

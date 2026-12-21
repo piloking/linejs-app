@@ -116,10 +116,12 @@ const RAW_CACHE_LIMIT = 500;
  * Talk UPDATE_CHAT/NOTIFIED_UPDATE_CHAT (121/122) and friends force
  * a re-fetch of just that chat; Square detail arrives in the event
  * payloads. The TTL below is only a safety net for changes missed
- * while PUSH was down, so it is long (24h), batched (100 chats per
- * getChats, like bootstrap) and jittered (detailFetchedAt backdated
- * by a per-mid hash over 6h) -- the old 1h TTL with one getChats
- * per stale chat burst on simultaneous expiry after bootstrap.
+ * while PUSH was down: it is long (24h) and checked when a room /
+ * profile is opened (refreshChatOnOpen / refreshContactOnOpen),
+ * never from list display -- opening fetches just that chat /
+ * contact in the background. detailFetchedAt is jittered (backdated
+ * by a per-mid hash over 6h) so simultaneous bootstrap stamps do
+ * not all expire at once.
  */
 export const CHAT_DETAIL_TTL_MS = 24 * 60 * 60 * 1000;
 export const CHAT_DETAIL_JITTER_MS = 6 * 60 * 60 * 1000;
@@ -888,14 +890,22 @@ export class LinejsBackend implements LineBackend {
    * (getContactsV3, then getContacts) -- unchanged, not a new
    * fallback; see listFriends for the full friend-list chain.
    */
+  /**
+   * getContacts family is u… (normal users) only: p… resolves via
+   * getSquareMembers, v… via getSquareBot, and c/r/s/m… are chats,
+   * never contacts. Non-u mids are dropped here so no caller can
+   * fetch or persist them through this path.
+   */
   async #fetchContacts(mids: string[]): Promise<Map<string, UserDto>> {
     const base = this.#requireReady();
+    const userMids = [...new Set(mids.filter((mid) => mid.startsWith("u")))];
     const out = new Map<string, UserDto>();
-    for (let i = 0; i < mids.length; i += 100) {
-      const batch = mids.slice(i, i + 100);
+    for (let i = 0; i < userMids.length; i += 100) {
+      const batch = userMids.slice(i, i + 100);
       try {
         const res = await base.relation.getContactsV3({ mids: batch });
         for (const raw of res.responses ?? []) {
+          if (!raw.targetUserMid?.startsWith("u")) continue;
           out.set(raw.targetUserMid, contactV3ToUserDto(raw, false));
         }
       } catch {
@@ -903,8 +913,31 @@ export class LinejsBackend implements LineBackend {
           .getContacts({ mids: batch })
           .catch(() => []);
         for (const contact of contacts) {
+          if (!contact.mid?.startsWith("u")) continue;
           out.set(contact.mid, contactToUserDto(contact, false));
         }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * p… member profiles via getSquareMembers (never getContacts),
+   * persisted into the contacts store like getSquareChatMembers
+   * results. Used by the room-open TTL refresh for stale members.
+   */
+  async #fetchSquareMembers(mids: string[]): Promise<Map<string, UserDto>> {
+    const base = this.#requireReady();
+    const memberMids = [...new Set(mids.filter((mid) => mid.startsWith("p")))];
+    const out = new Map<string, UserDto>();
+    for (let i = 0; i < memberMids.length; i += 100) {
+      const batch = memberMids.slice(i, i + 100);
+      const res = await base.square.getSquareMembers({
+        request: { mids: batch },
+      }).catch(() => undefined);
+      for (const raw of Object.values(res?.members ?? {})) {
+        const user = squareMemberToUserDto(raw);
+        if (user.mid.startsWith("p")) out.set(user.mid, user);
       }
     }
     return out;
@@ -1240,11 +1273,47 @@ export class LinejsBackend implements LineBackend {
     })();
   }
 
+  /**
+   * Room opened: TTL safety-net refresh for just this chat (detail
+   * + stale member contacts), background and deduped; fresh records
+   * fetch nothing. List display never calls this.
+   */
+  refreshChatOnOpen(chatMid: string): void {
+    if (!chatMid) return;
+    this.#scheduleChatDetailRefresh([chatMid]);
+    void (async () => {
+      try {
+        const db = await this.#cacheDb();
+        const memberMids = await db.getMembers(chatMid);
+        if (!memberMids.length) return;
+        const contacts = new Map(
+          (await db.allContacts()).map((c) => [c.mid, c] as const),
+        );
+        this.#scheduleContactRefresh(
+          memberMids.filter((mid) =>
+            isStale(contacts.get(mid)?.updatedAt, CONTACT_TTL_MS),
+          ),
+        );
+      } catch {
+        // Best effort; the DB copy stays authoritative meanwhile.
+      }
+    })();
+  }
+
+  /**
+   * Profile opened: TTL safety-net refresh for just this contact,
+   * background and deduped; a fresh contact fetches nothing.
+   */
+  refreshContactOnOpen(mid: string): void {
+    if (mid.startsWith("u")) this.#scheduleContactRefresh([mid]);
+  }
+
   // -------------------------------------------------------------- friends ---
 
   /**
-   * Friends from the contacts store, returned immediately; a stale
-   * copy (TTL 24h) refreshes in the background for the next call.
+   * Friends from the contacts store, returned immediately. No TTL
+   * refresh from list display: a stale contact refreshes when its
+   * profile or 1:1 room is opened (refreshContactOnOpen).
    */
   async listFriends(): Promise<UserDto[]> {
     const db = await this.#ensureDbReady();
@@ -1254,15 +1323,9 @@ export class LinejsBackend implements LineBackend {
       await this.#persistFriends(db, friends);
       return friends;
     }
-    const friends = (await db.allContacts())
+    return (await db.allContacts())
       .filter((c) => c.isFriend)
       .map(contactRecordToDto);
-    if (isStale(fetchedAt, CONTACT_TTL_MS)) {
-      void this.#fetchFriends()
-        .then((fresh) => this.#persistFriends(db, fresh))
-        .catch(() => {});
-    }
-    return friends;
   }
 
   /** Full friend fetch (existing contact API chain, unchanged). */
@@ -1311,26 +1374,20 @@ export class LinejsBackend implements LineBackend {
   /**
    * Chat list from the DB, returned immediately (bootstrap first
    * when there is no DB). Detail fields (pin/mute/name/picture/
-   * memberCount) are event-driven; a 24h TTL safety net refreshes
-   * stale ones in the background, batched and jittered. Hidden
-   * chats are excluded. Unread/last-message come from event
-   * differential updates only.
+   * memberCount) are event-driven; the 24h TTL safety net runs
+   * when a room is opened (refreshChatOnOpen), never from list
+   * display. Hidden chats are excluded. Unread/last-message come
+   * from event differential updates only.
    */
   async listChats(): Promise<ChatDto[]> {
     const db = await this.#ensureDbReady();
     const records = await db.allChats();
-    // TTL safety net only (24h, batched, jittered): detail changes
-    // normally arrive as operations and force-refresh that one chat.
-    const stale = records
-      .filter(
-        (chat) => !chat.hidden && isStale(chat.detailFetchedAt, CHAT_DETAIL_TTL_MS),
-      )
-      .map((chat) => chat.mid);
-    if (stale.length) this.#scheduleChatDetailRefresh(stale);
     // Official-account判定: records written before isOfficial
     // existed carry undefined (= unknown; known values are explicit
     // true/false) and the 24h TTL would leave the 公式アカウント
-    // category empty until expiry. Force one batched detail
+    // category empty until the room is opened. This is the one
+    // list-display exception (category membership is display data,
+    // unknown only on pre-isOfficial records): force one batched detail
     // refresh per such chat per session; the contacts store (which
     // may already know) fills the DTO immediately meanwhile.
     const unknownOfficial = records.filter(
@@ -1429,7 +1486,7 @@ export class LinejsBackend implements LineBackend {
         { ...profile, isFriend: false },
         peer
           ? contactRecordToDto(peer)
-          : { mid: chatMid, displayName: chatMid.slice(0, 12), isFriend: false },
+          : { mid: chatMid, displayName: chatMid, isFriend: false },
       ];
     }
     let memberMids = await db.getMembers(chatMid);
@@ -1470,7 +1527,7 @@ export class LinejsBackend implements LineBackend {
       if (contact) return contactRecordToDto(contact);
       return mid === selfMid && base.profile
         ? { ...profileToDto(base.profile), isFriend: false }
-        : { mid, displayName: mid.slice(0, 12), isFriend: false };
+        : { mid, displayName: mid, isFriend: false };
     });
   }
 
@@ -1744,11 +1801,11 @@ export class LinejsBackend implements LineBackend {
       const updated: MessageDto = {
         ...cached,
         reactions: toggleOff ? others : [...others, paid
-          ? { mid: self, reaction: "", paid: {
+          ? { mid: self, reaction: "", atMillis: Date.now(), paid: {
               ...paid,
               imageUrl: `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${paid.productId}/android/${paid.emojiId}.png`,
             } }
-          : { mid: self, reaction: reaction as string }],
+          : { mid: self, reaction: reaction as string, atMillis: Date.now() }],
       };
       this.#dtoCache.set(key, updated);
       const db = await this.#cacheDb();
@@ -1776,32 +1833,53 @@ export class LinejsBackend implements LineBackend {
       throw new Error("複合スタンプは1〜6個で作成してください");
     }
     const shop = new ShopService(base);
-    const res = await shop.createCombinationSticker({
-      request: {
-        metadata: {
-          version: 1n,
-          canvasWidth: 370,
-          canvasHeight: 320,
-          stickerLayouts: layouts.map((l) => ({
-            layoutInfo: {
-              width: l.width, height: l.height, rotation: l.rotation, x: l.x, y: l.y,
-            },
-            stickerInfo: {
-              stickerId: BigInt(l.stickerId),
-              productId: BigInt(l.packageId),
-              stickerHash: "",
-              stickerOptions: "",
-              stickerVersion: 1n,
-            },
-          })),
-        },
-        stickers: layouts.map((l) => ({
-          packageId: l.packageId, stickerId: l.stickerId, version: 1n,
-        })),
-        idOfPreviousVersionOfCombinationSticker: "",
-      },
+    // Send-content summary for error tracing (no secrets: package /
+    // sticker ids and layout geometry only).
+    const summary = JSON.stringify({
+      canvas: [370, 320],
+      stickers: layouts.map((l) => ({
+        packageId: l.packageId, stickerId: l.stickerId,
+        x: l.x, y: l.y, width: l.width, height: l.height,
+        rotation: l.rotation,
+      })),
     });
-    if (!res.id) throw new Error("複合スタンプの作成に失敗しました（idなし）");
+    let res;
+    try {
+      res = await shop.createCombinationSticker({
+        request: {
+          metadata: {
+            version: 1n,
+            canvasWidth: 370,
+            canvasHeight: 320,
+            stickerLayouts: layouts.map((l) => ({
+              layoutInfo: {
+                width: l.width, height: l.height, rotation: l.rotation, x: l.x, y: l.y,
+              },
+              stickerInfo: {
+                stickerId: BigInt(l.stickerId),
+                productId: BigInt(l.packageId),
+                stickerHash: "",
+                stickerOptions: "",
+                stickerVersion: 1n,
+              },
+            })),
+          },
+          stickers: layouts.map((l) => ({
+            packageId: l.packageId, stickerId: l.stickerId, version: 1n,
+          })),
+          idOfPreviousVersionOfCombinationSticker: "",
+        },
+      });
+    } catch (e) {
+      console.error("[combination] createCombinationSticker failed", summary, e);
+      throw new Error(
+        `複合スタンプの作成に失敗しました: ${e instanceof Error ? e.message : String(e)} / 送信内容 ${summary}`,
+      );
+    }
+    if (!res.id) {
+      console.error("[combination] createCombinationSticker: no id", summary, res);
+      throw new Error(`複合スタンプの作成に失敗しました（idなし） / 送信内容 ${summary}`);
+    }
     return { id: res.id, packageId: layouts[0].packageId };
   }
 
@@ -1857,17 +1935,79 @@ export class LinejsBackend implements LineBackend {
     this.#requireReady();
     const db = await this.#ensureDbReady();
     const token = await db.getMeta<string>("squareSyncToken");
-    if (token) {
+    if (!token) {
+      await this.#ensureSquareSync();
+      await this.#backfillSquareIcons();
+    } else {
       this.#scheduleSquareDiff();
-      const out = (await db.allSquareChats()).map(squareChatRecordToDto);
-      out.sort(compareSquareChats);
-      return out;
     }
-    await this.#ensureSquareSync();
-    await this.#backfillSquareIcons();
-    const out = (await db.allSquareChats()).map(squareChatRecordToDto);
+    const localPins = new Set(
+      await db.getMeta<string[]>("localPinnedSquareChats") ?? [],
+    );
+    const out = (await db.allSquareChats()).map((record) => ({
+      ...squareChatRecordToDto(record),
+      pinned: localPins.has(record.mid) || undefined,
+    }));
     out.sort(compareSquareChats);
     return out;
+  }
+
+  /**
+   * Pin/unpin a talk chat: server favorite state (APK form).
+   * Group/room go through updateChat FAVORITE_TIMESTAMP with
+   * favoriteTimestamp 1/0; 1:1 through updateContactSetting
+   * CONTACT_SETTING_FAVORITE true/false. The UPDATE_CHAT /
+   * UPDATE_CONTACT echo re-syncs detail; DB is updated immediately
+   * so the list re-sorts without waiting for the event.
+   */
+  async setChatPinned(chatMid: string, pinned: boolean): Promise<void> {
+    const base = this.#requireReady();
+    const db = await this.#ensureDbReady();
+    const chat = await db.getChat(chatMid);
+    if (chat?.type === "user" || (!chat && chatMid.startsWith("u"))) {
+      await base.talk.updateContactSetting({
+        reqSeq: await base.getReqseq(),
+        mid: chatMid,
+        flag: "CONTACT_SETTING_FAVORITE",
+        value: pinned ? "true" : "false",
+      });
+    } else {
+      await base.talk.updateChat({
+        request: {
+          reqSeq: await base.getReqseq(),
+          chat: { chatMid, favoriteTimestamp: pinned ? 1 : 0 },
+          updatedAttribute: "FAVORITE_TIMESTAMP",
+        },
+      });
+    }
+    if (chat) {
+      await db.putChat({
+        ...chat,
+        pinned: pinned || undefined,
+        updatedAt: Date.now(),
+      });
+    }
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
+  /**
+   * Pin/unpin an open chat: local only (SquareChat has no server
+   * pin concept), persisted in DB meta so it survives reload.
+   */
+  async setSquareChatPinned(
+    squareChatMid: string,
+    pinned: boolean,
+  ): Promise<void> {
+    const db = await this.#ensureDbReady();
+    const pins = new Set(
+      await db.getMeta<string[]>("localPinnedSquareChats") ?? [],
+    );
+    if (pinned) pins.add(squareChatMid);
+    else pins.delete(squareChatMid);
+    await db.setMeta("localPinnedSquareChats", [...pins]);
+    const chat = this.#squareSync.chats.get(squareChatMid);
+    if (chat) chat.pinned = pinned || undefined;
+    this.#emit({ type: "chat-updated", chatMid: squareChatMid });
   }
 
   /** Background differential Square sync, once per session. */
@@ -2323,6 +2463,7 @@ export class LinejsBackend implements LineBackend {
         const chat = this.#squareSync.chats.get(squareChatMid);
         if (chat) chat.memberCount = memberCount;
         this.#squareMembersFetchedAt.set(squareChatMid, now);
+        await db.setMeta(`squareMembersFetchedAt:${squareChatMid}`, now);
         return { list: synthesizeSquareMembers(mergedMids, contacts), changed };
       })();
       this.#squareMembersInFlight.set(squareChatMid, run);
@@ -2337,12 +2478,20 @@ export class LinejsBackend implements LineBackend {
     };
     const memberMids = await db.getMembers(squareChatMid);
     if (memberMids.length) {
-      // Background refresh, throttled: SquareRoom reloads members
-      // on chat-updated, and an unthrottled fetch+emit here would
-      // loop (reload -> fetch -> chat-updated -> reload). The emit
-      // also fires only when the member list actually changed.
+      // Room-open TTL refresh: fetch only when a member contact is
+      // missing/stale (24h), throttled to 30s because SquareRoom
+      // reloads members on chat-updated and an unthrottled
+      // fetch+emit here would loop. The emit also fires only when
+      // the member list actually changed.
+      // Gate on the persisted members fetch stamp, not contact
+      // updatedAt: bootstrap may hold fresh placeholder contacts
+      // (mid-slice names) that only the members fetch resolves.
+      const membersFetchedAt = await db.getMeta<number>(
+        `squareMembersFetchedAt:${squareChatMid}`,
+      );
+      const anyStale = isStale(membersFetchedAt, CONTACT_TTL_MS);
       const fetchedAt = this.#squareMembersFetchedAt.get(squareChatMid) ?? 0;
-      if (Date.now() - fetchedAt >= 30_000) {
+      if (anyStale && Date.now() - fetchedAt >= 30_000) {
         void fetchAndPersist()
           .then(({ changed }) => {
             if (changed) this.#emit({ type: "chat-updated", chatMid: squareChatMid });
@@ -2355,13 +2504,41 @@ export class LinejsBackend implements LineBackend {
       const contacts = new Map(
         (await db.allContacts()).map((c) => [c.mid, c] as const),
       );
-      return synthesizeSquareMembers(memberMids, contacts);
+      // Stale/missing p… profiles refresh via getSquareMembers
+      // (room-open TTL path; never getContacts for p…).
+      const staleMembers = memberMids.filter((mid) =>
+        mid.startsWith("p")
+        && isStale(contacts.get(mid)?.updatedAt, CONTACT_TTL_MS));
+      if (staleMembers.length && !anyStale) {
+        void this.#fetchSquareMembers(staleMembers)
+          .then(async (fetched) => {
+            if (!fetched.size) return;
+            const now = Date.now();
+            for (const user of fetched.values()) {
+              await db.putContact({ ...user, updatedAt: now });
+            }
+            this.#emit({ type: "chat-updated", chatMid: squareChatMid });
+          })
+          .catch(() => {});
+      }
+      return this.#markSelfSquareMember(
+        squareChatMid, synthesizeSquareMembers(memberMids, contacts));
     }
     const { list } = await fetchAndPersist();
     for (const member of list) {
       if (member.isBot) this.#squareBots.scheduleFetch(member.mid, squareChatMid);
     }
-    return list;
+    return this.#markSelfSquareMember(squareChatMid, list);
+  }
+
+  /** Flag the own p… entry in a Square member list (isSelf). */
+  #markSelfSquareMember(squareChatMid: string, list: UserDto[]): UserDto[] {
+    const squareMid = this.#squareSync.chats.get(squareChatMid)?.squareMid;
+    const selfMid = squareMid
+      ? this.#squareSync.selfMember.get(squareMid)
+      : undefined;
+    if (!selfMid) return list;
+    return list.map((m) => (m.mid === selfMid ? { ...m, isSelf: true } : m));
   }
 
   /** Register bot senders seen in a history page (membership + profile). */
@@ -2717,6 +2894,17 @@ export class LinejsBackend implements LineBackend {
       }
       case "user": {
         if (base.profile?.mid === target.mid) return base.profile;
+        if (target.mid.startsWith("p")) {
+          const res = await base.square.getSquareMembers({
+            request: { mids: [target.mid] },
+          });
+          const member = res.members?.[target.mid];
+          if (!member) throw new Error(`square member not found: ${target.mid}`);
+          return member;
+        }
+        if (!target.mid.startsWith("u")) {
+          throw new Error(`not a user mid: ${target.mid}`);
+        }
         try {
           const res = await base.relation.getContactsV3({ mids: [target.mid] });
           if (res.responses?.[0]) return res.responses[0];
@@ -3128,10 +3316,8 @@ export class LinejsBackend implements LineBackend {
           await db.removeMember(operation.param1, operation.param2);
           if (wasMember) await this.#adjustMemberCount(db, operation.param1, -1);
         }
-        // Name/picture etc. are not in the payload: TTL-gated
-        // detail refresh as a safety net (memberCount already
-        // adjusted above from the payload itself).
-        this.#scheduleChatDetailRefresh([operation.param1]);
+        // memberCount adjusted above from the payload itself;
+        // name/picture detail refreshes on room open if TTL-stale.
         this.#emit({
           type: "member",
           chatMid: operation.param1,
@@ -3908,6 +4094,9 @@ export function parseTalkReactionOperation(
   if (!parsed || typeof parsed !== "object") return null;
   const { chatMid, curr } = parsed as { chatMid?: unknown; curr?: unknown };
   if (typeof chatMid !== "string" || !chatMid) return null;
+  // Operation.createdTime is the reaction time (APK processors);
+  // normalizeTimestampMs handles bigint/string/second forms.
+  const atMillis = normalizeTimestampMs(operation.createdTime) || undefined;
   if (curr === undefined || curr === null) {
     return { chatMid, messageId, actorMid, entry: null };
   }
@@ -3924,6 +4113,7 @@ export function parseTalkReactionOperation(
       entry: {
         mid: actorMid,
         reaction: "",
+        atMillis,
         paid: {
           productId,
           emojiId,
@@ -3944,7 +4134,7 @@ export function parseTalkReactionOperation(
     }
     const emoji = reactionEmojiOf(predefined);
     if (!emoji) return null;
-    return { chatMid, messageId, actorMid, entry: { mid: actorMid, reaction: emoji } };
+    return { chatMid, messageId, actorMid, entry: { mid: actorMid, reaction: emoji, atMillis } };
   }
   return null;
 }
@@ -3976,6 +4166,8 @@ export interface SquareReactionStatusLike {
   myReaction?: {
     type?: unknown;
     reactor?: { squareMemberMid?: string };
+    createdAt?: unknown;
+    updatedAt?: unknown;
   } | null;
   // Fid-keyed shape: linejs' MessageStatusContents union decoded
   // messageReactionStatus as _any (raw {1: total, 2: counts,
@@ -4007,6 +4199,8 @@ export function reconcileSquareReactionStatus(
   const rawMyReaction = status.myReaction ?? (status[3]
     ? {
         type: status[3][1],
+        createdAt: status[3][3],
+        updatedAt: status[3][4],
         reactor: {
           squareMemberMid: (status[3][2] as Record<string, unknown> | undefined)
             ?.squareMemberMid as string | undefined
@@ -4048,7 +4242,14 @@ export function reconcileSquareReactionStatus(
       && !r.mid.startsWith(SQUARE_REACTION_PLACEHOLDER_PREFIX),
   );
   const reactions: ReactionEntry[] = [...paid];
-  if (myEmoji && ownMid) reactions.push({ mid: ownMid, reaction: myEmoji });
+  if (myEmoji && ownMid) {
+    // Keep the optimistic entry's time when the status carries none.
+    const ownExisting = existing.find((r) => ownMids.has(r.mid) && !r.paid);
+    const atMillis = normalizeTimestampMs(
+      rawMyReaction?.updatedAt ?? rawMyReaction?.createdAt,
+    ) || ownExisting?.atMillis;
+    reactions.push({ mid: ownMid, reaction: myEmoji, atMillis });
+  }
   for (const [emoji, count] of counts) {
     let remaining = count - (myEmoji === emoji && ownMid ? 1 : 0);
     for (const entry of known) {

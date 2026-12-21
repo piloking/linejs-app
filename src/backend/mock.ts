@@ -261,7 +261,7 @@ export class MockBackend implements LineBackend {
     seed("c-group-dev", [
       { fromMid: "u-ken", kind: "system", text: "伊藤 凛がグループに参加しました", minutesAgo: 2880 },
       { fromMid: "u-misaki", text: "明日のレビュー、10時からでいいですか？", minutesAgo: 240 },
-      { fromMid: "u-sho", text: "大丈夫です", minutesAgo: 235, reactions: [{ mid: "u-misaki", reaction: "👍" }, { mid: "u-aoi", reaction: "", paid: { productId: "mock-emoji-1", emojiId: "3", imageUrl: "https://stickershop.line-scdn.net/sticonshop/v1/sticon/mock-emoji-1/android/3.png" } }] },
+      { fromMid: "u-sho", text: "大丈夫です", minutesAgo: 235, reactions: [{ mid: "u-misaki", reaction: "👍", atMillis: now - 230 * 60000 }, { mid: "u-aoi", reaction: "", atMillis: now - 229 * 60000, paid: { productId: "mock-emoji-1", emojiId: "3", imageUrl: "https://stickershop.line-scdn.net/sticonshop/v1/sticon/mock-emoji-1/android/3.png" } }] },
       { fromMid: SELF.mid, text: "資料は共有ドライブに上げました", minutesAgo: 230, readByCount: 3 },
       { fromMid: "u-rin", text: "ありがとうございます！", minutesAgo: 45, e2eeState: "no-key" },
       { fromMid: "u-ken", text: "では明日よろしくお願いします", minutesAgo: 40 },
@@ -457,7 +457,7 @@ export class MockBackend implements LineBackend {
     seedSquare("m-hobby-talk", [
       { fromMid: "u-sho", text: "週末の予定は？", minutesAgo: 120 },
       { fromMid: SELF.mid, text: "近くの山に行こうかと", minutesAgo: 115, readByCount: 2 },
-      { fromMid: "u-aoi", text: "山に登る予定です", minutesAgo: 110, reactions: [{ mid: "u-yui", reaction: "👍" }] },
+      { fromMid: "u-aoi", text: "山に登る予定です", minutesAgo: 110, reactions: [{ mid: "u-yui", reaction: "👍", atMillis: now - 105 * 60000 }] },
       { fromMid: "v-mock-bot", text: "Botからのお知らせです（モック）", minutesAgo: 100 },
       { fromMid: "u-yui", text: "天気も良さそうですね", minutesAgo: 25 },
     ]);
@@ -852,9 +852,9 @@ export class MockBackend implements LineBackend {
       ? own.paid?.productId === paid.productId && own.paid?.emojiId === paid.emojiId
       : own.reaction === reaction));
     message.reactions = had ? others : [...others, paid
-      ? { mid: SELF.mid, reaction: "", paid: { ...paid,
+      ? { mid: SELF.mid, reaction: "", atMillis: this.nowFn(), paid: { ...paid,
           imageUrl: `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${paid.productId}/android/${paid.emojiId}.png` } }
-      : { mid: SELF.mid, reaction: reaction as string }];
+      : { mid: SELF.mid, reaction: reaction as string, atMillis: this.nowFn() }];
     this.emit({ type: "message-updated", message: clone(message) });
   }
 
@@ -908,6 +908,21 @@ export class MockBackend implements LineBackend {
     return clone([...this.squareChats].sort(compareSquareChats));
   }
 
+  async setChatPinned(chatMid: string, pinned: boolean): Promise<void> {
+    this.requireReady();
+    const chat = this.chats.find((c) => c.mid === chatMid);
+    if (chat) chat.pinned = pinned || undefined;
+  }
+
+  async setSquareChatPinned(
+    squareChatMid: string,
+    pinned: boolean,
+  ): Promise<void> {
+    this.requireReady();
+    const chat = this.squareChats.find((c) => c.mid === squareChatMid);
+    if (chat) chat.pinned = pinned || undefined;
+  }
+
   async listStickerPackages(): Promise<StickerPackageDto[]> {
     this.requireReady();
     const stickers = (from: number, count: number) =>
@@ -934,7 +949,9 @@ export class MockBackend implements LineBackend {
     this.requireReady();
     const members = this.squareMembers.get(squareChatMid);
     if (!members) throw new Error(`square chat not found: ${squareChatMid} (mock)`);
-    return clone(members);
+    const selfMid = SELF.mid;
+    return clone(members.map((m) =>
+      m.mid === selfMid ? { ...m, isSelf: true } : m));
   }
 
   async listSquareMessages(squareChatMid: string, cursor?: string): Promise<MessagePage> {

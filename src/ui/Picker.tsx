@@ -1,8 +1,8 @@
 // Sticker / emoji picker.
 //
 // Stickers: package tabs from backend.listStickerPackages() (owned
-// packages; empty when the shop fetch fails — then recent/favorites
-// and manual package-id entry still work), recently used, favorites.
+// packages only; manual package-id entry was removed in v0.9.6 —
+// the API cannot serve arbitrary packages), recently used, favorites.
 // Images display through the persistent media cache
 // (backend/media-cache.ts, query-removed keys like the official
 // extension): cache hit shows an object URL, miss shows the direct
@@ -60,7 +60,8 @@ function CachedImg({ src, alt, class: className, style, draggable, onError,
 
 const RECENT_KEY = "linejs-app:recentStickers";
 const FAVORITE_KEY = "linejs-app:favoriteStickers";
-const CUSTOM_PACKAGES_KEY = "linejs-app:customStickerPackages";
+/* Manual package-id entry removed (v0.9.6); drop stored ids. */
+try { localStorage.removeItem("linejs-app:customStickerPackages"); } catch { /* ignore */ }
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
@@ -180,21 +181,6 @@ export function toggleFavoriteSticker(s: RecentSticker): RecentSticker[] {
   return next;
 }
 
-/** Package built from a manually entered package id (sticker ids 1..40). */
-export function customPackage(packageId: string, emoji = false): StickerPackageDto {
-  return {
-    packageId,
-    name: `${emoji ? tt("chat.btn.emoji", "絵文字") : tt("chat.btn.sticker", "スタンプ")} ${packageId}`,
-    ...(emoji ? { emoji: true } : {}),
-    stickers: Array.from({ length: 40 }, (_, i) => ({
-      stickerId: String(i + 1),
-      imageUrl: emoji
-        ? `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${packageId}/android/${i + 1}.png`
-        : `https://stickershop.line-scdn.net/stickershop/v1/sticker/${i + 1}/android/sticker.png`,
-    })),
-  };
-}
-
 interface PickerProps {
   backend: LineBackend;
   mode: "sticker" | "emoji" | "combination";
@@ -208,10 +194,6 @@ export function Picker({ backend, mode, onSendSticker, onInsertLineEmoji, onSend
   const [tab, setTab] = useState<string>("recent");
   const [recent, setRecent] = useState<RecentSticker[]>(() => loadRecentStickers());
   const [favorites, setFavorites] = useState<RecentSticker[]>(() => loadFavoriteStickers());
-  const [customIds, setCustomIds] = useState<{ id: string; emoji: boolean }[]>(
-    () => loadJson(CUSTOM_PACKAGES_KEY, []),
-  );
-  const [addId, setAddId] = useState("");
   const [emojiTab, setEmojiTab] = useState<string | null>(null);
 
   useEffect(() => {
@@ -222,13 +204,7 @@ export function Picker({ backend, mode, onSendSticker, onInsertLineEmoji, onSend
     return () => { cancelled = true; };
   }, [backend]);
 
-  const allPackages = useMemo(() => {
-    const owned = packages ?? [];
-    const custom = customIds
-      .filter((c) => !owned.some((p) => p.packageId === c.id))
-      .map((c) => customPackage(c.id, c.emoji));
-    return [...owned, ...custom];
-  }, [packages, customIds]);
+  const allPackages = useMemo(() => packages ?? [], [packages]);
 
   const stickerPackages = allPackages.filter((p) => !p.emoji);
   const emojiPackages = allPackages.filter((p) => p.emoji);
@@ -340,7 +316,7 @@ export function Picker({ backend, mode, onSendSticker, onInsertLineEmoji, onSend
       {packages === null && <div class="muted picker-empty">パッケージを読み込み中...</div>}
       {packages !== null && packages.length === 0 && (
         <div class="muted picker-empty">
-          所有パッケージを取得できませんでした。パッケージIDを指定して追加できます。
+          所有パッケージを取得できませんでした。
         </div>
       )}
       <div class="picker-grid picker-grid-sticker">
@@ -349,29 +325,6 @@ export function Picker({ backend, mode, onSendSticker, onInsertLineEmoji, onSend
           <span class="muted picker-empty">{tab === "recent" ? "最近使ったスタンプはありません" : tab === "favorites" ? "お気に入りはありません" : "このパッケージのスタンプを取得できませんでした"}</span>
         )}
       </div>
-      <form
-        class="picker-add"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const id = addId.trim();
-          if (!id) return;
-          const next = [...customIds.filter((c) => c.id !== id), { id, emoji: false }];
-          setCustomIds(next);
-          saveJson(CUSTOM_PACKAGES_KEY, next);
-          setAddId("");
-          setTab(id);
-        }}
-      >
-        <input
-          type="text"
-          inputMode="numeric"
-          placeholder="パッケージIDで追加"
-          aria-label="パッケージIDで追加"
-          value={addId}
-          onInput={(e) => setAddId((e.currentTarget as HTMLInputElement).value)}
-        />
-        <button type="submit" class="btn btn-small btn-outline">{tt("desktop.addchatpopup.button.add", "追加")}</button>
-      </form>
     </div>
   );
 }

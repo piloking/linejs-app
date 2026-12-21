@@ -4,6 +4,7 @@
 // tests/extension.test.ts.
 import { describe, expect, it } from "vitest";
 import {
+  badgeUnreadTotal,
   isSquareChatMid,
   notificationTitle,
   unreadBadgeText,
@@ -63,5 +64,18 @@ describe("notificationTitle", () => {
     expect(notificationTitle("square", "雑談")).toBe("LINE オープンチャット「雑談」");
     expect(notificationTitle("talk")).toBe("LINE トーク");
     expect(notificationTitle("square")).toBe("LINE オープンチャット");
+  });
+});
+
+describe("badgeUnreadTotal (local mute / server muted)", () => {
+  it("excludes server-muted and locally notification-off chats", () => {
+    const chats = [
+      { mid: "u-a", unreadCount: 3 },
+      { mid: "u-b", unreadCount: 5, muted: true },
+      { mid: "c-g", unreadCount: 7 },
+    ];
+    expect(badgeUnreadTotal(chats, new Set())).toBe(10);
+    expect(badgeUnreadTotal(chats, new Set(["c-g"]))).toBe(3);
+    expect(badgeUnreadTotal(chats, new Set(["u-a", "c-g"]))).toBe(0);
   });
 });

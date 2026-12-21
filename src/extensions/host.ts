@@ -1191,7 +1191,7 @@ export class ExtensionHost {
   }
 
   /** Custom tabs from enabled extensions (manifest + API-added), install order. */
-  customTabs(): { extId: string; extName: string; tabId: string; label: string; iconUrl: string; badge: number }[] {
+  customTabs(): { extId: string; extName: string; tabId: string; label: string; iconUrl?: string; badge: number }[] {
     const out: ReturnType<ExtensionHost["customTabs"]> = [];
     for (const record of this.records()) {
       if (!record.enabled) continue;
@@ -1416,10 +1416,11 @@ export function validateCustomTab(value: unknown): ExtCustomTab {
   if (typeof t.label !== "string" || !t.label || t.label.length > 20) {
     throw new Error("tab.label is required (<=20 chars)");
   }
-  if (typeof t.iconUrl !== "string" || !/^https:\/\/[^\s]+$/.test(t.iconUrl)) {
+  if (t.iconUrl !== undefined
+    && (typeof t.iconUrl !== "string" || !/^https:\/\/[^\s]+$/.test(t.iconUrl))) {
     throw new Error("tab.iconUrl must be an https URL");
   }
-  return { id: t.id, label: t.label, iconUrl: t.iconUrl };
+  return { id: t.id, label: t.label, iconUrl: t.iconUrl as string | undefined };
 }
 
 const THEME_VAR_RE = /^--[a-z][a-z0-9-]{0,63}$/;

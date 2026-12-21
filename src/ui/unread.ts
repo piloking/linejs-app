@@ -29,6 +29,20 @@ export function isSquareChatMid(mid: string): boolean {
   return mid.startsWith("m") || mid.startsWith("t");
 }
 
+/**
+ * Badge unread total for one side: server-muted and locally
+ * notification-off chats are excluded (row unread still shows).
+ */
+export function badgeUnreadTotal(
+  chats: readonly { mid: string; unreadCount: number; muted?: boolean }[],
+  localMuted: ReadonlySet<string>,
+): number {
+  return chats.reduce(
+    (sum, c) => sum + (c.muted || localMuted.has(c.mid) ? 0 : c.unreadCount),
+    0,
+  );
+}
+
 export function unreadSourceOf(chatMid: string): UnreadSource {
   return isSquareChatMid(chatMid) ? "square" : "talk";
 }

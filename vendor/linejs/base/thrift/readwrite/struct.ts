@@ -4067,6 +4067,16 @@ export function GetMyAssetInformationV2Request(
 ): NestedArray {
 	return typeof param === "undefined" ? [] : [[2, 1, param.refresh]];
 }
+export function GetMyChatappsRequest(
+	param?: PartialDeep<LINETypes.GetMyChatappsRequest> | undefined,
+): NestedArray {
+	return typeof param === "undefined"
+		? []
+		: [
+				[11, 1, param.language],
+				[11, 2, param.continuationToken],
+			];
+}
 export function GetMyDashboardRequest(
 	param?: PartialDeep<LINETypes.GetMyDashboardRequest> | undefined,
 ): NestedArray {
@@ -6912,10 +6922,82 @@ export function createCollectionForUser_args(
 ): NestedArray {
 	return typeof param === "undefined" ? [] : [];
 }
+export function StickerLayoutInfo(
+	param?: PartialDeep<LINETypes.StickerLayoutInfo> | undefined,
+): NestedArray {
+	return typeof param === "undefined"
+		? []
+		: [
+				[4, 1, param.width],
+				[4, 2, param.height],
+				[4, 3, param.rotation],
+				[4, 4, param.x],
+				[4, 5, param.y],
+			];
+}
+export function StickerLayoutStickerInfo(
+	param?: PartialDeep<LINETypes.StickerLayoutStickerInfo> | undefined,
+): NestedArray {
+	return typeof param === "undefined"
+		? []
+		: [
+				[10, 1, param.stickerId],
+				[10, 2, param.productId],
+				[11, 3, param.stickerHash],
+				[11, 4, param.stickerOptions],
+				[10, 5, param.stickerVersion],
+			];
+}
+export function StickerLayout(
+	param?: PartialDeep<LINETypes.StickerLayout> | undefined,
+): NestedArray {
+	return typeof param === "undefined"
+		? []
+		: [
+				[12, 1, StickerLayoutInfo(param.layoutInfo)],
+				[12, 2, StickerLayoutStickerInfo(param.stickerInfo)],
+			];
+}
+export function CombinationStickerMetadata(
+	param?: PartialDeep<LINETypes.CombinationStickerMetadata> | undefined,
+): NestedArray {
+	return typeof param === "undefined"
+		? []
+		: [
+				[10, 1, param.version],
+				[4, 2, param.canvasWidth],
+				[4, 3, param.canvasHeight],
+				[15, 4, [12, param.stickerLayouts && param.stickerLayouts.map((e) => StickerLayout(e))]],
+			];
+}
+export function CombinationStickerStickerData(
+	param?: PartialDeep<LINETypes.CombinationStickerStickerData> | undefined,
+): NestedArray {
+	return typeof param === "undefined"
+		? []
+		: [
+				[11, 1, param.packageId],
+				[11, 2, param.stickerId],
+				[10, 3, param.version],
+			];
+}
+export function CreateCombinationStickerRequest(
+	param?: PartialDeep<LINETypes.CreateCombinationStickerRequest> | undefined,
+): NestedArray {
+	return typeof param === "undefined"
+		? []
+		: [
+				[12, 1, CombinationStickerMetadata(param.metadata)],
+				[15, 2, [12, param.stickers && param.stickers.map((e) => CombinationStickerStickerData(e))]],
+				[11, 3, param.idOfPreviousVersionOfCombinationSticker],
+			];
+}
 export function createCombinationSticker_args(
 	param?: PartialDeep<LINETypes.createCombinationSticker_args> | undefined,
 ): NestedArray {
-	return typeof param === "undefined" ? [] : [];
+	return typeof param === "undefined"
+		? []
+		: [[12, 2, CreateCombinationStickerRequest(param.request)]];
 }
 export function createE2EEKeyBackupEnforced_args(
 	param?: PartialDeep<LINETypes.createE2EEKeyBackupEnforced_args> | undefined,
@@ -7365,10 +7447,22 @@ export function getChatRoomBGMs_args(
 				[8, 3, Pb1_V7(param.syncReason)],
 			];
 }
+export function GetChatappRequest(
+	param?: PartialDeep<LINETypes.GetChatappRequest> | undefined,
+): NestedArray {
+	return typeof param === "undefined"
+		? []
+		: [
+				[11, 1, param.chatappId],
+				[11, 2, param.language],
+			];
+}
 export function getChatapp_args(
 	param?: PartialDeep<LINETypes.getChatapp_args> | undefined,
 ): NestedArray {
-	return typeof param === "undefined" ? [] : [[2, 1, param.favorite]];
+	return typeof param === "undefined"
+		? []
+		: [[12, 1, GetChatappRequest(param.request)]];
 }
 export function getChats_args(
 	param?: PartialDeep<LINETypes.getChats_args> | undefined,
@@ -7748,7 +7842,9 @@ export function getMyAssetInformationV2_args(
 export function getMyChatapps_args(
 	param?: PartialDeep<LINETypes.getMyChatapps_args> | undefined,
 ): NestedArray {
-	return typeof param === "undefined" ? [] : [];
+	return typeof param === "undefined"
+		? []
+		: [[12, 1, GetMyChatappsRequest(param.request)]];
 }
 export function getMyDashboard_args(
 	param?: PartialDeep<LINETypes.getMyDashboard_args> | undefined,

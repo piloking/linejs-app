@@ -384,7 +384,7 @@ export function AlbumsPage({
             nameOf={(mid) =>
               mid === profile.mid
                 ? profile.displayName
-                : (nameOf?.(mid) ?? (mid ? mid.slice(0, 8) : ""))
+                : (nameOf?.(mid) ?? mid)
             }
             onClose={() => setViewerIndex(null)}
             onSelect={(id) => {

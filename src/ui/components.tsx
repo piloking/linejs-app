@@ -184,12 +184,14 @@ export async function copyText(text: string): Promise<boolean> {
 
 /* ---- Official-style popup skeleton (modal: header / content / footer,
    footerButtonGroup button_cancel + button_confirm) ---- */
-export function PopupShell({ title, onClose, children, footer, wide }: {
+export function PopupShell({ title, onClose, children, footer, wide, className, style }: {
   title: string;
   onClose: () => void;
   children: ComponentChildren;
   footer?: ComponentChildren;
   wide?: boolean;
+  className?: string;
+  style?: string;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -199,7 +201,8 @@ export function PopupShell({ title, onClose, children, footer, wide }: {
   return (
     <div class="popup-backdrop modal-wrap" onClick={onClose}>
       <div
-        class={`popup modal ${wide ? "popup-wide" : ""}`}
+        class={`popup modal ${wide ? "popup-wide" : ""} ${className ?? ""}`}
+        style={style}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -218,42 +221,8 @@ export function PopupShell({ title, onClose, children, footer, wide }: {
   );
 }
 
-/* ---- Favorite friends (local only; official profileModal
-   button_favorite + friendlist お気に入り category). The server-side
-   favorite state is not exposed by the adapter, so this never claims
-   to sync. ---- */
-const FAVORITE_KEY = "linejs-app:favoriteFriends";
-const FAVORITE_EVENT = "linejs-app:favorites-changed";
-
-export function loadFavoriteFriends(): Set<string> {
-  try {
-    const raw = localStorage.getItem(FAVORITE_KEY);
-    const list = raw ? (JSON.parse(raw) as unknown) : [];
-    return new Set(Array.isArray(list) ? list.filter((v): v is string => typeof v === "string") : []);
-  } catch { return new Set(); }
-}
-
-export function toggleFavoriteFriend(mid: string): Set<string> {
-  const next = loadFavoriteFriends();
-  if (next.has(mid)) next.delete(mid); else next.add(mid);
-  try { localStorage.setItem(FAVORITE_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
-  window.dispatchEvent(new Event(FAVORITE_EVENT));
-  return next;
-}
-
-export function useFavoriteFriends(): Set<string> {
-  const [favorites, setFavorites] = useState<Set<string>>(() => loadFavoriteFriends());
-  useEffect(() => {
-    const update = () => setFavorites(loadFavoriteFriends());
-    window.addEventListener(FAVORITE_EVENT, update);
-    window.addEventListener("storage", update);
-    return () => {
-      window.removeEventListener(FAVORITE_EVENT, update);
-      window.removeEventListener("storage", update);
-    };
-  }, []);
-  return favorites;
-}
+/* Friend favorites were removed (v0.9.6); drop the stored key. */
+try { localStorage.removeItem("linejs-app:favoriteFriends"); } catch { /* ignore */ }
 
 export interface ProfileModalUser {
   mid: string;
@@ -281,6 +250,14 @@ export function setProfileChatOpener(
   profileChatOpener = opener;
 }
 
+/** App-registered TTL refresh fired when a profile opens. */
+let profileRefreshHandler: ((mid: string) => void) | null = null;
+export function setProfileRefreshHandler(
+  handler: ((mid: string) => void) | null,
+): void {
+  profileRefreshHandler = handler;
+}
+
 /**
  * Whether a 1:1 talk can be opened for this profile: only a normal
  * user mid (u…) identifies a Talk peer. Square members carry a
@@ -304,8 +281,13 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
   onOpenChat?: (mid: string) => void;
   extHost?: ExtensionHost | null;
 }) {
-  const favorites = useFavoriteFriends();
-  const favorite = favorites.has(user.mid);
+  // Profile opened: TTL-expired contact refreshes in the background
+  // (list display never fetches); the modal keeps showing DB data.
+  useEffect(() => {
+    if (!user.isSelf && !user.isBot && user.mid.startsWith("u")) {
+      profileRefreshHandler?.(user.mid);
+    }
+  }, [user.mid, user.isSelf, user.isBot]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     document.addEventListener("keydown", onKey);
@@ -329,18 +311,6 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
         <button type="button" class="popup-close button-close profile-close" aria-label={tt("chat.btn.close.tooltip", "閉じる")} onClick={onClose}>
           <Icon name="close" size={18} />
         </button>
-        {!user.isSelf && !user.isBot && (
-          <button
-            type="button"
-            class={`profile-favorite button-favorite ${favorite ? "active" : ""}`}
-            aria-pressed={favorite}
-            aria-label={favorite ? "お気に入りから外す" : tt("talk.menu.addfavorite", "お気に入りに追加")}
-            title={favorite ? "お気に入りから外す" : tt("talk.menu.addfavorite", "お気に入りに追加")}
-            onClick={() => toggleFavoriteFriend(user.mid)}
-          >
-            <Icon name="heart" size={20} />
-          </button>
-        )}
         <div class="profile-content content">
           <div class="profile-info info-area">
             <Avatar name={user.displayName} pictureUrl={user.pictureUrl} size={88} mid={user.mid} />
@@ -348,13 +318,16 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
               <strong class="profile-name">{user.displayName}</strong>
               {user.isSelf && <span class="profile-self-badge">自分</span>}
               {user.isBot && <span class="profile-self-badge">Bot</span>}
-              {favorite && <span class="profile-fav-badge">{tt("talk.label.favorite.title", "お気に入り")}</span>}
             </div>
-            <div class="profile-description-box description-box">
-              {user.statusMessage
-                ? <p class="profile-status description">{user.statusMessage}</p>
-                : <p class="profile-status description muted">ステータスメッセージはありません</p>}
-            </div>
+            {/* p… (open-chat member) profiles have no status message
+                or friend-list row; cut both lines for them. */}
+            {!user.mid.startsWith("p") && (
+              <div class="profile-description-box description-box">
+                {user.statusMessage
+                  ? <p class="profile-status description">{user.statusMessage}</p>
+                  : <p class="profile-status description muted">ステータスメッセージはありません</p>}
+              </div>
+            )}
           </div>
           <div class="profile-actions action-area">
             {profileChatTarget(user) && (
@@ -400,7 +373,7 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
             <dl class="profile-meta">
               <dt>mid</dt>
               <dd class="mono">{user.mid}</dd>
-              {!user.isSelf && !user.isBot && (
+              {!user.isSelf && !user.isBot && !user.mid.startsWith("p") && (
                 <>
                   <dt>{tt("menu.menubar.view.friend", "友だち")}</dt>
                   <dd>{user.isFriend ? tt("menu.menubar.view.friend", "友だち") : "友だち一覧にいません"}</dd>
@@ -413,9 +386,6 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
                 </>
               )}
             </dl>
-            <p class="muted profile-note">
-              お気に入りはこの端末内だけの表示です（サーバーには同期しません）。
-            </p>
           </div>
         </div>
       </div>

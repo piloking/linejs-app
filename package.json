@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "jsqr": "^1.4.0",
     "line-flex-message-preview": "^0.2.0",
     "preact": "^10.27.0",
     "qrcode": "^1.5.4"
@@ -29,5 +30,5 @@
     "vendor:linejs": "node scripts/vendor-linejs.mjs"
   },
   "type": "module",
-  "version": "0.9.5"
+  "version": "0.9.6"
 }

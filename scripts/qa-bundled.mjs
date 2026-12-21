@@ -375,9 +375,14 @@ try {
   await attempt("liff-sample", "custom tab LIFF opens panel", async () => {
     const tab = page.locator(".rail-custom-tab", { hasText: "LIFF" }).first();
     await tab.waitFor({ timeout: 8000 });
+    // No GitHub icon: iconUrl omitted, label-initial fallback shown.
+    assert((await tab.locator("img").count()) === 0, "custom tab has an img icon");
+    assert((await tab.locator(".custom-tab-icon-fallback").innerText()) === "L",
+      "initial fallback missing");
     await tab.click();
     const text = await waitPanel("liff-sample", /LIFFトークン サンプル/);
     assert(text.includes("トークンを要求"), "request button missing");
+    assert(text.includes("1656508316-k7jNojXm"), "real liffId not shown");
     return "panel visible";
   });
   await attempt("liff-sample", "panel トークンを要求 -> approval -> token JSON", async () => {

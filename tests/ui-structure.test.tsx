@@ -72,7 +72,7 @@ describe("chatlistItem / friendlistItem structure", () => {
     expect(group?.getAttribute("aria-label")).toContain("通知オフ");
   });
 
-  it("friend row opens the profile modal (favorite + chat action)", async () => {
+  it("friend row opens the profile modal (no favorite, chat action)", async () => {
     const { backend: b, profile } = await loggedIn();
     const friends = await b.listFriends();
     const opened: string[] = [];
@@ -92,10 +92,9 @@ describe("chatlistItem / friendlistItem structure", () => {
     expect(modal?.querySelector(".background-area")).toBeTruthy();
     expect(modal?.querySelector(".info-area .name-box")?.textContent).toContain("佐藤 葵");
     expect(modal?.querySelector(".description-box")?.textContent).toContain("よろしく");
-    const fav = modal?.querySelector(".button-favorite") as HTMLButtonElement;
-    fav.click();
-    await flush();
-    expect(JSON.parse(localStorage.getItem("linejs-app:favoriteFriends") ?? "[]")).toContain("u-aoi");
+    // Friend favorites removed in v0.9.6: no heart button/badge.
+    expect(modal?.querySelector(".button-favorite")).toBeNull();
+    expect(modal?.querySelector(".profile-fav-badge")).toBeNull();
     const chatBtn = [...(modal?.querySelectorAll(".profile-action") ?? [])]
       .find((n) => n.textContent?.includes("トーク")) as HTMLButtonElement;
     chatBtn.click();

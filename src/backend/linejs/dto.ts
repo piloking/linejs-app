@@ -327,6 +327,7 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
   }
   if (Array.isArray(raw.reactions) && raw.reactions.length) {
     dto.reactions = raw.reactions.map((reaction: LINETypes.Reaction) => {
+      const atMillis = normalizeTimestampMs(reaction.atMillis) || undefined;
       const rt = reaction.reactionType as unknown as Record<string, unknown> | undefined;
       const paid = rt?.paidReactionType as Record<string, unknown> | undefined;
       if (paid?.productId && paid?.emojiId) {
@@ -335,6 +336,7 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
         return {
           mid: reaction.fromUserMid,
           reaction: "",
+          atMillis,
           paid: {
             productId, emojiId,
             resourceType: paid.resourceType ? String(paid.resourceType) : undefined,
@@ -356,7 +358,7 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
           typeName = found ?? typeName;
         }
       }
-      return { mid: reaction.fromUserMid, reaction: REACTION_EMOJI[typeName] ?? typeName };
+      return { mid: reaction.fromUserMid, reaction: REACTION_EMOJI[typeName] ?? typeName, atMillis };
     });
   }
   return dto;

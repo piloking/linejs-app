@@ -57,7 +57,7 @@ describe("standard reaction images", () => {
     expect(el.textContent).toContain("ALL");
   });
 
-  it("TalkRoom chip + picker use images, keep count/selection, send emoji DTO", async () => {
+  it("TalkRoom icons + picker use images, no aggregation/count, send emoji DTO", async () => {
     const react = vi.fn(async () => {});
     const message: MessageDto = {
       id: "m-1", chatMid: "c-room", fromMid: "u-a", kind: "text", text: "hi",
@@ -82,13 +82,12 @@ describe("standard reaction images", () => {
         incoming={[]} onBack={() => {}} onRead={() => {}} />,
     );
     await flush();
-    const chips = [...el.querySelectorAll(".reaction-chip")];
-    expect(chips).toHaveLength(2);
-    expect(chips[0].querySelector("img.reaction-img")?.getAttribute("alt"))
-      .toBe("LOVEリアクション");
-    expect(chips[0].textContent).toContain("2");
-    expect(chips[1].querySelector("img.reaction-img")?.getAttribute("alt"))
-      .toBe("SADリアクション");
+    // Individual icons, no aggregation, no count text.
+    const icons = [...el.querySelectorAll(".reactions .reaction-icon img.reaction-img")];
+    expect(icons.map((i) => i.getAttribute("alt"))).toEqual([
+      "LOVEリアクション", "LOVEリアクション", "SADリアクション",
+    ]);
+    expect(el.querySelector(".reactions")?.textContent).not.toContain("2");
     expect(el.querySelector(".reactions")?.textContent).not.toContain("❤️");
 
     el.querySelector(".msg-row[data-message-id='m-1']")!.dispatchEvent(

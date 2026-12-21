@@ -179,7 +179,7 @@ export function ExtensionsPage({ host }: { host: ExtensionHost | null }) {
             {pending.manifest.ui?.customTabs && (
               <p class="muted">
                 カスタムタブ: {pending.manifest.ui.customTabs
-                  .map((t) => `${t.label}（${t.iconUrl}）`).join(" / ")}
+                  .map((t) => t.iconUrl ? `${t.label}（${t.iconUrl}）` : t.label).join(" / ")}
               </p>
             )}
             {pending.manifest.ui?.buttons && pending.manifest.ui.buttons.length > 0 && (

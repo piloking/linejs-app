@@ -135,7 +135,7 @@ describe("DTO mapping", () => {
         text: "",
         contentType: "STICKER",
         contentMetadata: { STKPKGID: "10", STKID: "20", STKOPT: "A" },
-        reactions: [{ fromUserMid: "u2", atMillis: 1, reactionType: "LOVE" }],
+        reactions: [{ fromUserMid: "u2", atMillis: 1700000001000, reactionType: "LOVE" }],
       } as never,
       { chatMid: "u2", e2eeState: "plain" },
     );
@@ -144,7 +144,7 @@ describe("DTO mapping", () => {
       "https://stickershop.line-scdn.net/stickershop/v1/sticker/20/android/sticker.png",
     );
     expect(dto.sticker?.animationUrl).toContain("sticker_animation.png");
-    expect(dto.reactions).toEqual([{ mid: "u2", reaction: "❤️" }]);
+    expect(dto.reactions).toEqual([{ mid: "u2", reaction: "❤️", atMillis: 1700000001000 }]);
   });
 });
 

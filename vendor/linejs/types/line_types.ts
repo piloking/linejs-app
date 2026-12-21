@@ -16901,7 +16901,7 @@ export interface Mentionable {
 }
 
 export interface MessageStatusContents {
-	messageReactionStatus: any;
+	messageReactionStatus: SquareMessageReactionStatus;
 }
 
 export interface SquareActivityScore {
@@ -16978,11 +16978,11 @@ export interface createCollectionForUser_result {
 }
 
 export interface createCombinationSticker_args {
-	request: any;
+	request: CreateCombinationStickerRequest;
 }
 
 export interface createCombinationSticker_result {
-	success: any;
+	success: CreateCombinationStickerResponse;
 	e: ShopException;
 }
 
@@ -17777,20 +17777,12 @@ export interface getChatRoomBGMs_result {
 }
 
 export interface getChatapp_args {
-	favorite: boolean;
+	request: GetChatappRequest;
 }
 
 export interface getChatapp_result {
 	success: GetChatappResponse;
-	hwid: string;
-	secureMessage: string;
-	applicationType: number;
-	applicationVersion: string;
-	userSessionId: string;
-	actionId: Int64;
-	screen: string;
-	bannerStartedAt: Int64;
-	bannerShownFor: Int64;
+	e: ChatappException;
 }
 
 export interface getChats_args {
@@ -18408,7 +18400,7 @@ export interface getMyAssetInformationV2_result {
 }
 
 export interface getMyChatapps_args {
-	e: any;
+	request: GetMyChatappsRequest;
 }
 
 export interface getMyChatapps_result {

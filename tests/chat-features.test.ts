@@ -9,7 +9,6 @@ import {
   serializeSquareSync,
 } from "../src/backend/linejs/square-sync";
 import { computeRange, indexAtOffset, prefixOffsets } from "../src/ui/virtual";
-import { customPackage } from "../src/ui/Picker";
 import { parseProductProperty } from "../src/backend/linejs/backend";
 import { isRenderableFlex, validateFlex } from "../src/ui/FlexMessage";
 import { MockBackend } from "../src/backend/mock";
@@ -147,12 +146,7 @@ describe("picker helpers", () => {
     }).stickerIds).toEqual(["5"]);
     expect(parseProductProperty({}).stickerIds).toEqual([]);
   });
-  it("custom package builds sticker urls", () => {
-    const pkg = customPackage("42");
-    expect(pkg.stickers).toHaveLength(40);
-    expect(pkg.stickers[0].imageUrl).toContain("/sticker/1/");
-    expect(customPackage("e1", true).emoji).toBe(true);
-  });
+
 });
 
 describe("flex", () => {

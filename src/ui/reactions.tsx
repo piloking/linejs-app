@@ -221,3 +221,182 @@ export function ReactionImage({ emoji, className }: { emoji: string; className?:
     />
   );
 }
+
+// ---- Official reaction display (reaction_bubble_list /
+// reactionResultPopup, UI-STRUCTURE.md リアクション表示) ----
+// Chips are individual icons (no aggregation, no counts), newest
+// first, max 6 + a more button; clicking opens the reactor list.
+
+import type { MessageDto } from "../backend/types";
+import { Avatar, PopupShell } from "./components";
+import { tt } from "./format";
+
+export type ReactionEntryDto = NonNullable<MessageDto["reactions"]>[number];
+
+/** Square aggregate placeholders (backend.ts SQUARE_REACTION_PLACEHOLDER_PREFIX). */
+const PLACEHOLDER_PREFIX = "square-reaction:";
+
+/**
+ * Newest first (atMillis descending). Entries without atMillis
+ * (pre-v0.9.6 DB records, Square placeholders) sort as oldest and
+ * keep their relative array order (stable sort).
+ */
+export function sortReactions(
+  reactions: readonly ReactionEntryDto[],
+): ReactionEntryDto[] {
+  return [...reactions].sort(
+    (a, b) => (b.atMillis ?? 0) - (a.atMillis ?? 0),
+  );
+}
+
+/** List rows: one per reactor mid (newest entry wins), newest first. */
+export function reactionListRows(
+  reactions: readonly ReactionEntryDto[],
+): ReactionEntryDto[] {
+  const seen = new Set<string>();
+  const rows: ReactionEntryDto[] = [];
+  for (const entry of sortReactions(reactions)) {
+    if (seen.has(entry.mid)) continue;
+    seen.add(entry.mid);
+    rows.push(entry);
+  }
+  return rows;
+}
+
+/** One reaction entry as an icon (standard image or paid sticon). */
+export function ReactionEntryIcon({ entry, className }: {
+  entry: ReactionEntryDto;
+  className?: string;
+}) {
+  if (entry.paid) {
+    return (
+      <img
+        class={className ? `paid-reaction-img ${className}` : "paid-reaction-img"}
+        src={entry.paid.imageUrl}
+        alt="LINE絵文字リアクション"
+        data-reaction-type="PAID"
+        referrerPolicy="no-referrer"
+        draggable={false}
+      />
+    );
+  }
+  return <ReactionImage emoji={entry.reaction} className={className} />;
+}
+
+// icon_reaction_more.39a48c732b97b77935451270a5124bc0.svg, verbatim
+// from the official extension assets (white circle, #dadada border).
+const MORE_SVG = `<svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g filter="url(#filter0_d_299_7521)">
+<circle cx="20" cy="18" r="16.5" fill="white" fill-opacity="0.95" stroke="#DADADA"/>
+<g opacity="0.01">
+<rect x="7.5" y="5.5" width="25" height="25" fill="black" fill-opacity="0.6"/>
+<rect opacity="0.7" x="9.58337" y="7.58325" width="20.8333" height="20.8333" fill="black" fill-opacity="0.6"/>
+</g>
+<circle cx="20" cy="18.0001" r="8.95833" stroke="black" stroke-opacity="0.6" stroke-linejoin="round"/>
+<path d="M16.8214 19.7476C17.4559 20.8437 18.6417 21.5812 19.9998 21.5812C21.358 21.5812 22.5438 20.8437 23.1783 19.7476" stroke="black" stroke-line-opacity="0.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M22.8927 15.1838C22.3175 15.1838 21.8511 15.6502 21.8511 16.2255C21.8511 16.8008 22.3175 17.2672 22.8927 17.2672C23.4681 17.2672 23.9344 16.8008 23.9344 16.2255C23.9344 15.6502 22.8927 15.1838Z" fill="black" fill-opacity="0.6"/>
+<path d="M17.1071 15.1838C16.5318 15.1838 16.0654 15.6502 16.0654 16.2255C16.0654 16.8008 17.1071 17.2672 17.1071 17.2672C17.6823 17.2672 18.1488 16.8008 18.1488 16.2255C18.1488 15.6502 17.6823 15.1838 17.1071 15.1838Z" fill="black" fill-opacity="0.6"/>
+</g>
+<defs>
+<filter id="filter0_d_299_7521" x="0" y="0" width="40" height="40" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.16 0" result="hardAlpha"/>
+<feOffset dy="2"/>
+<feGaussianBlur stdDeviation="1.5"/>
+<feComposite in2="hardAlpha" operator="out"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.16 0"/>
+<feBlend mode="normal" in2="BackgroundImageFix" result="effect1_dropShadow_299_7521"/>
+<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow_299_7521" result="shape"/>
+</filter>
+</defs>
+</svg>`;
+const MORE_SRC = dataUri(MORE_SVG);
+
+/**
+ * Individual reaction icons under the bubble (official form):
+ * newest first, max 6, then the more button. The whole row is one
+ * button opening the reactor list; it never toggles/cancels.
+ */
+export function ReactionIcons({ reactions, onOpen, className }: {
+  reactions: readonly ReactionEntryDto[];
+  onOpen: () => void;
+  className?: string;
+}) {
+  if (!reactions.length) return null;
+  const sorted = sortReactions(reactions);
+  const shown = sorted.slice(0, 6);
+  const label = tt(
+    "desktop.reaction.desc.plurals.other", "リアクション %1",
+    { 1: reactions.length },
+  );
+  return (
+    <button
+      type="button"
+      class={className ? `reactions ${className}` : "reactions"}
+      aria-label={label}
+      title={label}
+      onClick={(e: MouseEvent) => { e.stopPropagation(); onOpen(); }}
+      onDblClick={(e: MouseEvent) => e.stopPropagation()}
+    >
+      {shown.map((entry, i) => (
+        <span key={`${entry.mid}:${i}`} class="reaction-icon" data-mid={entry.mid}>
+          <ReactionEntryIcon entry={entry} />
+        </span>
+      ))}
+      {sorted.length > 6 && (
+        <span class="reaction-icon reaction-more">
+          <img class="reaction-img" src={MORE_SRC} alt="" draggable={false} />
+        </span>
+      )}
+    </button>
+  );
+}
+
+/**
+ * Reactor list popup (official reactionResultPopup): 320px modal,
+ * header 「リアクション N」 (N = reactions before mid dedupe), rows
+ * 50px with 38px avatar, name, and the reaction icon on the right.
+ * Square placeholders (reactor unknown) keep their row so the count
+ * matches the server total, shown as an unknown user.
+ */
+export function ReactionListPopup({ reactions, nameOf, avatarOf, onClose }: {
+  reactions: readonly ReactionEntryDto[];
+  nameOf: (mid: string) => string;
+  avatarOf: (mid: string) => string | undefined;
+  onClose: () => void;
+}) {
+  const rows = reactionListRows(reactions);
+  const title = tt(
+    "desktop.reaction.desc.plurals.other", "リアクション %1",
+    { 1: reactions.length },
+  );
+  return (
+    <PopupShell
+      title={title}
+      onClose={onClose}
+      className="reaction-popup"
+      style={`height: min(${80 + 50 * rows.length}px, 380px, calc(100dvh - 32px))`}
+    >
+      <div class="reaction-list">
+        {rows.map((entry) => {
+          const placeholder = entry.mid.startsWith(PLACEHOLDER_PREFIX);
+          const name = placeholder ? "不明なユーザー" : nameOf(entry.mid);
+          return (
+            <div key={entry.mid} class="reaction-list-row" data-mid={entry.mid}>
+              <Avatar
+                name={name}
+                pictureUrl={placeholder ? undefined : avatarOf(entry.mid)}
+                size={38}
+                mid={placeholder ? undefined : entry.mid}
+              />
+              <span class="reaction-list-name">{name}</span>
+              <span class="reaction-list-icon">
+                <ReactionEntryIcon entry={entry} />
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </PopupShell>
+  );
+}

@@ -175,6 +175,9 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .add-card { border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
 .add-card-title { font-weight: 700; margin-bottom: 6px; }
 .add-card p { margin: 0; color: var(--muted); line-height: 1.5; }
+.add-card .btn { margin-top: 10px; }
+.qr-scan-video { width: 100%; border-radius: 8px; background: #000; aspect-ratio: 4 / 3; object-fit: cover; }
+.qr-scan-error { color: var(--danger); margin-top: 8px; }
 
 /* Talk room */
 .talk-room { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg-room); min-height: 0; }
@@ -220,8 +223,19 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .media-meta { color: var(--muted); font-size: 12px; }
 .media-note { color: var(--muted); font-size: 12px; line-height: 1.5; }
 .media-caption { margin-top: 4px; }
-.reactions { display: flex; gap: 5px; margin-top: 4px; flex-wrap: wrap; }
-.reaction-chip { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 2px 9px; font-size: 13px; }
+/* Official reaction_bubble_list: individual 24px icons under the
+   bubble (margin-top 2px, gap 2px), no aggregation/counts/frame.
+   The row is one button opening the reactor list. */
+.reactions {
+  display: flex; gap: 2px; margin-top: 2px; padding: 0;
+  background: none; border: none; cursor: pointer; font-size: 16px;
+  align-self: flex-start;
+}
+.msg-row.own .reactions { align-self: flex-end; }
+.reaction-icon { display: inline-flex; flex: none; }
+.reactions .reaction-img, .reactions .paid-reaction-img {
+  width: 24px; height: 24px; display: block;
+}
 .msg-menu { margin-top: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 8px; display: flex; flex-direction: column; min-width: 180px; z-index: 5; }
 .msg-menu > button { text-align: left; padding: 8px 10px; border-radius: 8px; }
 .msg-menu > button:hover { background: var(--bg-sub); }
@@ -430,9 +444,11 @@ a.note-link-preview:hover { border-color: var(--green); }
   .ext-panel-root { left: 0; right: 0; bottom: 0; }
   .ext-panel {
     width: 100% !important; max-width: 100%; border-radius: 18px 18px 0 0;
-    max-height: 88dvh; padding-bottom: env(safe-area-inset-bottom, 0px);
+    max-height: 96dvh; padding-bottom: env(safe-area-inset-bottom, 0px);
   }
-  .ext-panel-frame { flex: 1; min-height: 0; height: auto !important; max-height: calc(88dvh - 60px); }
+  .ext-panel-header { touch-action: none; cursor: grab; }
+  .ext-panel-header:active { cursor: grabbing; }
+  .ext-panel-frame { flex: 1; min-height: 0; height: auto !important; }
   .ext-modal-backdrop { align-items: flex-end; padding: 0; }
   .ext-modal { max-width: 100%; border-radius: 18px 18px 0 0; max-height: 92dvh; padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px)); }
   .ext-toasts { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
@@ -543,11 +559,6 @@ a.note-link-preview:hover { border-color: var(--green); }
 .emoji-cell { font-size: 24px; min-height: 44px; border-radius: var(--radius-lg); }
 .emoji-cell:hover { background: var(--active-bg); }
 .line-emoji-cell img { width: 32px; height: 32px; }
-.picker-add { display: flex; gap: 8px; flex: none; }
-.picker-add input {
-  flex: 1; padding: 8px 12px; border: 1px solid var(--border);
-  border-radius: var(--radius); background: var(--bg);
-}
 .composer-btn .ui-icon { width: 24px; height: 24px; }
 .msg-menu-btn .ui-icon { width: 18px; height: 18px; }
 .room-back .ui-icon { width: 22px; height: 22px; }
@@ -634,7 +645,6 @@ a { color: var(--link); }
   border-top: 1px solid var(--border-soft);
 }
 .category-count { color: var(--muted); }
-.category-fav { margin-left: auto; color: var(--muted); }
 .list-row { gap: 10px; padding: 8px 14px; min-height: 64px; }
 .list-row:hover { background: var(--bg-sub); }
 .list-row.active { background: var(--active-bg); }
@@ -655,7 +665,6 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .member-count { font-size: 12px; }
 .mute-mark { display: inline-flex; color: var(--muted); flex: none; }
 .mention-mark { color: #457ed7; font-weight: 700; flex: none; }
-.fav-mark { display: inline-flex; color: var(--danger); flex: none; }
 .sort-switch { padding: 0 14px 8px; }
 .sort-switch button { border-radius: var(--radius-pill); font-size: 12px; min-height: 28px; padding: 4px 11px; }
 
@@ -766,22 +775,15 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   position: absolute; top: 8px; right: 8px;
   background: rgba(0, 0, 0, 0.28); color: #fff;
 }
-.profile-favorite {
-  position: absolute; top: 8px; left: 8px; width: 36px; height: 36px;
-  border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
-  background: rgba(0, 0, 0, 0.28); color: #fff;
-}
-.profile-favorite.active { color: #ff8fa0; }
 .profile-content { padding: 0 20px 18px; }
 .profile-info { display: flex; flex-direction: column; align-items: center; text-align: center; margin-top: -44px; }
 .profile-info .avatar { border: 3px solid var(--bg); border-radius: 38%; }
 .profile-name-box { display: flex; align-items: center; gap: 7px; margin-top: 10px; flex-wrap: wrap; justify-content: center; }
 .profile-name { font-size: 19px; }
-.profile-self-badge, .profile-fav-badge {
+.profile-self-badge {
   font-size: 11px; font-weight: 700; border-radius: var(--radius-pill);
   padding: 2px 8px; background: var(--active-bg); color: var(--green-dark);
 }
-.profile-fav-badge { background: var(--error-bg); color: var(--danger); }
 .profile-status { margin: 6px 0 0; line-height: 1.55; word-break: break-word; }
 .profile-actions { display: flex; gap: 8px; margin-top: 18px; }
 .profile-action { flex: 1; min-height: 42px; }
@@ -1561,8 +1563,28 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 
 /* Standard reaction images (official icon_100N_32x32.svg, reactions.tsx). */
 .reaction-img { width: 20px; height: 20px; vertical-align: middle; object-fit: contain; }
-.reaction-chip .reaction-img { width: 18px; height: 18px; }
 .msg-menu-reactions button .reaction-img { width: 28px; height: 28px; display: block; }
+
+/* Official reactionResultPopup: 320px modal (min 310px), header
+   「リアクション N」 13px, rows 50px / avatar 38px / name 14px 500 /
+   icon ~28.8px. Height min(80+50N,380) is set inline. */
+.popup.reaction-popup { width: 320px; min-width: min(310px, 100%); max-width: 320px; }
+.reaction-popup .popup-header { padding: 14px 15px 8px; border-bottom: none; }
+.reaction-popup .popup-title { font-size: 13px; font-weight: 400; }
+.reaction-popup .popup-content { padding: 0; overflow-y: auto; }
+.reaction-list { display: flex; flex-direction: column; }
+.reaction-list-row {
+  display: flex; align-items: center; height: 50px; padding: 0 15px; flex: none;
+}
+.reaction-list-row .avatar { border-radius: 50%; flex: none; }
+.reaction-list-name {
+  flex: 1; min-width: 0; margin: 0 10px; font-size: 14px; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.reaction-list-icon { flex: none; display: inline-flex; }
+.reaction-list-icon .reaction-img, .reaction-list-icon .paid-reaction-img {
+  width: 28.8px; height: 28.8px; display: block;
+}
 .msg-menu-reactions button.reaction-selected { background: var(--active-bg); box-shadow: inset 0 0 0 2px var(--green); }
 
 /* Composer contenteditable (LINE emoji render as inline images).

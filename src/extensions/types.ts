@@ -133,7 +133,8 @@ export interface ExtCustomTab {
   id: string;
   label: string;
   /** https icon URL (referrerpolicy=no-referrer; fallback on error). */
-  iconUrl: string;
+  /** Optional https icon; absent = label initial fallback. */
+  iconUrl?: string;
 }
 
 export interface ExtManifest {

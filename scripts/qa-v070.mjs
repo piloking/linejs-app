@@ -54,7 +54,7 @@ try {
     const dialogText = await page.locator("body").innerText();
     if (name.includes("LIFF")) {
       check("approval shows LIFF declaration + custom tab",
-        dialogText.includes("mock-liff-1") && dialogText.includes("カスタムタブ"));
+        dialogText.includes("1656508316-k7jNojXm") && dialogText.includes("カスタムタブ"));
     } else {
       check("approval shows additional menu locations",
         dialogText.includes("追加メニュー"));

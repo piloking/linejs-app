@@ -12,6 +12,7 @@ import {
   type UserDto,
 } from "./backend/types";
 import { loadSettings, loadUi, saveUi, type UiSettings } from "./state/settings";
+import { loadLocalMutedChats, toggleLocalMutedChat, useLocalMutedChats } from "./state/local-mute";
 import { setLocale } from "./i18n";
 import { albumsPath, chatPath, navigate, notesPath, squareChatPath, useRoute, type MainTab } from "./ui/router";
 import { Login } from "./ui/Login";
@@ -30,6 +31,7 @@ import {
   Spinner,
   UnreadBadge,
   setProfileChatOpener,
+  setProfileRefreshHandler,
   type ProfileModalUser,
 } from "./ui/components";
 import { errText, tt } from "./ui/format";
@@ -40,11 +42,11 @@ import { logEvent } from "./debug/log";
 import { createExtensionStore } from "./extensions/store";
 import { createBrowserTransportFactory, setPanelVisible } from "./extensions/runtime";
 import { BUNDLED_EXTENSIONS } from "./extensions/bundled";
-import { notificationTitle, unreadSourceOf, unreadTitle } from "./ui/unread";
+import { badgeUnreadTotal, notificationTitle, unreadSourceOf, unreadTitle } from "./ui/unread";
 
-function CustomTabIcon({ iconUrl, label }: { iconUrl: string; label: string }) {
+function CustomTabIcon({ iconUrl, label }: { iconUrl?: string; label: string }) {
   const [broken, setBroken] = useState(false);
-  if (broken) {
+  if (!iconUrl || broken) {
     return <span class="custom-tab-icon-fallback" aria-hidden="true">{label.charAt(0)}</span>;
   }
   return (
@@ -135,6 +137,12 @@ export function App({ backend }: { backend: LineBackend }) {
     return () => setProfileChatOpener(null);
   }, []);
 
+  // Profile opened: TTL-expired contact refreshes in the background.
+  useEffect(() => {
+    setProfileRefreshHandler((mid) => backend.refreshContactOnOpen?.(mid));
+    return () => setProfileRefreshHandler(null);
+  }, [backend]);
+
   // LIFF links (message/Flex) dispatch OPEN_LIFF_EVENT; one LIFF at a
   // time, a new launch replaces the current overlay.
   useEffect(() => {
@@ -155,13 +163,16 @@ export function App({ backend }: { backend: LineBackend }) {
   // Talk and Square （オープンチャット) unread are tracked and shown
   // separately everywhere (tab badges, title, extension badge/popup,
   // notifications); never summed into one displayed number.
+  // Local notification-off + server-muted chats never count toward
+  // badges/title/popup (their row unread still shows in the list).
+  const localMuted = useLocalMutedChats();
   const talkUnreadTotal = useMemo(
-    () => (chats ?? []).reduce((sum, c) => sum + c.unreadCount, 0),
-    [chats],
+    () => badgeUnreadTotal(chats ?? [], localMuted),
+    [chats, localMuted],
   );
   const squareUnreadTotal = useMemo(
-    () => (squareChats ?? []).reduce((sum, c) => sum + c.unreadCount, 0),
-    [squareChats],
+    () => badgeUnreadTotal(squareChats ?? [], localMuted),
+    [squareChats, localMuted],
   );
 
   // Theme + title (unread breakdown).
@@ -519,8 +530,12 @@ export function App({ backend }: { backend: LineBackend }) {
         next.sort(compareChatsByUnread);
         return next;
       });
+      const notifyChat = m.chatMid.startsWith("m") || m.chatMid.startsWith("t")
+        ? squareChatsRef.current?.find((c) => c.mid === m.chatMid)
+        : chatsRef.current?.find((c) => c.mid === m.chatMid);
       if (
         uiRef.current.notifications && m.fromMid !== me && !isOpen && document.hidden
+        && !notifyChat?.muted && !loadLocalMutedChats().has(m.chatMid)
         && "Notification" in window && Notification.permission === "granted"
       ) {
         const source = unreadSourceOf(m.chatMid);
@@ -962,7 +977,7 @@ export function App({ backend }: { backend: LineBackend }) {
             profile={profile}
             title={albumTitle}
             obsEnabled={conn.obsMode !== "disabled"}
-            nameOf={(mid) => friends?.find((f) => f.mid === mid)?.displayName ?? mid.slice(0, 8)}
+            nameOf={(mid) => friends?.find((f) => f.mid === mid)?.displayName ?? mid}
             onBack={backFromAlbums}
           />
         ) : route.tab === "notes" && route.noteScope ? (
@@ -989,6 +1004,16 @@ export function App({ backend }: { backend: LineBackend }) {
                 squareChats={squareChats}
                 onOpenSquareChat={(c) => navigate(squareChatPath(c.squareMid, c.mid))}
                 onMarkReadSquareChat={(c) => markChatReadFromList(c.mid, true)}
+                onTogglePinChat={async (c) => {
+                  await backend.setChatPinned?.(c.mid, !c.pinned);
+                  await loadChats();
+                }}
+                onTogglePinSquareChat={async (c) => {
+                  await backend.setSquareChatPinned?.(c.mid, !c.pinned);
+                  await loadSquares();
+                }}
+                localMutedMids={localMuted}
+                onToggleLocalMute={(mid) => { toggleLocalMutedChat(mid); }}
                 extHost={extHost} />
             )}
             {route.tab === "squares" && (
@@ -1000,6 +1025,12 @@ export function App({ backend }: { backend: LineBackend }) {
                 activeChatMid={route.squareChatMid}
                 onRetry={() => void loadSquares()}
                 onMarkReadChat={(c) => markChatReadFromList(c.mid, true)}
+                onTogglePinChat={async (c) => {
+                  await backend.setSquareChatPinned?.(c.mid, !c.pinned);
+                  await loadSquares();
+                }}
+                localMutedMids={localMuted}
+                onToggleLocalMute={(mid) => { toggleLocalMutedChat(mid); }}
                 extHost={extHost}
               />
             )}

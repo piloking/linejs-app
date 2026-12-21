@@ -171,7 +171,7 @@ export const SDK_SOURCE = `
       setTheme: (variables) => call("ui.setTheme", { variables }),
       clearTheme: () => call("ui.clearTheme"),
       setTabsVisibility: (visibility) => call("ui.setTabsVisibility", { visibility }),
-      // Custom tab (ui.customTab scope): {id, label, iconUrl(https)}.
+      // Custom tab (ui.customTab scope): {id, label, iconUrl?(https)}.
       // Clicks arrive as "tab.clicked" events; a declared panel opens too.
       addTab: (tab) => call("ui.addTab", { tab }),
       removeTab: (tabId) => call("ui.removeTab", { tabId }),

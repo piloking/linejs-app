@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveLink, tokenizeLinks } from "../src/ui/links";
+import { normalizePastedLineLink, resolveLink, tokenizeLinks } from "../src/ui/links";
 
 describe("tokenizeLinks", () => {
   it("splits http/line links and trims Japanese punctuation", () => {
@@ -142,5 +142,34 @@ describe("LIFF links", () => {
       launch: { liffId: "1234567890-abcdefgh", path: "/path", query: "x=1" },
     });
     expect(resolveLink("line://picker?liffId=x").kind).toBe("notice");
+  });
+});
+
+describe("normalizePastedLineLink (paste / QR scan)", () => {
+  it("accepts line://, line.me R/ti, line.naver.jp incl. subdomains", () => {
+    expect(normalizePastedLineLink("line://nv/chat")).toBe("line://nv/chat");
+    expect(normalizePastedLineLink("https://line.me/R/nv/chat"))
+      .toBe("https://line.me/R/nv/chat");
+    expect(normalizePastedLineLink("line.me/ti/p/someid"))
+      .toBe("https://line.me/ti/p/someid");
+    expect(normalizePastedLineLink("www.line.me/R/nv/friend"))
+      .toBe("https://line.me/R/nv/friend");
+    expect(normalizePastedLineLink("http://line.naver.jp/ti/p/someid"))
+      .toBe("https://line.me/ti/p/someid");
+    expect(normalizePastedLineLink("https://qr.line.naver.jp/R/nv/chat"))
+      .toBe("https://line.me/R/nv/chat");
+    expect(normalizePastedLineLink("qr.line.naver.jp/ti/g/abc"))
+      .toBe("https://line.me/ti/g/abc");
+  });
+  it("rejects unknown paths and non-LINE text (no guessed conversion)", () => {
+    expect(normalizePastedLineLink("https://line.me/unknown/path")).toBeNull();
+    expect(normalizePastedLineLink("https://qr.line.naver.jp/unknown")).toBeNull();
+    expect(normalizePastedLineLink("https://example.com/R/nv/chat")).toBeNull();
+    expect(normalizePastedLineLink("hello")).toBeNull();
+    expect(normalizePastedLineLink("")).toBeNull();
+  });
+  it("normalized naver forms resolve through the line:// handler", () => {
+    const normalized = normalizePastedLineLink("https://qr.line.naver.jp/R/nv/chat");
+    expect(resolveLink(normalized!)).toEqual({ kind: "route", path: "#/chats" });
   });
 });

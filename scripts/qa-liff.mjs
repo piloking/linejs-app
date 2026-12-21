@@ -62,7 +62,7 @@ try {
   await page.locator(".chat-row", { hasText: "佐藤 花" }).first().click();
   await page.waitForSelector(".msg-row", { timeout: 15000 });
   await page.waitForTimeout(800);
-  await page.locator('.msg-link[href="line://app/mock-liff-1"]').click();
+  await page.locator('.msg-link[href="line://app/1656508316-k7jNojXm"]').click();
   await page.waitForSelector(".liff-overlay", { timeout: 10000 });
   const overlayText = await page.locator(".liff-overlay").innerText();
   check("bookmarklet LIFF fallback dialog", overlayText.includes("内蔵表示はできません")
@@ -74,7 +74,7 @@ try {
 
   // ---- Bridge protocol against the mock LIFF test app page ----
   await page.goto(
-    `${mockBase}/liff-app/mock-liff-1#access_token=mock-liff-access-mock-liff-1` +
+    `${mockBase}/liff-app/1656508316-k7jNojXm#access_token=mock-liff-access-1656508316-k7jNojXm` +
     `&feature_token=mock-liff-feature-token&context_token=mock-liff-context-token`,
   );
   await page.waitForFunction(

@@ -39,7 +39,7 @@ import {
 import { Avatar, PopupShell } from "./components";
 import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay, tt } from "./format";
 import { Icon } from "./icons";
-import { ReactionImage } from "./reactions";
+import { ReactionIcons, ReactionListPopup } from "./reactions";
 
 interface CachedMedia {
   promise: Promise<{ blob: Blob; url: string }>;
@@ -759,6 +759,7 @@ interface ViewerProps {
   index: number;
   obsEnabled: boolean;
   nameOf: (mid: string) => string;
+  avatarOf?: (mid: string) => string | undefined;
   onClose: () => void;
   onSelect: (id: string) => void;
   onDownload: (m: MessageDto) => void;
@@ -769,9 +770,10 @@ interface ViewerProps {
  * prev/next, bottom gallery strip, sender/date meta, reactions, and
  * the download action inside the viewer.
  */
-export function MediaViewer({ backend, items, index, obsEnabled, nameOf, onClose, onSelect, onDownload }: ViewerProps) {
+export function MediaViewer({ backend, items, index, obsEnabled, nameOf, avatarOf, onClose, onSelect, onDownload }: ViewerProps) {
   const current = items[index];
   const galleryRef = useRef<HTMLDivElement>(null);
+  const [reactionListOpen, setReactionListOpen] = useState(false);
   useEffect(() => {
     galleryRef.current
       ?.querySelector(".media-thumb.active")
@@ -779,13 +781,7 @@ export function MediaViewer({ backend, items, index, obsEnabled, nameOf, onClose
   }, [index]);
   if (!current) return null;
 
-  const reactionCounts = new Map<string, { count: number; paid?: { imageUrl: string } }>();
-  for (const r of current.reactions ?? []) {
-    const key = r.paid ? `paid:${r.paid.productId}:${r.paid.emojiId}` : r.reaction;
-    const cur = reactionCounts.get(key) ?? { count: 0, paid: r.paid };
-    cur.count += 1;
-    reactionCounts.set(key, cur);
-  }
+  const reactions = current.reactions ?? [];
 
   return (
     <div class="popup-backdrop media-view-backdrop" onClick={onClose}>
@@ -865,15 +861,11 @@ export function MediaViewer({ backend, items, index, obsEnabled, nameOf, onClose
           })}
         </div>
         <footer class="media-viewer-footer footer">
-          <div class="media-viewer-reactions reaction-wrap" aria-label="リアクション">
-            {[...reactionCounts.entries()].map(([reaction, count]) => (
-              <span key={reaction} class="reaction-chip">
-                {count.paid
-                  ? <img class="paid-reaction-img" src={count.paid.imageUrl} alt="LINE絵文字リアクション" referrerPolicy="no-referrer" />
-                  : <ReactionImage emoji={reaction} />}
-                {count.count > 1 ? ` ${count.count}` : ""}
-              </span>
-            ))}
+          <div class="media-viewer-reactions reaction-wrap">
+            <ReactionIcons
+              reactions={reactions}
+              onOpen={() => setReactionListOpen(true)}
+            />
           </div>
           <div class="button-group">
             <button type="button" class="btn btn-outline button-cancel" onClick={onClose}>{tt("chat.btn.close.tooltip", "閉じる")}</button>
@@ -890,6 +882,14 @@ export function MediaViewer({ backend, items, index, obsEnabled, nameOf, onClose
           </div>
         </footer>
       </div>
+      {reactionListOpen && reactions.length > 0 && (
+        <ReactionListPopup
+          reactions={reactions}
+          nameOf={nameOf}
+          avatarOf={avatarOf ?? (() => undefined)}
+          onClose={() => setReactionListOpen(false)}
+        />
+      )}
     </div>
   );
 }

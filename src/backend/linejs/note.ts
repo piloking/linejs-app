@@ -105,7 +105,7 @@ export class NoteAdapter {
         (authorMid && authorMid === this.#deps.profileMid()
           ? this.#deps.profileName()
           : authorMid
-            ? authorMid.slice(0, 8)
+            ? authorMid
             : ""),
       createdAt: post.createdTime,
       updatedAt: post.updatedTime || post.createdTime,
@@ -131,7 +131,7 @@ export class NoteAdapter {
         (authorMid && authorMid === this.#deps.profileMid()
           ? this.#deps.profileName()
           : authorMid
-            ? authorMid.slice(0, 8)
+            ? authorMid
             : ""),
       text: comment.text,
       createdAt: comment.createdTime,

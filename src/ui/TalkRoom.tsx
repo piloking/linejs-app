@@ -17,10 +17,11 @@ import {
   type MediaActions, type MediaSelection,
 } from "./Media";
 import { isExtensionRuntime } from "../state/runtime";
+import { loadLocalMutedChats, toggleLocalMutedChat } from "../state/local-mute";
 import { FlexMessageView } from "./FlexMessage";
 import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
 import { Icon } from "./icons";
-import { ReactionImage, STANDARD_REACTIONS } from "./reactions";
+import { ReactionIcons, ReactionImage, ReactionListPopup, STANDARD_REACTIONS } from "./reactions";
 import { useVirtualList } from "./virtual";
 import { clearDraft, loadDraft, saveDraft } from "./ui-cache";
 
@@ -590,6 +591,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [mediaId, setMediaId] = useState<string | null>(null);
   // Long-message full-text popup (message id; body from messages).
   const [longTextFor, setLongTextFor] = useState<string | null>(null);
+  // Reactor list popup: message ids of the row (image groups merge
+  // their messages' reactions, as the icon row does).
+  const [reactionListFor, setReactionListFor] = useState<string[] | null>(null);
   // Media selection mode (checkbox + dim overlay, bulk download).
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -738,30 +742,39 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     if (override) return override;
     if (mid === profile.mid) return profile.displayName;
     return members?.find((f) => f.mid === mid)?.displayName
+      ?? memberList?.find((f) => f.mid === mid)?.displayName
       ?? friends.find((f) => f.mid === mid)?.displayName
-      ?? (chat?.type === "user" && chat.mid === mid ? chat.name : mid.slice(0, 8));
-  }, [members, friends, profile, chat, nameOverrides]);
+      ?? (chat?.type === "user" && chat.mid === mid ? chat.name : mid);
+  }, [members, memberList, friends, profile, chat, nameOverrides]);
   const avatarOf = useCallback((mid: string): string | undefined => {
     if (mid === profile.mid) return profile.pictureUrl;
     return members?.find((f) => f.mid === mid)?.pictureUrl
+      ?? memberList?.find((f) => f.mid === mid)?.pictureUrl
       ?? friends.find((f) => f.mid === mid)?.pictureUrl
       ?? (chat?.mid === mid ? chat.pictureUrl : undefined);
-  }, [members, friends, profile, chat]);
+  }, [members, memberList, friends, profile, chat]);
 
   // A 1:1 chat with oneself is Keepメモ (DTO name already says so when
   // the chat DTO is present; this is the no-DTO fallback).
+  // Open-chat composer: "{own display name}としてメッセージを入力"
+  // once the own SquareMember entry resolves; plain placeholder
+  // until then.
+  const selfSquareName = kind === "square"
+    ? members?.find((m) => m.isSelf)?.displayName
+    : undefined;
+  const composerPlaceholder = selfSquareName
+    ? `${selfSquareName}としてメッセージを入力`
+    : tt("chat.input.placeholder", "メッセージを入力");
   const title = chat?.name
     ?? (chatMid === profile.mid
       ? tt("Keep.info.from.keepmemo", "Keepメモ")
-      : friends.find((f) => f.mid === chatMid)?.displayName ?? chatMid.slice(0, 12));
+      : friends.find((f) => f.mid === chatMid)?.displayName ?? chatMid);
   const muted = chat?.muted ?? mutedLocal;
   const toggleMuted = () => {
-    const next = !muted;
+    const next = !loadLocalMutedChats().has(chatMid);
+    toggleLocalMutedChat(chatMid);
     setMutedLocal(next);
-    try {
-      if (next) localStorage.setItem(`linejs-app:muted:${chatMid}`, "1");
-      else localStorage.removeItem(`linejs-app:muted:${chatMid}`);
-    } catch { /* ignore */ }
+    try { localStorage.removeItem(`linejs-app:muted:${chatMid}`); } catch { /* ignore */ }
     setNotice(next
       ? "通知オフ表示にしました（この端末内のみ。サーバーの通知設定は変更していません）"
       : "通知オン表示に戻しました（この端末内のみ）");
@@ -777,6 +790,19 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       isFriend: false,
     };
   }, [members, friends, profile, nameOf, avatarOf]);
+  // Reactor names resolve through the member list; load it when the
+  // reaction list opens (group reactors may not be friends, e.g.
+  // official accounts). Square members arrive via the members prop.
+  useEffect(() => {
+    if (!reactionListFor || kind !== "talk" || members?.length || memberList) return;
+    if (!backend.listChatMembers) return;
+    let cancelled = false;
+    backend.listChatMembers(chatMid)
+      .then((list) => { if (!cancelled) setMemberList(list); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [reactionListFor, kind, members, memberList, backend, chatMid]);
+
   const openMembers = async () => {
     setHeaderMenu(false);
     setMembersOpen(true);
@@ -829,6 +855,12 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   }, [backend, chatMid, kind, markReadLatest]);
 
   useEffect(() => { void load(); }, [load]);
+  // Room opened: TTL-expired chat detail / member contacts refresh
+  // in the background (list display never fetches). Square members
+  // refresh through listSquareMembers on room open instead.
+  useEffect(() => {
+    if (kind === "talk") backend.refreshChatOnOpen?.(chatMid);
+  }, [backend, chatMid, kind]);
   useEffect(() => { setReplyTo(null); setJumpStack([]); setShakeId(null); setMenuFor(null); setPicker("none"); setHeaderMenu(false); setMediaId(null); setSelecting(false); setSelectedIds(new Set()); setForwardFor(null); setSaveAsFor(null); setPendingNew(0); setAtBottom(true); setPendingFiles([]); setUploadState(null); setSearchOpen(false); setSearchQuery(""); setSearchIndex(-1); }, [chatMid]);
   // Overlay menus close on Esc (outside click is the backdrop).
   useEffect(() => {
@@ -843,8 +875,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     return () => window.removeEventListener("keydown", onKey);
   }, [menuFor, headerMenu, selecting, closeMenu]);
   useEffect(() => {
-    try { setMutedLocal(localStorage.getItem(`linejs-app:muted:${chatMid}`) === "1"); }
-    catch { setMutedLocal(false); }
+    setMutedLocal(loadLocalMutedChats().has(chatMid));
   }, [chatMid]);
 
   // Live events forwarded from App's single backend.subscribe() (queued:
@@ -905,15 +936,16 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     const prevRow = rows[index - 1];
     const prev = prevRow?.[prevRow.length - 1];
     const dateH = !prev || !sameDay(prev.createdAt, row[0].createdAt) ? 36 : 0;
-    const reactionH = row.some((x) => (x.reactions?.length ?? 0) > 0) ? 30 : 0;
+    // Official icon row: 24px icons + 2px margin-top.
+    const reactionH = row.some((x) => (x.reactions?.length ?? 0) > 0) ? 26 : 0;
     const replyH = row.length === 1 && m.replyToId ? 68 : 0;
     if (row.length > 1) {
       // image_group grid: 2 columns of ~132px cells + action row.
       return dateH + 44 + Math.ceil(row.length / 2) * 133 + reactionH;
     }
     if (m.kind === "system") return dateH + 36;
-    if (m.kind === "sticker") return dateH + 150 + replyH;
-    if (m.kind === "flex") return dateH + 280 + replyH;
+    if (m.kind === "sticker") return dateH + 150 + reactionH + replyH;
+    if (m.kind === "flex") return dateH + 280 + reactionH + replyH;
     if (m.kind === "image" || m.kind === "video") return dateH + 240 + reactionH + replyH;
     if (m.kind === "audio") return dateH + 110 + reactionH + replyH;
     if (m.kind === "file") return dateH + 120 + reactionH + replyH;
@@ -1159,14 +1191,14 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const byId = useMemo(() => new Map((messages ?? []).map((m) => [m.id, m])), [messages]);
 
   // ---- Reply (official form) -------------------------------------------
-  /** Quoted sender name; unresolved senders are 不明なユーザー (official). */
+  /** Quoted sender name; unresolved senders show the raw mid. */
   const quoteNameOf = (mid: string): string => {
     const resolved = nameOverrides?.get(mid)
       ?? (mid === profile.mid ? profile.displayName : undefined)
       ?? members?.find((f) => f.mid === mid)?.displayName
       ?? friends.find((f) => f.mid === mid)?.displayName
       ?? (chat?.type === "user" && chat.mid === mid ? chat.name : undefined);
-    return resolved ?? tt("reply.unknown.user", "不明なユーザー");
+    return resolved ?? mid;
   };
 
   const startReply = (m: MessageDto, viaDoubleClick = false) => {
@@ -1656,6 +1688,11 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const longTextMessage = longTextFor
     ? (messages ?? []).find((msg) => msg.id === longTextFor)
     : undefined;
+  const reactionListEntries = reactionListFor
+    ? (messages ?? [])
+      .filter((msg) => reactionListFor.includes(msg.id))
+      .flatMap((msg) => msg.reactions ?? [])
+    : [];
 
   return (
     <section
@@ -1917,13 +1954,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
               ?.getAttribute("data-message-id");
             return id && row.some((x) => x.id === id) ? id : m.id;
           };
-          const reactionCounts = new Map<string, { count: number; paid?: { imageUrl: string; productId: string; emojiId: string } }>();
-          for (const r of row.flatMap((x) => x.reactions ?? [])) {
-            const key = r.paid ? `paid:${r.paid.productId}:${r.paid.emojiId}` : r.reaction;
-            const cur = reactionCounts.get(key) ?? { count: 0, paid: r.paid };
-            cur.count += 1;
-            reactionCounts.set(key, cur);
-          }
+          const rowReactions = row.flatMap((x) => x.reactions ?? []);
           if (m.kind === "system") {
             return (
               <div key={first.id} ref={virtual.measureRef(first.id)} class="virtual-item" data-message-id={first.id} data-mid={m.fromMid}>
@@ -2033,18 +2064,10 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                       </span>
                     )}
                   </div>
-                  {reactionCounts.size > 0 && (
-                    <div class="reactions">
-                      {[...reactionCounts.entries()].map(([reaction, count]) => (
-                        <span key={reaction} class="reaction-chip">
-                          {count.paid
-                            ? <img class="paid-reaction-img" src={count.paid.imageUrl} alt="LINE絵文字リアクション" referrerPolicy="no-referrer" />
-                            : <ReactionImage emoji={reaction} />}
-                          {count.count > 1 ? ` ${count.count}` : ""}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                  <ReactionIcons
+                    reactions={rowReactions}
+                    onOpen={() => setReactionListFor(row.map((x) => x.id))}
+                  />
 
                 </div>
               </div>
@@ -2327,9 +2350,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             contentEditable
             role="textbox"
             aria-multiline="true"
-            data-placeholder={tt("chat.input.placeholder", "メッセージを入力")}
+            data-placeholder={composerPlaceholder}
             data-empty={text === "" ? "true" : "false"}
-            aria-label={tt("chat.input.placeholder", "メッセージを入力")}
+            aria-label={composerPlaceholder}
             onInput={() => {
               const el = editorRef.current;
               // Deleting everything can leave a lone <br> behind;
@@ -2486,6 +2509,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           index={mediaIndex}
           obsEnabled={obsEnabled}
           nameOf={nameOf}
+          avatarOf={avatarOf}
           onClose={() => setMediaId(null)}
           onSelect={setMediaId}
           onDownload={(m) => void download(m)}
@@ -2534,6 +2558,15 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         >
           <div class="long-text-full">{renderTextBody(longTextMessage, true)}</div>
         </PopupShell>
+      )}
+
+      {reactionListFor && reactionListEntries.length > 0 && (
+        <ReactionListPopup
+          reactions={reactionListEntries}
+          nameOf={nameOf}
+          avatarOf={avatarOf}
+          onClose={() => setReactionListFor(null)}
+        />
       )}
     </section>
   );

@@ -281,7 +281,8 @@ export function resolveLink(raw: string): LinkAction {
   }
   // line.me app links normalize to the internal line:// form
   // (survey: line.me/R/*, /S/sticker/*, /S/shop/*, /ti/p|g|g2/*).
-  if (url.hostname === "line.me") {
+  if (url.hostname === "line.me" || url.hostname === "line.naver.jp"
+    || url.hostname.endsWith(".line.naver.jp")) {
     const segments = url.pathname.split("/").filter(Boolean);
     if (segments[0] === "R" && segments.length > 1) {
       return resolveLineUri(new URL(`line://${segments.slice(1).join("/")}${url.search}`));
@@ -312,6 +313,30 @@ export function resolveLink(raw: string): LinkAction {
     }
   }
   return { kind: "external", href: url.href };
+}
+
+/**
+ * Normalize a pasted/scanned link for execution: line:// as-is;
+ * line.me/R/... , line.me/ti/... and (*.)line.naver.jp/R|ti|S/...
+ * (scheme and www optional; APK treats line.naver.jp as the same
+ * host set as line.me) to
+ * https://line.me/... so resolveLink converts them. Unknown
+ * line.me paths and anything else return null (no guessed
+ * conversion; caller shows an error).
+ */
+export function normalizePastedLineLink(raw: string): string | null {
+  const text = raw.trim();
+  if (!text) return null;
+  if (/^lineb?:\/\//i.test(text)) return text;
+  const m = text.match(
+    /^(?:https?:\/\/)?(?:www\.)?(?:line\.me|(?:[a-z0-9-]+\.)?line\.naver\.jp)\/(R|ti|S)\/(\S+)$/i,
+  );
+  if (m) return `https://line.me/${m[1]}/${m[2]}`;
+  const liff = text.match(
+    /^(?:https?:\/\/)?liff\.line\.me\/(\S+)$/i,
+  );
+  if (liff) return `https://liff.line.me/${liff[1]}`;
+  return null;
 }
 
 /** Execute a resolved link action. */

@@ -69,6 +69,8 @@ export interface UserDto {
   isFriend: boolean;
   /** Square bot (v… mid; not a SquareMember, resolved via getSquareBot). */
   isBot?: boolean;
+  /** Own SquareMember entry (p… mid) in a Square member list. */
+  isSelf?: boolean;
   /** Official account (Contact.type PROMOTION_BOT / V3 userType BOT). */
   isOfficial?: boolean;
 }
@@ -141,6 +143,8 @@ export interface MessageDto {
     mid: string;
     /** Unicode emoji for predefined reactions; "" for paid reactions. */
     reaction: string;
+    /** Reaction time (epoch ms); absent on pre-v0.9.6 DB records. */
+    atMillis?: number;
     /** Paid (LINE emoji) reaction, Talk only. */
     paid?: { productId: string; emojiId: string; resourceType?: string; version?: number; imageUrl: string };
   }[];
@@ -583,6 +587,14 @@ export interface LineBackend {
   listChats(): Promise<ChatDto[]>;
   /** Members of a talk chat (incl. self when known). Optional: extension API. */
   listChatMembers?(chatMid: string): Promise<UserDto[]>;
+  /** Room opened: background TTL refresh of that chat only (no-op when fresh). */
+  refreshChatOnOpen?(chatMid: string): void;
+  /** Profile opened: background TTL refresh of that contact only. */
+  refreshContactOnOpen?(mid: string): void;
+  /** Pin/unpin a talk chat (server favorite state). */
+  setChatPinned?(chatMid: string, pinned: boolean): Promise<void>;
+  /** Pin/unpin an open chat (local only; no server concept). */
+  setSquareChatPinned?(squareChatMid: string, pinned: boolean): Promise<void>;
   listMessages(chatMid: string, cursor?: string): Promise<MessagePage>;
   sendText(chatMid: string, text: string, options?: SendOptions): Promise<MessageDto>;
   sendSticker(chatMid: string, packageId: string, stickerId: string, options?: { replyToId?: string }): Promise<MessageDto>;

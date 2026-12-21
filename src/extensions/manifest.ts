@@ -87,7 +87,8 @@ export function validateManifest(value: unknown, files: Record<string, Uint8Arra
             if (typeof t?.label !== "string" || !t.label || t.label.length > 20) {
               fail("ui.customTabs[].label が必要です（20文字以内）");
             }
-            if (typeof t?.iconUrl !== "string" || !/^https:\/\/[^\s]+$/.test(t.iconUrl)) {
+            if (t?.iconUrl !== undefined
+              && (typeof t.iconUrl !== "string" || !/^https:\/\/[^\s]+$/.test(t.iconUrl))) {
               fail("ui.customTabs[].iconUrl は https URL である必要があります");
             }
           }

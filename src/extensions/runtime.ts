@@ -117,6 +117,42 @@ export function buildWorkerHtml(record: InstalledExtension): string {
     `<body><script>${code.replace(/<\/script/gi, "<\\/script")}</script></body></html>`;
 }
 
+/**
+ * Smartphone bottom-sheet panel: drag the header up/down to resize
+ * the panel height (pointer events cover touch + mouse). Desktop
+ * layout is untouched (matchMedia gate), header buttons keep their
+ * tap (drag starts only outside buttons), and the iframe follows
+ * via flex. Height clamps to [first-open height, 96dvh].
+ */
+function enablePanelDragResize(header: HTMLElement, wrapper: HTMLElement): void {
+  header.addEventListener("pointerdown", (event) => {
+    if (!window.matchMedia("(max-width: 760px)").matches) return;
+    if ((event.target as HTMLElement).closest("button")) return;
+    const startY = event.clientY;
+    const startHeight = wrapper.getBoundingClientRect().height;
+    const minHeight = Number(wrapper.dataset.minHeight ?? startHeight);
+    wrapper.dataset.minHeight = String(minHeight);
+    let dragging = false;
+    header.setPointerCapture(event.pointerId);
+    const onMove = (move: PointerEvent) => {
+      const dy = startY - move.clientY;
+      if (!dragging && Math.abs(dy) < 4) return;
+      dragging = true;
+      const maxHeight = window.innerHeight * 0.96;
+      const height = Math.min(maxHeight, Math.max(minHeight, startHeight + dy));
+      wrapper.style.height = `${height}px`;
+    };
+    const onUp = () => {
+      header.removeEventListener("pointermove", onMove);
+      header.removeEventListener("pointerup", onUp);
+      header.removeEventListener("pointercancel", onUp);
+    };
+    header.addEventListener("pointermove", onMove);
+    header.addEventListener("pointerup", onUp);
+    header.addEventListener("pointercancel", onUp);
+  });
+}
+
 export interface PanelMount {
   /** Element the panel iframe wrapper is appended to (kept mounted). */
   container: HTMLElement;
@@ -151,6 +187,7 @@ export function createBrowserTransportFactory(
       close.textContent = "閉じる";
       close.addEventListener("click", () => panelMount.onCloseRequest(record.id));
       header.append(title, close);
+      enablePanelDragResize(header, wrapper);
       iframe.title = record.manifest.ui!.panel!.title;
       const width = record.manifest.ui!.panel!.width ?? 360;
       const height = record.manifest.ui!.panel!.height ?? 480;

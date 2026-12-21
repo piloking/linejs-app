@@ -55,10 +55,11 @@ describe("unread separation (mock App)", () => {
     backend = new MockBackend({ ...DEFAULT_SETTINGS, backendKind: "mock" }, FAST);
     const state = await backend.loginWithQr({});
     expect(state.status).toBe("ready");
+    // Badge totals exclude server-muted chats (v0.9.6).
     const talkSeed = (await backend.listChats())
-      .reduce((sum, c) => sum + c.unreadCount, 0);
+      .reduce((sum, c) => sum + (c.muted ? 0 : c.unreadCount), 0);
     const squareSeed = (await backend.listSquareChats())
-      .reduce((sum, c) => sum + c.unreadCount, 0);
+      .reduce((sum, c) => sum + (c.muted ? 0 : c.unreadCount), 0);
     expect(talkSeed).toBeGreaterThan(0);
     expect(squareSeed).toBeGreaterThan(0);
 

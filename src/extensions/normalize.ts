@@ -120,7 +120,7 @@ export function toLineMessage(dto: MessageDto): LINETypes.Message {
     readCount: dto.readByCount ?? 0,
     reactions: (dto.reactions ?? []).map((r) => ({
       fromUserMid: r.mid,
-      atMillis: dto.createdAt,
+      atMillis: r.atMillis ?? dto.createdAt,
       reactionType: { predefinedReactionType: EMOJI_TO_REACTION[r.reaction] ?? "ALL" },
     })),
     updatedTime: dto.createdAt,

@@ -79,7 +79,7 @@ export function synthesizeSquareMembers(
     }
     return {
       mid,
-      displayName: mid.slice(0, 12),
+      displayName: mid,
       isFriend: false,
       ...(isBotMid(mid) ? { isBot: true } : {}),
     };

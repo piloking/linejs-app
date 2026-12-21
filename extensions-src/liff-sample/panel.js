@@ -18,7 +18,7 @@ document.getElementById("request").addEventListener("click", async () => {
           ? { squareChatMid: chatMid } : { chatMid })
       : undefined;
     const token = await lineext.liff.requestToken({
-      liffId: "mock-liff-1",
+      liffId: "1656508316-k7jNojXm",
       scopes: ["profile", "openid"],
       context,
       includeContextToken,
@@ -34,7 +34,6 @@ document.getElementById("request").addEventListener("click", async () => {
       endpointUrl: token.endpointUrl,
     }, null, 2);
   } catch (e) {
-    result.textContent = "取得できませんでした: " + e.message
-      + "\n（mock-liff-1はモック用liffIdです。実サーバーでは実在するliffIdをmanifestに宣言した拡張が必要です）";
+    result.textContent = "取得できませんでした: " + e.message;
   }
 });

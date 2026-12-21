@@ -93,8 +93,8 @@ assets/...           任意（lineext.assets.getDataUrl で取得）
 `target: {kind, data}`）が渡る。
 
 カスタムタブ（`ui.customTab` スコープ）: manifest の
-`ui.customTabs: [{id, label, iconUrl}]`（iconUrlはhttpsのみ、
-referrerpolicy=no-referrer、失敗時は頭文字表示）で左サイドバー／
+`ui.customTabs: [{id, label, iconUrl?}]`（iconUrlは任意・httpsのみ、
+referrerpolicy=no-referrer、省略/失敗時は頭文字表示）で左サイドバー／
 スマホ下部タブに独自タブを追加できる。host API
 `lineext.ui.addTab({id,label,iconUrl})` / `removeTab(tabId)` /
 `setTabBadge(tabId, count)` でも追加・削除・バッジ更新が可能。
@@ -357,7 +357,7 @@ const token = await lineext.liff.requestToken({
 | Markdown有効化 | `markdown`（Worker） | ui.render | 描画は host 側サブセット |
 | midコピー / midでユーザー検索 | `mid-tools`（panel） | ui.button, ui.panel, clipboard.write, friends.read, ui.toast | 検索は友だち+自分のみ |
 | 生thriftデータ表示 | `raw-thrift`（panel） | ui.button, ui.panel, debug.raw, clipboard.write, ui.toast | 全locationの追加メニューから起動。JSONツリー・検索・コピー・DL、binary hex/base64切替 |
-| LIFFトークン サンプル | `liff-sample`（panel） | ui.panel, ui.customTab, liff.token, ui.toast | カスタムタブ実演込み。mock-liff-1宣言 |
+| LIFFトークン サンプル | `liff-sample`（panel） | ui.panel, ui.customTab, liff.token, ui.toast | カスタムタブ実演込み。1656508316-k7jNojXm宣言 |
 
 ## 6. スマホUI
 
@@ -384,4 +384,8 @@ const token = await lineext.liff.requestToken({
   canvas で PNG 化して書く。gif はそのまま試行し、失敗は呼び出し側へ返す）。
 - panel 内の相対参照は script/css のインライン化のみ。画像等の asset は
   `lineext.assets.getDataUrl` で取得して使う。
-- 拡張の自動更新・署名検証・ストア配布は無い（zip手動インストールのみ）。
+- 拡張の自動更新は組み込み（同梱）拡張のみ: 同梱版のversionが新しく
+  scopeが増えていない場合に、アプリ更新に合わせて自動更新される
+  （scopeが増える場合は再承認が必要で自動更新しない）。
+  外部からインストールした拡張（zip手動インストール）は自動更新
+  されない。署名検証・ストア配布は無い。
