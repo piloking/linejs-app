@@ -130,7 +130,12 @@ for (const pattern of hostPermissions) {
     errors.push(`host_permissions must not use a wildcard scheme: ${pattern}`);
     continue;
   }
-  const host = pattern.replace(/^https:\/\//, "").replace(/\/.*$/, "");
+  const host = pattern.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  // http は dl.shop.line.naver.jp のみ（https証明書エラー回避のテーマ取得）。
+  if (pattern.startsWith("http://") && host !== "dl.shop.line.naver.jp") {
+    errors.push(`host_permissions http not allowed except dl.shop.line.naver.jp: ${pattern}`);
+    continue;
+  }
   if (!ALLOWED_HOST_SUFFIXES.includes(host)) {
     errors.push(`host_permissions host not in allowlist: ${pattern}`);
   }

@@ -88,6 +88,8 @@ document.getElementById("zip-clear").addEventListener("click", async () => {
 // 商品URL（store.line.me/themeshop/product/<uuid>）またはUUID単体から
 // productId を取り出し、dl.shop.line.naver.jp のテーマZIPを
 // 最新バージョンでダウンロードして適用する。
+// https は証明書エラー（ERR_CERT_COMMON_NAME_INVALID）で死ぬため http で取得する。
+// http は HEAD が 405 になるので、存在確認も GET で行う。
 const storeUrlInput = document.getElementById("store-url");
 const storeInstallButton = document.getElementById("store-install");
 const storeStatus = document.getElementById("store-status");
@@ -104,7 +106,7 @@ function extractProductId(input) {
 
 function storeThemeBaseUrl(productId, version) {
   return (
-    "https://dl.shop.line.naver.jp/themeshop/v1/products/" +
+    "http://dl.shop.line.naver.jp/themeshop/v1/products/" +
     productId.slice(0, 2) + "/" +
     productId.slice(2, 4) + "/" +
     productId.slice(4, 6) + "/" +
@@ -115,7 +117,7 @@ function storeThemeBaseUrl(productId, version) {
 async function storeVersionExists(productId, version) {
   const res = await lineext.network.fetch(
     storeThemeBaseUrl(productId, version) + "icon_86x123.png",
-    { method: "HEAD" },
+    { responseType: "base64" },
   );
   return !!res && res.status === 200;
 }

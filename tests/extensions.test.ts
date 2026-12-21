@@ -579,6 +579,24 @@ describe("extension host", () => {
       .rejects.toThrow(/https/);
   });
 
+  it("network.fetch allows http only for dl.shop.line.naver.jp", async () => {
+    const backend = fakeBackend();
+    const guests = new Map<string, FakeGuest>();
+    const fetchFn = vi.fn(async () => new Response("ok", { status: 200 }));
+    const host = new ExtensionHost({
+      backend, store: new MemoryExtensionStore(), ui: fakeUi(),
+      createTransport: fakeTransportFactory(guests), fetchFn: fetchFn as unknown as typeof fetch,
+    });
+    await host.start();
+    const manifest = { ...baseManifest, scopes: ["network"], networkHosts: ["dl.shop.line.naver.jp"] };
+    const { files } = await host.inspectZip(extZip(manifest));
+    await host.install(files);
+    const res = await host.callApi("test-ext", "network.fetch", {
+      url: "http://dl.shop.line.naver.jp/themeshop/v1/products/x/theme.zip",
+    }) as { status: number };
+    expect(res.status).toBe(200);
+  });
+
   it("network.fetch returns binary bodies as base64 with responseType base64", async () => {
     const backend = fakeBackend();
     const guests = new Map<string, FakeGuest>();
