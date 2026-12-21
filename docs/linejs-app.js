@@ -2369,7 +2369,7 @@ document.getElementById("icon-zip-clear").addEventListener("click", async () => 
   await lineext.ui.clearIcons();
   document.getElementById("icon-zip-status").textContent = "アイコンをデフォルトに戻しました";
 });
-`,r2='{"author":"piloking","description":"投票LIFFとSquareメインLIFF（オープンチャット検索）をLIFFページなしで使う同梱拡張。URIフックで該当LIFF起動を捕捉してパネル表示に切り替え、外部通信は lineext.liff.fetch のみ（トークンは拡張に渡らない）","id":"noliff","liff":{"apps":[{"liffId":"1477715170-Pl2JnXpR","scopes":["profile","openid"]},{"liffId":"1573545970-LlNdaE20","scopes":["profile","openid"]}]},"manifestVersion":1,"name":"noliff","scopes":["ui.panel","ui.customTab","ui.toast","uri.hook","liff.token"],"ui":{"customTabs":[{"id":"noliff","label":"noliff"}],"panel":{"entry":"panel.html","height":640,"title":"noliff","width":440}},"version":"1.0.1"}',o2=`<!DOCTYPE html>
+`,r2='{"author":"piloking","description":"投票LIFFとSquareメインLIFF（オープンチャット検索）をLIFFページなしで使う同梱拡張。URIフックで該当LIFF起動を捕捉してパネル表示に切り替え、外部通信は lineext.liff.fetch のみ（トークンは拡張に渡らない）","id":"noliff","liff":{"apps":[{"liffId":"1477715170-Pl2JnXpR","scopes":["profile","openid"]},{"liffId":"1573545970-LlNdaE20","scopes":["profile","openid"]}]},"manifestVersion":1,"name":"noliff","scopes":["ui.panel","ui.customTab","ui.toast","uri.hook","liff.token"],"ui":{"customTabs":[{"id":"noliff","label":"noliff"}],"panel":{"entry":"panel.html","height":640,"title":"noliff","width":440}},"version":"1.0.2"}',o2=`<!DOCTYPE html>
 <html lang="ja">
 <head><meta charset="utf-8"><link rel="stylesheet" href="panel.css"></head>
 <body>
@@ -2418,18 +2418,18 @@ document.getElementById("icon-zip-clear").addEventListener("click", async () => 
   </section>
 
   <section id="pane-search" hidden>
-    <p class="muted">検索API（square-api.line.me/smw/ 配下）の個別パスは未特定です。推測パスを既定にしていないため、パスを入力してください。パス内の {keyword} はキーワードに置換され、{keyword} が無い場合は keyword クエリとして付加します。</p>
+    <p class="muted">検索API: GET square-api.line.me/smw/api/v2p/sm/search?query=…&amp;limit=20（追加取得は ct=取得済み件数）。</p>
     <label>キーワード
       <input id="search-keyword" placeholder="検索キーワード" autocomplete="off">
-    </label>
-    <label>検索APIパス（未特定・要入力）
-      <input id="search-path" placeholder="/smw/...（{keyword} でキーワード置換）" autocomplete="off">
     </label>
     <div class="controls">
       <button id="search-run" type="button">検索</button>
     </div>
     <p id="search-status" class="muted" aria-live="polite"></p>
     <div id="search-result"></div>
+    <div class="controls">
+      <button id="search-more" type="button" hidden>もっと見る</button>
+    </div>
     <details id="search-raw-wrap" hidden>
       <summary>生JSON</summary>
       <pre id="search-raw"></pre>
@@ -2813,8 +2813,11 @@ $("poll-create").addEventListener("click", () => {
 });
 
 // ---------------------------------------------------------------- search --
-// square-api.line.me/smw/ 配下の検索APIは個別パス未特定。推測パスを
-// 既定にせず、ユーザーが入力したパスだけを liff.fetch する。
+// 検索API（ユーザー提供 2026-12-22）:
+// GET https://square-api.line.me/smw/api/v2p/sm/search?query=<q>&limit=20
+// 追加取得は &ct=<取得済み件数>（ct=20 で21件目から）。
+const SEARCH_LIMIT = 20;
+const searchState = { query: null, ct: 0, total: 0, hasMore: false, loading: false };
 function findArrays(value, out, depth) {
   if (depth > 6 || value === null || typeof value !== "object") return out;
   if (Array.isArray(value)) {
@@ -2836,16 +2839,18 @@ function pickField(obj, keys) {
   return undefined;
 }
 
-function renderSearchResult(data) {
+function renderSearchResult(data, append) {
   const box = $("search-result");
-  box.textContent = "";
+  if (!append) box.textContent = "";
   const arrays = findArrays(data, [], 0)
     .sort((a, b) => b.length - a.length);
   const items = arrays.find((arr) => arr.some((item) => pickField(item, [
     "name", "squareName", "displayName", "title",
   ]) !== undefined)) || arrays[0] || [];
   if (!items.length) {
-    box.textContent = "一覧として表示できる配列が結果にありませんでした（生JSONを確認してください）。";
+    if (!append) {
+      box.textContent = "一覧として表示できる配列が結果にありませんでした（生JSONを確認してください）。";
+    }
     return 0;
   }
   for (const item of items) {
@@ -2878,35 +2883,62 @@ function renderSearchResult(data) {
   return items.length;
 }
 
-async function runSearch() {
-  const keyword = $("search-keyword").value.trim();
-  let path = $("search-path").value.trim();
-  if (!path) {
-    throw new Error("検索APIパスが未特定のため、パス（/smw/... 形式）を入力してください");
+async function runSearch(append) {
+  if (searchState.loading) return;
+  const query = append ? searchState.query : $("search-keyword").value.trim();
+  if (!append) {
+    searchState.query = query;
+    searchState.ct = 0;
+    searchState.total = 0;
+    searchState.hasMore = false;
+    $("search-more").hidden = true;
   }
-  if (!path.startsWith("/smw/")) {
-    throw new Error("パスは /smw/ で始まる形式で入力してください");
+  const ct = searchState.ct;
+  let path = \`/smw/api/v2p/sm/search?query=\${encodeURIComponent(query)}&limit=\${SEARCH_LIMIT}\`;
+  if (ct > 0) path += \`&ct=\${ct}\`;
+  searchState.loading = true;
+  $("search-more").disabled = true;
+  setStatus("search-status", append ? "追加取得中..." : "検索中...");
+  try {
+    const { raw, data } = await liffFetch(SQUARE_LIFF_ID, undefined, SQUARE_BASE + path, {
+      method: "GET",
+      headers: { "Content-Type": "application/json" },
+    });
+    const count = renderSearchResult(data, append);
+    searchState.ct = ct + count;
+    searchState.total += count;
+    // limit件返れば続きがあるとみなす。未満なら終端。
+    searchState.hasMore = count >= SEARCH_LIMIT;
+    $("search-more").hidden = !searchState.hasMore;
+    $("search-raw").textContent = typeof raw === "string"
+      ? raw : JSON.stringify(raw, null, 2);
+    $("search-raw-wrap").hidden = false;
+    setStatus("search-status", searchState.total
+      ? \`\${searchState.total}件を表示しました\${searchState.hasMore ? "（続きあり）" : ""}\`
+      : "結果を取得しました");
+  } finally {
+    searchState.loading = false;
+    $("search-more").disabled = false;
   }
-  if (path.includes("{keyword}")) {
-    path = path.split("{keyword}").join(encodeURIComponent(keyword));
-  } else if (keyword && !/[?&]keyword=/.test(path)) {
-    path += \`\${path.includes("?") ? "&" : "?"}keyword=\${encodeURIComponent(keyword)}\`;
-  }
-  setStatus("search-status", "検索中...");
-  const { raw, data } = await liffFetch(SQUARE_LIFF_ID, undefined, SQUARE_BASE + path, {
-    method: "GET",
-    headers: { "Content-Type": "application/json" },
-  });
-  const count = renderSearchResult(data);
-  $("search-raw").textContent = typeof raw === "string"
-    ? raw : JSON.stringify(raw, null, 2);
-  $("search-raw-wrap").hidden = false;
-  setStatus("search-status", count ? \`\${count}件を表示しました\` : "結果を取得しました");
 }
 
 $("search-run").addEventListener("click", () => {
-  runSearch().catch((e) => setStatus("search-status", \`検索できませんでした: \${e.message}\`, true));
+  runSearch(false).catch((e) => setStatus("search-status", \`検索できませんでした: \${e.message}\`, true));
 });
+$("search-more").addEventListener("click", () => {
+  runSearch(true).catch((e) => setStatus("search-status", \`追加取得できませんでした: \${e.message}\`, true));
+});
+$("search-keyword").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("search-run").click();
+});
+// スクロール行き止まり近傍で追加取得する。
+window.addEventListener("scroll", () => {
+  if ($("pane-search").hidden || !searchState.hasMore || searchState.loading) return;
+  const doc = document.documentElement;
+  if (doc.scrollHeight - (window.scrollY + window.innerHeight) < 240) {
+    runSearch(true).catch((e) => setStatus("search-status", \`追加取得できませんでした: \${e.message}\`, true));
+  }
+}, { passive: true });
 `,l2=`{
   "manifestVersion": 1,
   "id": "raw-thrift",
@@ -3555,7 +3587,7 @@ ${_r(e,t)}`;return`<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-e
 `):"":String(r??""));ae(()=>{s(a.type==="stringList"?Array.isArray(r)?r.join(`
 `):"":String(r??""))},[r,a.type]);const l=d=>{e.setOption(t.id,n,d).catch(u=>i(fe(u)))};return a.type==="boolean"?c("label",{class:"check-row ext-option",children:[c("input",{type:"checkbox",checked:!!r,onChange:d=>l(d.currentTarget.checked)}),c("span",{children:[a.label,a.description&&c("span",{class:"muted",children:[" — ",a.description]})]})]}):a.type==="select"?c("label",{class:"field ext-option",children:[c("span",{children:a.label}),c("select",{value:String(r??""),onChange:d=>l(d.currentTarget.value),children:a.choices?.map(d=>c("option",{value:d.value,children:d.label},d.value))}),a.description&&c("span",{class:"muted",children:a.description})]}):c("div",{class:"field ext-option",children:[c("span",{children:a.label}),a.type==="stringList"?c("textarea",{rows:3,value:o,placeholder:"1行に1つ",onInput:d=>s(d.currentTarget.value)}):c("input",{type:a.type==="number"?"number":"text",value:o,min:a.min,max:a.max,onInput:d=>s(d.currentTarget.value)}),a.description&&c("span",{class:"muted",children:a.description}),c("button",{type:"button",class:"btn btn-outline btn-small ext-touch-btn",onClick:()=>l(a.type==="number"?Number(o):a.type==="stringList"?o.split(`
 `).map(d=>d.trim()).filter(Boolean):o),children:S("common.btn.save","保存")})]})}const bh=["debug","info","warn","error"];function Eh(e,t,n){const i=new Blob([t],{type:n}),a=URL.createObjectURL(i),r=document.createElement("a");r.href=a,r.download=e,r.click(),setTimeout(()=>URL.revokeObjectURL(a),1e3)}function AC(){const[e,t]=q(()=>At.entries()),[n,i]=q(new Set(bh)),[a,r]=q(""),[o,s]=q(!0),[l,d]=q(At.cap),[u,p]=q(At.consoleOutput),[m,h]=q(""),[f,g]=q(Ar),E=X(null);ae(()=>At.subscribe(()=>t(At.entries())),[]);const y=Ue(()=>{const C=a.trim().toLowerCase();return e.filter(k=>n.has(k.level)&&(!C||`${k.source} ${k.message} ${k.detail??""}`.toLowerCase().includes(C)))},[e,n,a]);ae(()=>{o&&E.current&&(E.current.scrollTop=E.current.scrollHeight)},[y.length,o]);const b=()=>window.confirm("ログにはmidやメッセージ本文が含まれる場合があります（トークン・認証ヘッダ・E2EE鍵はマスク済み）。ダウンロードしますか？");return c("div",{class:"settings-pane debug-log-page",children:[c("h2",{children:"ログ"}),c("p",{class:"muted",children:"linejsの内部ログ・RPC（メソッド/パス/ステータスのみ）・pushイベント・console出力を表示します。 トークン・認証ヘッダ・E2EE鍵は表示・ダウンロードともマスク済みです。"}),c("div",{class:"debug-log-controls",children:[bh.map(C=>c("label",{class:"check-row",children:[c("input",{type:"checkbox",checked:n.has(C),"aria-label":`レベル ${C}`,onChange:k=>{const v=new Set(n);k.currentTarget.checked?v.add(C):v.delete(C),i(v)}}),C]},C)),c("input",{type:"search",placeholder:"ログ検索","aria-label":"ログ検索",value:a,onInput:C=>r(C.currentTarget.value)}),c("label",{class:"check-row",children:[c("input",{type:"checkbox",checked:o,"aria-label":"自動スクロール",onChange:C=>s(C.currentTarget.checked)}),"自動スクロール"]}),c("label",{class:"check-row",children:[c("input",{type:"checkbox",checked:u,"aria-label":"console.logへ出力",onChange:C=>{const k=C.currentTarget.checked;At.setConsoleOutput(k),p(k)}}),"console.logへ出力"]}),c("label",{children:["保持件数",c("select",{"aria-label":"保持件数上限",value:String(l),onChange:C=>{const k=Number(C.currentTarget.value);At.setCap(k),d(At.cap),t(At.entries())},children:[100,500,1e3,5e3,1e4].map(C=>c("option",{value:String(C),children:C},C))})]})]}),c("div",{class:"debug-log-actions",children:[c("button",{type:"button",class:"btn btn-outline btn-small",onClick:()=>{navigator.clipboard?.writeText(Q0(y)).then(()=>h("コピーしました")).catch(()=>h("コピーできませんでした"))},children:S("chat.menu.copy","コピー")}),c("button",{type:"button",class:"btn btn-outline btn-small",onClick:()=>{b()&&Eh("linejs-app.log",Q0(y),"text/plain")},children:"テキストでダウンロード"}),c("button",{type:"button",class:"btn btn-outline btn-small",onClick:()=>{b()&&Eh("linejs-app-log.json",JSON.stringify(y,null,2),"application/json")},children:"JSONでダウンロード"}),c("button",{type:"button",class:"btn btn-ghost btn-small",onClick:()=>{At.clear(),t([])},children:"クリア"}),c("span",{class:"muted",children:[y.length," / ",e.length," 件"]}),m&&c("span",{role:"status",children:m})]}),c("div",{class:"debug-log-list",ref:E,role:"log","aria-label":"デバッグログ",children:[y.map(C=>c("div",{class:`debug-log-entry level-${C.level}`,children:[c("time",{children:new Date(C.ts).toLocaleTimeString("ja-JP",{hour12:!1})}),c("span",{class:"debug-log-level",children:C.level}),c("span",{class:"debug-log-source",children:C.source}),c("span",{class:"debug-log-message",children:C.message}),C.detail&&c("span",{class:"debug-log-detail",children:C.detail})]},C.id)),y.length===0&&c("p",{class:"muted",children:"ログがありません"})]}),c("h3",{children:"LIFF権限の記憶"}),c("p",{class:"muted",children:"拡張のLIFFトークン要求で「次回から確認しない」を選んだ承認の一覧です。取り消すと次回から再確認します。"}),f.length===0&&c("p",{class:"muted",children:"記憶された承認はありません"}),f.map(C=>{const k=qa(C.extId,C.liffId,C.scopes,C.contextMid);return c("div",{class:"ext-row",children:[c("div",{class:"ext-row-main",children:[c("div",{children:[C.extId," / ",C.liffId]}),c("div",{class:"muted",children:[C.scopes.join(", "),C.contextMid?` / 文脈 ${C.contextMid}`:" / 文脈なし"]})]}),c("button",{type:"button",class:"btn btn-outline btn-small",onClick:()=>{S2(k),g(Ar())},children:"取り消す"})]},k)}),f.length>0&&c("button",{type:"button",class:"btn btn-ghost btn-small",onClick:()=>{T2(),g([])},children:"すべて取り消す"})]})}const $l="linejs-app-storage",Ch=1,ds=16*1024*1024,vh=1e4,SC=512,TC=64;function zl(e){if(typeof e!="object"||e===null||Array.isArray(e))return!1;const t=Object.getPrototypeOf(e);return t===Object.prototype||t===null}function Kl(e,t,n=0){if(n>TC)throw new Error(`${t}: ネストが深すぎます`);if(!(e===null||typeof e=="string"||typeof e=="boolean")){if(typeof e=="number"){if(!Number.isFinite(e))throw new Error(`${t}: 有限でない数値はJSON化できません`);return}if(Array.isArray(e)){e.forEach((i,a)=>Kl(i,`${t}[${a}]`,n+1));return}if(zl(e)){for(const[i,a]of Object.entries(e)){if(i==="__proto__")throw new Error(`${t}: "__proto__" キーは取り込めません`);Kl(a,`${t}.${i}`,n+1)}return}throw new Error(`${t}: JSON化できない値（${typeof e}）が含まれています`)}}function Yl(e){if(!zl(e))throw new Error("entries がオブジェクトではありません");const t=Object.keys(e);if(t.length>vh)throw new Error(`キーが多すぎます（${t.length}件、上限${vh}件）`);const n={};for(const i of t){if(!i||i.length>SC)throw new Error(`不正なキーがあります（長さ${i.length}）`);if(i==="__proto__"||i==="constructor"||i==="prototype")throw new Error(`キー "${i}" は取り込めません`);Kl(e[i],i),n[i]=e[i]}return n}function IC(e,t={}){const n=Yl(e),i={};for(const a of Object.keys(n).sort())i[a]=n[a];return JSON.stringify({format:$l,version:Ch,exportedAt:t.exportedAt??new Date().toISOString(),...t.appVersion?{appVersion:t.appVersion}:{},entries:i},null,2)+`
-`}function _C(e){if(e.length>ds)throw new Error(`ファイルが大きすぎます（上限${Math.floor(ds/1024/1024)}MB）`);let t;try{t=JSON.parse(e)}catch{throw new Error("JSONとして読めませんでした")}if(!zl(t))throw new Error("トップレベルがオブジェクトではありません");if("format"in t||"entries"in t){if(t.format!==$l)throw new Error(`format が "${$l}" ではありません`);if(t.version!==Ch)throw new Error(`未対応のversionです（${String(t.version)}）`);return{entries:Yl(t.entries),exportedAt:typeof t.exportedAt=="string"?t.exportedAt:void 0,enveloped:!0}}return{entries:Yl(t),enveloped:!1}}const kh="0.9.31",us="このファイルにはauthToken・refreshToken・E2EE鍵など、アカウントそのものとして使える認証情報が平文で含まれます。他人に渡したり、共有フォルダやクラウドへ置いたりしないでください。";function qC(e,t){const n=new Blob([t],{type:"application/json"}),i=URL.createObjectURL(n),a=document.createElement("a");a.href=i,a.download=e,a.click(),setTimeout(()=>URL.revokeObjectURL(i),1e3)}async function RC(e){return typeof e.text=="function"?e.text():new Promise((t,n)=>{const i=new FileReader;i.onload=()=>t(String(i.result??"")),i.onerror=()=>n(i.error??new Error("ファイルを読めませんでした")),i.readAsText(e)})}function MC(e=new Date){const t=n=>String(n).padStart(2,"0");return`linejs-app-storage-${e.getFullYear()}${t(e.getMonth()+1)}${t(e.getDate())}-${t(e.getHours())}${t(e.getMinutes())}${t(e.getSeconds())}.json`}function NC({backend:e}){const[t,n]=q(!1),[i,a]=q(""),[r,o]=q(""),[s,l]=q(null),[d,u]=q("replace"),[p,m]=q(!1),h=X(null),f=async()=>{if(window.confirm(`storageをエクスポートしますか？
+`}function _C(e){if(e.length>ds)throw new Error(`ファイルが大きすぎます（上限${Math.floor(ds/1024/1024)}MB）`);let t;try{t=JSON.parse(e)}catch{throw new Error("JSONとして読めませんでした")}if(!zl(t))throw new Error("トップレベルがオブジェクトではありません");if("format"in t||"entries"in t){if(t.format!==$l)throw new Error(`format が "${$l}" ではありません`);if(t.version!==Ch)throw new Error(`未対応のversionです（${String(t.version)}）`);return{entries:Yl(t.entries),exportedAt:typeof t.exportedAt=="string"?t.exportedAt:void 0,enveloped:!0}}return{entries:Yl(t),enveloped:!1}}const kh="0.9.32",us="このファイルにはauthToken・refreshToken・E2EE鍵など、アカウントそのものとして使える認証情報が平文で含まれます。他人に渡したり、共有フォルダやクラウドへ置いたりしないでください。";function qC(e,t){const n=new Blob([t],{type:"application/json"}),i=URL.createObjectURL(n),a=document.createElement("a");a.href=i,a.download=e,a.click(),setTimeout(()=>URL.revokeObjectURL(i),1e3)}async function RC(e){return typeof e.text=="function"?e.text():new Promise((t,n)=>{const i=new FileReader;i.onload=()=>t(String(i.result??"")),i.onerror=()=>n(i.error??new Error("ファイルを読めませんでした")),i.readAsText(e)})}function MC(e=new Date){const t=n=>String(n).padStart(2,"0");return`linejs-app-storage-${e.getFullYear()}${t(e.getMonth()+1)}${t(e.getDate())}-${t(e.getHours())}${t(e.getMinutes())}${t(e.getSeconds())}.json`}function NC({backend:e}){const[t,n]=q(!1),[i,a]=q(""),[r,o]=q(""),[s,l]=q(null),[d,u]=q("replace"),[p,m]=q(!1),h=X(null),f=async()=>{if(window.confirm(`storageをエクスポートしますか？
 
 ⚠ ${us}`)){n(!0),a(""),o("");try{const C=await e.exportStorage(),k=IC(C,{appVersion:kh});qC(MC(),k),o(`${Object.keys(C).length}件のキーをエクスポートしました。ファイルの保管に注意してください。`)}catch(C){a(fe(C))}finally{n(!1)}}},g=async C=>{if(a(""),o(""),l(null),m(!1),!!C){if(C.size>ds){a(`ファイルが大きすぎます（上限${Math.floor(ds/1024/1024)}MB）`);return}try{const k=_C(await RC(C));l({fileName:C.name,parsed:k})}catch(k){a(`取り込めません: ${fe(k)}`)}}},E=async()=>{if(!s)return;const C=Object.keys(s.parsed.entries).length,k=d==="replace"?"既存のstorageを全て消してから取り込みます（全置換）":"同じキーは上書きし、それ以外の既存キーは残します（上書きマージ）";if(window.confirm(`storageをインポートしますか？（${C}件）
 ${k}。
