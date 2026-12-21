@@ -77,6 +77,7 @@ const BUNDLED = [
   ["liff-sample", "LIFFトークン サンプル"],
   ["markdown", "Markdown有効化"],
   ["mid-tools", "midコピー / mid検索"],
+  ["noliff", "noliff"],
   ["raw-thrift", "生thriftデータ表示"],
   ["read-users", "既読ユーザーの表示"],
   ["send-confirm", "送信操作確認"],

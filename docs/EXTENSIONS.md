@@ -112,7 +112,8 @@ referrerpolicy=no-referrer、省略/失敗時は頭文字表示）で左サイ�
 
 LIFF宣言（`liff.token` スコープ）: manifest に
 `liff: {apps: [{liffId, scopes: ["profile","openid",...]}]}` を
-宣言する（インストール承認に表示）。実行時APIの引数はこの宣言の
+宣言する（インストール承認に表示）。実行時API
+（`liff.requestToken` / `liff.open` / `liff.fetch`）の引数はこの宣言の
 範囲内でのみ有効（宣言外の liffId / スコープは拒否）。
 `liffId: "*"` は任意の liffId を許可する宣言で、スコープ上限だけを
 決める。実際の id は要求ごとに実行時承認（記憶も id ごと）。
@@ -162,6 +163,7 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 | `talk.events` | 新着・既読・取り消し等のイベント購読 |
 | `talk.hook.send` | 送信前フック（変更・キャンセル・確認要求） |
 | `talk.hook.read` | 既読送信前フック（抑止・遅延） |
+| `uri.hook` | line://・liff://・line.me/R/ リンクを開く前フック（抑止・自パネル表示への切替） |
 | `square.read` / `square.write` / `square.events` | オープンチャット同等 |
 | `note.read` / `note.write` | note 一覧・閲覧・作成・編集・削除・コメント・いいね |
 | `storage` | 拡張専用 key-value 保存（拡張ごとに分離、値1MBまで） |
@@ -176,11 +178,11 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 | `notifications` | ブラウザ通知 |
 | `debug.raw` | 生thriftデータ取得（chunksは長さのみ、要注） |
 | `debug.logs` | デバッグログ購読（マスク済み、本文・mid含む、要注） |
-| `liff.token` | LIFFトークン要求（manifest宣言内+実行時承認、要注） |
+| `liff.token` | LIFFトークン要求・`liff.fetch`（manifest宣言内+実行時承認、要注） |
 | `ui.customTab` | 独自アイコンタブ追加（httpsアイコンURL） |
 
 危険スコープ（`talk.write`, `square.write`, `note.write`,
-`talk.hook.*`, `network`, `clipboard.write`, `debug.raw`,
+`talk.hook.*`, `uri.hook`, `network`, `clipboard.write`, `debug.raw`,
 `debug.logs`, `liff.token`）はインストール時に強調表示する。
 
 ## 4. host API（拡張から見える形）
@@ -302,6 +304,18 @@ lineext.hook("renderMessage", ({ chatMid, message, squareMessage, unsent }) =>
 // だけなので、text を返せばそのまま描画+バッジになる。
 // message.updated イベントの message も同様に本文を含む。
 lineext.hook("displayName", ({ kind, mid, name }) => ({ name: "別名" }))
+lineext.hook("beforeOpenUri", async ({ uri, kind }) =>
+  ({ action: "pass" } | { action: "block" } | { action: "panel" }))
+  // uri.hook スコープ。対象は line://（lineb:// 含む）・liff://・
+  // https://line.me/R/... のリンククリックのみで、通常の http(s)
+  // リンク（liff.line.me 含む）は対象外。kind は "line" | "liff" |
+  // "lineMe"、uri は正規化前のクリックされたURIそのもの。
+  // pass（undefined・タイムアウト・例外・未知の action も含む）は
+  // 次の拡張へ、最後まで pass なら通常処理で開く。block は開かない。
+  // panel は開かずに自拡張の panel を host が開く（panel 未宣言なら
+  // block のみ）。block/panel で後続フックは短絡する。
+  // ハンドラー内から lineext.ui.openPanel() 等の host API を呼ぶ
+  // こともできる（フック応答待ちと RPC は並行処理される）。
 ```
 
 補足:
@@ -312,6 +326,9 @@ lineext.hook("displayName", ({ kind, mid, name }) => ({ name: "別名" }))
 - フックは UI からの送信・既読にだけ掛かる。拡張 API 経由の
   `talk.sendText` / `talk.markRead` はフックを迂回する
   （既読を隠す拡張が返信時に既読を flush できるようにするため）。
+- `beforeOpenUri` フックを持つ拡張が無いときはリンクは従来どおり
+  同期的に開く。フックがあるときだけ対象URIのクリックが非同期に
+  なる（タイムアウト時は pass 扱いで通常処理に進む）。
 - raw operation / PUSH は公開しない。イベントは上記の正規化イベントのみ。
   `message.read` の readerMid/messageId は、linejs backend では
   operation の param からの best-effort 対応付け（実サーバー未検証）。
@@ -380,6 +397,22 @@ const opened = await lineext.liff.open({
   context: { chatMid },               // or { squareChatMid }
 });
 // opened: {liffId, opened: true}
+
+// LIFF認証付きfetch（liff.token スコープ共用、manifest の
+// liff.apps 宣言必須、実行時承認あり）。host がトークンを発行して認証ヘッダを
+// 注入し、リクエスト自体も host が行う。トークンは拡張に渡らない。
+// 許可先は w.line.me/poll/ajax/* と square-api.line.me
+// （/smw/*, /sm/api/*, /smsm/*）のみで、それ以外は拒否される。
+const res = await lineext.liff.fetch({
+  liffId: "1656508316-k7jNojXm",      // 宣言内（"*"宣言も可）
+  scopes: ["profile"],                // 宣言の部分集合
+  context: { chatMid },               // or { squareChatMid } / { squareMid }
+  url: "https://w.line.me/poll/ajax/...",
+  method: "POST",                     // 省略可
+  headers: { "content-type": "application/json" },  // 省略可
+  body: "{}",                         // 省略可
+});
+// res: {status, ok, headers, bodyText}
 ```
 
 ## 5. 同梱拡張
