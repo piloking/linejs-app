@@ -108,7 +108,7 @@ async function attempt(name, fn) {
 async function login() {
   if (await page.locator(".rail").isVisible().catch(() => false)) return;
   try {
-    await page.waitForSelector(".rail", { timeout: 5000 });
+    await page.waitForSelector(".rail", { timeout: 30000 });
     return;
   } catch { /* need login form */ }
   await page.waitForSelector("text=トークン", { timeout: 15000 });

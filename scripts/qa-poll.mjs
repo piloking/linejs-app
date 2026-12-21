@@ -39,7 +39,7 @@ const pageErrors = [];
 page.on("pageerror", (e) => pageErrors.push(String(e)));
 
 async function login() {
-  try { await page.waitForSelector(".rail", { timeout: 5000 }); return; }
+  try { await page.waitForSelector(".rail", { timeout: 30000 }); return; }
   catch { /* login form */ }
   await page.waitForSelector("text=トークン", { timeout: 15000 });
   await page.locator("button", { hasText: "トークン" }).first().click();
