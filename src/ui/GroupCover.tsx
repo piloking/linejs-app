@@ -2,8 +2,10 @@
 // shown in the same overlay frame as the Square cover and the
 // user profile modal (popup-backdrop + modal, backdrop click /
 // Esc closes; not a full-screen page):
-// background image when known, otherwise the default teal
-// gradient; centered circular icon + group name with edit pencil;
+// background image fetched on open (backend.getGroupCover, 24h TTL
+// cache; chat.backgroundUrl when already known), otherwise the
+// default teal gradient; centered circular icon + group name with
+// edit pencil;
 // overlapping member icons + member-count button; bottom
 // トーク / ノート / アルバム; top-right star (favorite) /
 // settings / close.
@@ -25,6 +27,7 @@ export function GroupCoverOverlay({ backend, chat, members, onClose, onMembers, 
   onNotice: (text: string) => void;
 }) {
   const [loadedMembers, setLoadedMembers] = useState<UserDto[] | undefined>(members);
+  const [backgroundUrl, setBackgroundUrl] = useState<string | undefined>(chat.backgroundUrl);
   const [pinned, setPinned] = useState(Boolean(chat.pinned));
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(chat.name);
@@ -38,6 +41,18 @@ export function GroupCoverOverlay({ backend, chat, members, onClose, onMembers, 
       .catch(() => { if (alive) setLoadedMembers([]); });
     return () => { alive = false; };
   }, [backend, chat.mid, members]);
+
+  // Cover background: fetched on open for groups (c…); rooms have
+  // no groupprofile cover. Null or failure keeps the gradient.
+  useEffect(() => {
+    setBackgroundUrl(chat.backgroundUrl);
+    if (chat.type !== "group" || !backend.getGroupCover) return;
+    let alive = true;
+    backend.getGroupCover(chat.mid)
+      .then((url) => { if (alive && url) setBackgroundUrl(url); })
+      .catch(() => { /* keep previous display */ });
+    return () => { alive = false; };
+  }, [backend, chat.mid, chat.type, chat.backgroundUrl]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -77,12 +92,12 @@ export function GroupCoverOverlay({ backend, chat, members, onClose, onMembers, 
   return (
     <div class="popup-backdrop modal-wrap" onClick={onClose}>
     <div
-      class="group-cover modal"
+      class={`group-cover modal${backgroundUrl ? " has-cover" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-label={`${chat.name}のプロフィール`}
-      style={chat.backgroundUrl
-        ? `background-image:url(${JSON.stringify(chat.backgroundUrl)})`
+      style={backgroundUrl
+        ? `background-image:url(${JSON.stringify(backgroundUrl)})`
         : undefined}
       onClick={(e) => e.stopPropagation()}
     >

@@ -86,6 +86,7 @@ import {
   type ObsTransferControl,
 } from "./fetch";
 import { NoteAdapter } from "./note";
+import { CoverAdapter } from "./cover";
 import { AlbumAdapter, type MoaLike } from "./album";
 import {
   applyFetchedSquare,
@@ -292,6 +293,8 @@ export class LinejsBackend implements LineBackend {
   /** Talk sync (/SYNC4) polling fallback revision; null = not baselined. */
   #noteApi: NoteAdapter | null = null;
   #albumApi: AlbumAdapter | null = null;
+  /** User/group cover URLs (24h TTL, fetch-on-open; see cover.ts). */
+  #coverApi: CoverAdapter | null = null;
   /** Progress/cancel plumbing for the OBS transfer in flight (fetch.ts). */
   #obsControl: ObsTransferControl = createObsTransferControl();
   // OBS encrypted access tokens live in linejs (base.obs): issuance,
@@ -318,6 +321,7 @@ export class LinejsBackend implements LineBackend {
     // the in-memory verification so that check actually runs.
     const count = await this.#storage.importEntries(entries, mode);
     this.#dbOwnerMid = "";
+    this.#coverApi?.reset();
     this.#squareBots.reset();
     this.#squareSync = createSquareSyncState();
     this.#squareSyncOwnerMid = "";
@@ -675,6 +679,7 @@ export class LinejsBackend implements LineBackend {
   async logout(): Promise<void> {
     this.#noteApi?.clearTokens();
     this.#albumApi?.clearTokens();
+    this.#coverApi?.reset();
     this.#base?.obs.clearEncryptedAccessTokens();
     this.#stopListen();
     this.#generation++;
@@ -1641,6 +1646,10 @@ export class LinejsBackend implements LineBackend {
         if (dto.isOfficial === undefined && officialByMid?.has(dto.mid)) {
           dto.isOfficial = officialByMid.get(dto.mid);
         }
+        // Group cover fetched on cover-open (cover.ts cache) fills
+        // the DTO; list display itself never fetches covers.
+        const backgroundUrl = this.#coverApi?.peekGroupCover(dto.mid);
+        if (backgroundUrl) dto.backgroundUrl = backgroundUrl;
         return dto;
       })
       .sort(compareChatsByUnread);
@@ -3893,6 +3902,36 @@ export class LinejsBackend implements LineBackend {
     return this.#sentToDto(squareChatMid, raw, { text });
   }
 
+
+  // ---------------------------------------------------------------- covers --
+  // User / group background images (home cover REST via linejs
+  // Timeline; see cover.ts). Fetched only when a profile / group
+  // cover opens, 24h TTL cache like the contact/chat-detail
+  // refresh; null (unset/default/failure) keeps the previous
+  // display. Until the vendored linejs carries getHomeCover /
+  // getGroupCover these resolve null.
+
+  #covers(): CoverAdapter {
+    this.#requireReady();
+    if (!this.#coverApi) {
+      this.#coverApi = new CoverAdapter({
+        timeline: () => this.#requireReady().timeline,
+        onError: (kind, mid, error) =>
+          logEvent("warn", "cover", `${kind} cover fetch failed for ${mid}`, {
+            error: errorMessage(error),
+          }),
+      });
+    }
+    return this.#coverApi;
+  }
+
+  async getUserCover(mid: string): Promise<string | null> {
+    return this.#covers().getUserCover(mid);
+  }
+
+  async getGroupCover(chatMid: string): Promise<string | null> {
+    return this.#covers().getGroupCover(chatMid);
+  }
 
   // ----------------------------------------------------------------- notes ---
 

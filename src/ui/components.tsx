@@ -232,6 +232,8 @@ export interface ProfileModalUser {
   displayName: string;
   statusMessage?: string;
   pictureUrl?: string;
+  /** Cover (背景画像) URL when already known; fetched on open otherwise. */
+  backgroundUrl?: string;
   isFriend?: boolean;
   isSelf?: boolean;
   /** Square bot (v… mid). */
@@ -262,6 +264,18 @@ export function setProfileRefreshHandler(
 }
 
 /**
+ * App-registered cover (背景画像) fetcher fired when a profile
+ * opens (backend.getUserCover; 24h TTL cache lives in the backend).
+ * Resolves the cover display URL, or null when unset/unavailable.
+ */
+let profileCoverFetcher: ((mid: string) => Promise<string | null>) | null = null;
+export function setProfileCoverFetcher(
+  fetcher: ((mid: string) => Promise<string | null>) | null,
+): void {
+  profileCoverFetcher = fetcher;
+}
+
+/**
  * Whether a 1:1 talk can be opened for this profile: only a normal
  * user mid (u…) identifies a Talk peer. Square members carry a
  * Square-only member mid (p…) with no mapping to a user mid in the
@@ -276,8 +290,10 @@ export function profileChatTarget(user: ProfileModalUser): "chat" | "keepMemo" |
 }
 
 /* profileModal-style profile: background_area / info_area (name_box,
-   description_box) / action_area / bottom_box. Only fields the DTOs
-   actually carry are shown (no cover image / region / birthday). */
+   description_box) / action_area / bottom_box. The background area
+   shows the cover image (背景画像) fetched on open; without one it
+   falls back to the icon backdrop. Region / birthday are not shown
+   (the DTOs do not carry them). */
 export function ProfileModal({ user, onClose, onOpenChat, extHost, onEditProfile }: {
   user: ProfileModalUser;
   onClose: () => void;
@@ -293,6 +309,20 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost, onEditProfile
       profileRefreshHandler?.(user.mid);
     }
   }, [user.mid, user.isSelf, user.isBot]);
+  // Cover image: fetched on open (backend TTL cache), incl. own
+  // profile. Square members (p…) / bots (v…) have no home cover.
+  // Null or failure keeps the icon backdrop, never breaks the modal.
+  const [coverUrl, setCoverUrl] = useState<string | undefined>(user.backgroundUrl);
+  useEffect(() => {
+    setCoverUrl(user.backgroundUrl);
+    if (user.isBot || !user.mid.startsWith("u") || !profileCoverFetcher) return;
+    let alive = true;
+    profileCoverFetcher(user.mid)
+      .then((url) => { if (alive && url) setCoverUrl(url); })
+      .catch(() => { /* keep previous display */ });
+    return () => { alive = false; };
+  }, [user.mid, user.isBot, user.backgroundUrl]);
+  const backgroundUrl = coverUrl ?? user.pictureUrl;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     document.addEventListener("keydown", onKey);
@@ -309,8 +339,8 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost, onEditProfile
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          class="profile-background background-area"
-          style={user.pictureUrl ? { backgroundImage: `url("${user.pictureUrl.replace(/"/g, "%22")}")` } : undefined}
+          class={`profile-background background-area${coverUrl ? " has-cover" : ""}`}
+          style={backgroundUrl ? { backgroundImage: `url("${backgroundUrl.replace(/"/g, "%22")}")` } : undefined}
           aria-hidden="true"
         />
         <button type="button" class="popup-close button-close profile-close" aria-label={tt("chat.btn.close.tooltip", "閉じる")} onClick={onClose}>

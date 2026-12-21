@@ -36,6 +36,7 @@ import {
   Spinner,
   UnreadBadge,
   setProfileChatOpener,
+  setProfileCoverFetcher,
   setProfileRefreshHandler,
   type ProfileModalUser,
 } from "./ui/components";
@@ -171,6 +172,15 @@ export function App({ backend }: { backend: LineBackend }) {
   useEffect(() => {
     setProfileRefreshHandler((mid) => backend.refreshContactOnOpen?.(mid));
     return () => setProfileRefreshHandler(null);
+  }, [backend]);
+
+  // Profile opened: cover (背景画像) fetched for the modal background
+  // (backend 24h TTL cache; null keeps the icon backdrop).
+  useEffect(() => {
+    setProfileCoverFetcher(
+      (mid) => backend.getUserCover?.(mid) ?? Promise.resolve(null),
+    );
+    return () => setProfileCoverFetcher(null);
   }, [backend]);
 
   // LIFF links (message/Flex) dispatch OPEN_LIFF_EVENT; one LIFF at a

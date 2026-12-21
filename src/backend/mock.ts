@@ -119,6 +119,31 @@ const IMAGE_PLACEHOLDER =
 const stickerUrl = (stickerId: string) =>
   `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stickerId}/android/sticker.png`;
 
+/**
+ * Seed cover (背景画像) display URL: wide gradient SVG data URI.
+ * The label stays readable in the encoded URI so mock QA can assert
+ * the background actually switched to the cover image.
+ */
+const mockCoverUrl = (label: string, from: string, to: string) =>
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450">` +
+      `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+      `<stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/>` +
+      `</linearGradient></defs>` +
+      `<rect width="100%" height="100%" fill="url(#g)"/>` +
+      `<text x="50%" y="50%" font-size="36" fill="#fff" text-anchor="middle">${label}</text></svg>`,
+  );
+
+/** Seed covers by mid; mids absent here have no cover (null). */
+const MOCK_USER_COVERS: Record<string, string> = {
+  "u-aoi": mockCoverUrl("mock-user-cover", "#f59e0b", "#ef4444"),
+  [SELF.mid]: mockCoverUrl("mock-self-cover", "#06c755", "#0ea5e9"),
+};
+const MOCK_GROUP_COVERS: Record<string, string> = {
+  "c-group-dev": mockCoverUrl("mock-group-cover", "#7c3aed", "#db2777"),
+};
+
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
 /** Display URL for an uploaded mock image (object URL when available). */
@@ -1845,6 +1870,21 @@ export class MockBackend implements LineBackend {
     if (!chat) throw new Error(`chat not found: ${chatMid} (mock)`);
     chat.name = name.trim();
     this.emit({ type: "chat-updated", chatMid });
+  }
+
+  async getUserCover(mid: string): Promise<string | null> {
+    this.requireReady();
+    return MOCK_USER_COVERS[mid] ?? null;
+  }
+
+  async getGroupCover(chatMid: string): Promise<string | null> {
+    this.requireReady();
+    const url = MOCK_GROUP_COVERS[chatMid] ?? null;
+    // Fill ChatDto.backgroundUrl once fetched, like the real
+    // backend's cache overlay on listChats.
+    const chat = this.chats.find((c) => c.mid === chatMid);
+    if (chat && url) chat.backgroundUrl = url;
+    return url;
   }
 
   async getSquareCover(squareMid: string): Promise<SquareJoinPreview> {

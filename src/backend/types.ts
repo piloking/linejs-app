@@ -778,6 +778,23 @@ export interface LineBackend {
   refreshChatOnOpen?(chatMid: string): void;
   /** Profile opened: background TTL refresh of that contact only. */
   refreshContactOnOpen?(mid: string): void;
+  /**
+   * User cover (プロフィール背景画像) display URL for a user mid
+   * (u…), fetched when the profile opens (24h TTL cache, like the
+   * contact refresh; never from list display). Null = unset /
+   * server default / unavailable; failures also resolve null so
+   * the profile keeps its previous display. Source is the home
+   * cover REST API -- thrift Profile/Contact have no background
+   * field (PROFILE-COVER.md).
+   */
+  getUserCover?(mid: string): Promise<string | null>;
+  /**
+   * Group cover (グループ背景画像) display URL for a group chatMid
+   * (c…), fetched when the group cover opens; same TTL / null
+   * contract as getUserCover. A fetched URL also fills
+   * ChatDto.backgroundUrl on later listChats.
+   */
+  getGroupCover?(chatMid: string): Promise<string | null>;
   /** Pin/unpin a talk chat (server favorite state). */
   setChatPinned?(chatMid: string, pinned: boolean): Promise<void>;
   /** Rename a group/room chat (updateChat NAME). */
