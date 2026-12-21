@@ -72,13 +72,14 @@ describe("resolveLink", () => {
       kind: "invite",
       launch: { inviteKind: "group", ticket: "invite-token" },
     });
+    // Open-chat invite opens the native cover screen.
     expect(resolveLink("https://line.me/ti/g2/square-token")).toEqual({
-      kind: "invite",
-      launch: { inviteKind: "square", ticket: "square-token" },
+      kind: "route",
+      path: "#/squares/cover?ticket=square-token",
     });
     expect(resolveLink("line://ti/g2/square-token")).toEqual({
-      kind: "invite",
-      launch: { inviteKind: "square", ticket: "square-token" },
+      kind: "route",
+      path: "#/squares/cover?ticket=square-token",
     });
     const groupMid = `c${"0".repeat(31)}64`.slice(0, 33);
     expect(resolveLink(`line://ti/g/${groupMid}`).kind).toBe("route");
@@ -87,8 +88,8 @@ describe("resolveLink", () => {
   it("square/group/note routes", () => {
     expect(resolveLink("line://square/main")).toEqual({ kind: "route", path: "#/squares" });
     expect(resolveLink("line://square/join?ticket=abc")).toEqual({
-      kind: "invite",
-      launch: { inviteKind: "square", ticket: "abc" },
+      kind: "route",
+      path: "#/squares/cover?ticket=abc",
     });
     expect(resolveLink("line://square/join?emid=xyz").kind).toBe("notice");
     expect(resolveLink("line://square/createSquare?octid=ref-1")).toEqual({

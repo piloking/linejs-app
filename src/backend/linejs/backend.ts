@@ -2462,6 +2462,25 @@ export class LinejsBackend implements LineBackend {
    * Pin/unpin an open chat: local only (SquareChat has no server
    * pin concept), persisted in DB meta so it survives reload.
    */
+  async renameChat(chatMid: string, name: string): Promise<void> {
+    const base = this.#requireReady();
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("グループ名を入力してください");
+    await base.talk.updateChat({
+      request: {
+        reqSeq: await base.getReqseq(),
+        chat: { chatMid, chatName: trimmed },
+        updatedAttribute: "NAME",
+      },
+    }).catch(throwThriftReason);
+    const db = await this.#ensureDbReady();
+    const chat = await db.getChat(chatMid);
+    if (chat) {
+      await db.putChat({ ...chat, name: trimmed, updatedAt: Date.now() });
+    }
+    this.#emit({ type: "chat-updated", chatMid });
+  }
+
   async setSquareChatPinned(
     squareChatMid: string,
     pinned: boolean,
@@ -3380,6 +3399,31 @@ export class LinejsBackend implements LineBackend {
       myMembershipState: squareMembershipStateName(
         found.myMembership?.membershipState,
       ),
+      description: square.desc || undefined,
+      pictureUrl: obsHashUrl(square.profileImageObsHash),
+      memberCount: found.squareStatus?.memberCount,
+      noteCount: found.noteStatus?.noteCount,
+      squareChatName: found.chat?.name || undefined,
+    };
+  }
+
+  async getSquareCover(squareMid: string): Promise<SquareJoinPreview> {
+    const base = this.#requireReady();
+    const res = await base.square.getSquare({ squareMid })
+      .catch(throwThriftReason);
+    const square = res.square;
+    if (!square?.mid) throw new Error("オープンチャットが見つかりません");
+    const type = squareJoinMethodType(square.joinMethod?.type);
+    return {
+      squareMid: square.mid,
+      squareName: square.name || undefined,
+      joinMethod: { type },
+      adultOnly: booleanStateValue(square.adultOnly),
+      myMembershipState: "JOINED",
+      description: square.desc || undefined,
+      pictureUrl: obsHashUrl(square.profileImageObsHash),
+      memberCount: res.squareStatus?.memberCount,
+      noteCount: res.noteStatus?.noteCount,
     };
   }
 

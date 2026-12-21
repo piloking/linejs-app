@@ -112,6 +112,55 @@ try {
       (await page.locator(".room-scroll").count()) > 0, 20000),
     page.url());
 
+  // ---- SquareChat room name -> joined cover variant ----
+  await page.locator(".room-name-button").first().click();
+  check("square room name opens cover without join button",
+    await waitFor(async () =>
+      (await page.locator(".square-cover").count()) > 0 &&
+      (await page.locator(".square-cover-join-button").count()) === 0 &&
+      (await page.locator(".square-cover-actions button", { hasText: "メンバー一覧" }).count()) > 0 &&
+      (await page.locator(".square-cover-actions button", { hasText: "トーク" }).count()) > 0));
+  await page.locator(".square-cover-actions button", { hasText: /^トーク$/ }).click();
+  await waitFor(async () => (await page.locator(".square-cover").count()) === 0);
+
+  // ---- Squares paste: ti/g2 -> native cover -> join popup -> join ----
+  await page.evaluate(() => { location.hash = "#/squares"; });
+  await page.waitForSelector("input[aria-label='招待リンクを貼り付け']", { timeout: 15000 });
+  await page.locator("input[aria-label='招待リンクを貼り付け']")
+    .fill("line://ti/g2/mock-square-ticket-joinable");
+  await page.locator(".square-paste-form button", { hasText: /^開く$/ }).click();
+  check("paste ti/g2 opens native cover with join button",
+    await waitFor(async () =>
+      page.url().includes("#/squares/cover?ticket=mock-square-ticket-joinable") &&
+      (await page.locator(".square-cover-join-button").count()) > 0, 20000),
+    page.url());
+  await page.locator(".square-cover-join-button").click();
+  await page.waitForSelector(".popup", { timeout: 10000 });
+  check("join popup has name and icon picker",
+    (await page.locator(".popup input[aria-label='表示名']").count()) > 0 &&
+    (await page.locator(".popup button", { hasText: "アイコンを選ぶ" }).count()) > 0);
+  await page.locator(".popup button", { hasText: /^参加する$/ }).click();
+  check("join from cover navigates to Square chat",
+    await waitFor(async () =>
+      /#\/squares\/[^/]+\/[^/]+/.test(page.url()) &&
+      (await page.locator(".room-scroll").count()) > 0, 20000),
+    page.url());
+
+  // ---- Group room name -> group cover ----
+  await page.evaluate(() => { location.hash = "#/chats"; });
+  await page.waitForSelector(".chat-row", { timeout: 15000 });
+  await page.locator(".chat-row", { hasText: "モック開発グループ" }).first().click();
+  await page.waitForSelector(".room-name-button", { timeout: 15000 });
+  await page.waitForTimeout(800);
+  await page.locator(".room-name-button").first().click();
+  check("group room name opens group cover",
+    await waitFor(async () =>
+      (await page.locator(".group-cover").count()) > 0 &&
+      (await page.locator(".group-cover-name").count()) > 0 &&
+      (await page.locator(".group-cover-action", { hasText: "アルバム" }).count()) > 0));
+  await page.locator(".group-cover-action", { hasText: /^トーク$/ }).click();
+  await waitFor(async () => (await page.locator(".group-cover").count()) === 0);
+
   // ---- LIFF in-page line:// navigation ----
   await page.evaluate(() => { location.hash = "#/chats"; });
   await page.waitForSelector(".chat-row", { timeout: 15000 });

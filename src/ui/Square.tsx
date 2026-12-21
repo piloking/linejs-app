@@ -21,6 +21,7 @@ import {
   compareSquareChats,
 } from "../backend/types";
 import { notesPath, navigate, squareChatPath, squareCreatePath, squarePath, squaresPath } from "./router";
+import { handleLink, normalizePastedLineLink } from "./links";
 import { Icon } from "./icons";
 import { TalkRoom, type IncomingEvent } from "./TalkRoom";
 import {
@@ -57,6 +58,7 @@ export function SquaresList({ backend, profile, squares, squareChats, error, squ
   const [profileSquare, setProfileSquare] = useState<SquareDto | null>(null);
   const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [notice, setNotice] = useState("");
+  const [pasteUrl, setPasteUrl] = useState("");
   const openSquareMenu = (e: MouseEvent, square: SquareDto) => {
     e.preventDefault();
     const extButtons = extHost?.buttonsFor("squareMenu") ?? [];
@@ -201,6 +203,30 @@ export function SquaresList({ backend, profile, squares, squareChats, error, squ
         onInput={setQuery}
         placeholder={squareMid ? "オープンチャットのチャット検索" : tt("square.access.search", "オープンチャットを検索")}
       />
+      {!squareMid && (
+        <form
+          class="square-paste-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const normalized = normalizePastedLineLink(pasteUrl);
+            if (!normalized) {
+              setNotice("このリンクは実行できません");
+              return;
+            }
+            handleLink(normalized, setNotice);
+          }}
+        >
+          <input
+            value={pasteUrl}
+            placeholder="招待リンクを貼り付け"
+            aria-label="招待リンクを貼り付け"
+            onInput={(e) => setPasteUrl((e.currentTarget as HTMLInputElement).value)}
+          />
+          <button type="submit" class="btn btn-outline btn-small" disabled={!pasteUrl.trim()}>
+            開く
+          </button>
+        </form>
+      )}
       <ListNotice text={notice} onClose={() => setNotice("")} />
       <div class="list-scroll">
         {error && <ErrorBox message={error} onRetry={onRetry} />}

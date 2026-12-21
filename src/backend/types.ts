@@ -100,6 +100,8 @@ export interface ChatDto {
   type: "user" | "group" | "room";
   name: string;
   pictureUrl?: string;
+  /** Group cover background image, when known. */
+  backgroundUrl?: string;
   memberCount?: number;
   unreadCount: number;
   /**
@@ -395,6 +397,12 @@ export interface SquareJoinPreview {
   };
   adultOnly?: boolean;
   myMembershipState?: string;
+  /** Cover fields from the thrift Square (native cover screen). */
+  description?: string;
+  pictureUrl?: string;
+  memberCount?: number;
+  noteCount?: number;
+  squareChatName?: string;
 }
 export interface SquareChatDto {
   mid: string;
@@ -725,6 +733,8 @@ export interface LineBackend {
   refreshContactOnOpen?(mid: string): void;
   /** Pin/unpin a talk chat (server favorite state). */
   setChatPinned?(chatMid: string, pinned: boolean): Promise<void>;
+  /** Rename a group/room chat (updateChat NAME). */
+  renameChat?(chatMid: string, name: string): Promise<void>;
   /** Pin/unpin an open chat (local only; no server concept). */
   setSquareChatPinned?(squareChatMid: string, pinned: boolean): Promise<void>;
   listMessages(chatMid: string, cursor?: string): Promise<MessagePage>;
@@ -815,6 +825,8 @@ export interface LineBackend {
     displayName: string,
     options?: { approvalMessage?: string; joinCode?: string },
   ): Promise<{ squareMid: string; squareChatMid?: string; membershipState?: string }>;
+  /** Cover data for a joined Square (SquareService.getSquare). */
+  getSquareCover?(squareMid: string): Promise<SquareJoinPreview>;
   /** Create a new OpenChat (SquareService.createSquare via linejs). */
   createSquare?(input: SquareCreateInput): Promise<SquareCreateResult>;
   /**

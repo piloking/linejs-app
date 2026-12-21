@@ -57,6 +57,12 @@ export interface SquareJoinPreview {
   };
   adultOnly?: boolean;
   myMembershipState?: string;
+  /** Cover fields from the thrift Square (native cover screen). */
+  description?: string;
+  pictureUrl?: string;
+  memberCount?: number;
+  noteCount?: number;
+  squareChatName?: string;
 }
 
 /** Result of joinSquareByTicket; JOIN_REQUESTED means 申請済み. */

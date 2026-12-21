@@ -7,6 +7,7 @@ import {
   parseHash,
   squareChatPath,
   squarePath,
+  squareCoverPath,
   squareCreatePath,
   squaresPath,
 } from "../src/ui/router";
@@ -34,6 +35,11 @@ describe("router: Square routes", () => {
       squareCreateOctid: "ref-1",
     });
     expect(parseHash(squareCreatePath("ref-1")).squareMid).toBeUndefined();
+    expect(parseHash(squareCoverPath("ticket-1"))).toMatchObject({
+      tab: "squares",
+      squareView: "cover",
+      squareCoverTicket: "ticket-1",
+    });
   });
 });
 

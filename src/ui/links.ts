@@ -13,7 +13,7 @@
 // with noopener; javascript:/data:/etc. never open. Flex
 // message/postback actions stay unsent (existing policy).
 
-import { navigate, squareCreatePath } from "./router";
+import { navigate, squareCoverPath, squareCreatePath } from "./router";
 import { tt } from "./format";
 
 export interface LiffLaunch {
@@ -268,11 +268,14 @@ function resolveLineUri(url: URL): LinkAction {
         if (a === "g" && MID_RE.test(b)) {
           return { kind: "route", path: `#/chats/${encodeURIComponent(b)}` };
         }
-        // Invitation ticket: open the join confirmation dialog
-        // (preview -> 参加する). Never joins automatically.
+        // Invitation ticket: group opens the join confirmation
+        // dialog; open chat opens the native cover screen
+        // (preview -> 参加ボタン -> 参加ポップアップ). Neither
+        // joins automatically.
+        if (a === "g2") return { kind: "route", path: squareCoverPath(b) };
         return {
           kind: "invite",
-          launch: { inviteKind: a === "g" ? "group" : "square", ticket: b },
+          launch: { inviteKind: "group", ticket: b },
         };
       }
       return unsupported(tt("menu.menubar.friend.addFriend", "友だち追加"));
@@ -306,8 +309,8 @@ function resolveLineUri(url: URL): LinkAction {
       if (a === "join") {
         const ticket = param("ticket");
         if (ticket) {
-          // Same confirmation dialog as ti/g2; never auto-joins.
-          return { kind: "invite", launch: { inviteKind: "square", ticket } };
+          // Native cover screen, same as ti/g2; never auto-joins.
+          return { kind: "route", path: squareCoverPath(ticket) };
         }
         if (param("emid")) {
           return notice("この参加リンク（emid形式）はlinejs-appでは開けません");

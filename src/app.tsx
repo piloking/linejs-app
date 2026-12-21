@@ -21,6 +21,7 @@ import { Icon, type IconName } from "./ui/icons";
 import { TalkRoom, type IncomingEvent } from "./ui/TalkRoom";
 import { SquareRoom, SquaresList } from "./ui/Square";
 import { SquareCreatePage } from "./ui/SquareCreate";
+import { SquareCoverPage } from "./ui/SquareCover";
 import { NotesPage } from "./ui/Notes";
 import { AlbumsPage } from "./ui/Albums";
 import { Settings } from "./ui/Settings";
@@ -1096,7 +1097,16 @@ export function App({ backend }: { backend: LineBackend }) {
             {route.tab === "addFriend" && (
               <AddFriend />
             )}
-            {route.tab === "squares" && route.squareView === "create" && profile ? (
+            {route.tab === "squares" && route.squareView === "cover" &&
+            route.squareCoverTicket && profile ? (
+              <SquareCoverPage
+                key={route.squareCoverTicket}
+                backend={backend}
+                profile={profile}
+                ticket={route.squareCoverTicket}
+                onJoined={() => void loadSquares()}
+              />
+            ) : route.tab === "squares" && route.squareView === "create" && profile ? (
               <SquareCreatePage
                 backend={backend}
                 profile={profile}

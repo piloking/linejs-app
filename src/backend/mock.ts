@@ -1618,6 +1618,10 @@ export class MockBackend implements LineBackend {
         },
         myMembershipState: this.selfRegistryEntry(seed.squareMid)
           ?.membershipState,
+        description: "モックのオープンチャット説明です。\nカバー画面の表示確認用。",
+        memberCount: 42,
+        noteCount: 3,
+        squareChatName: "雑談",
       };
     }
     // Ticket from getSquareInvitationUrl: mock-<squareChatMid>.
@@ -1632,6 +1636,10 @@ export class MockBackend implements LineBackend {
         joinMethod: { type: "NONE" },
         myMembershipState: this.selfRegistryEntry(existingChat.squareMid)
           ?.membershipState,
+        description: "モックのオープンチャット説明です。",
+        memberCount: existingChat.memberCount,
+        noteCount: 0,
+        squareChatName: existingChat.name,
       };
     }
     throw new Error("招待リンクが無効です (mock)");
@@ -1767,6 +1775,33 @@ export class MockBackend implements LineBackend {
     );
     this.emit({ type: "chat-updated", chatMid: squareChatMid });
     return { squareMid, squareChatMid, membershipState: "JOINED" };
+  }
+
+  async renameChat(chatMid: string, name: string): Promise<void> {
+    this.requireReady();
+    const chat = this.chats.find((c) => c.mid === chatMid);
+    if (!chat) throw new Error(`chat not found: ${chatMid} (mock)`);
+    chat.name = name.trim();
+    this.emit({ type: "chat-updated", chatMid });
+  }
+
+  async getSquareCover(squareMid: string): Promise<SquareJoinPreview> {
+    this.requireReady();
+    const square = this.squares.find((sq) => sq.mid === squareMid);
+    if (!square) throw new Error("オープンチャットが見つかりません (mock)");
+    const chat = this.squareChats.find((c) => c.squareMid === squareMid);
+    return {
+      squareMid,
+      squareName: square.name,
+      squareChatMid: chat?.mid,
+      joinMethod: { type: "NONE" },
+      myMembershipState: "JOINED",
+      description: "モックのオープンチャット説明です。\nカバー画面の表示確認用。",
+      pictureUrl: square.pictureUrl,
+      memberCount: square.memberCount,
+      noteCount: 0,
+      squareChatName: chat?.name,
+    };
   }
 
   async createSquare(input: SquareCreateInput): Promise<SquareCreateResult> {

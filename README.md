@@ -376,7 +376,11 @@ minor bumpの理由はOBSメディア送受信と拡張版の直接通信とい�
   http/httpsは新規タブ（noopener）、`line://` はLINE Android
   26.18.2のスキームルーター調査（line-apk-census/LINE-URI.md）に
   基づきアプリ内遷移へ変換する（nv/*タブ、ti/pトーク/友だち追加、
-  ti/g・ti/g2・square/join?ticket=は参加確認、square/main・home・
+  ti/gは参加確認、ti/g2・square/join?ticket=はthriftのSquare
+  データから生成するネイティブカバー画面（参加ボタン→参加
+  ポップアップ、名前・アイコン（OBSアップロードは参加押下時）・
+  CODEコード・APPROVAL回答、参加済みはSquareチャットへ）、
+  square/main・home・
   note/post、square/createSquare?octid=はオープンチャット作成画面
   （octidは紹介IDとして引き継ぐがCreateSquareRequestに欄が無いため
   送信・記録しない）、group/posts・albums、moa、msg/text・shareは
@@ -393,7 +397,12 @@ minor bumpの理由はOBSメディア送受信と拡張版の直接通信とい�
   Flexの
   message/postbackは従来通り送信しない（送信者のFlexが自分として
   動作するのを防ぐため）。`line.me/R/*`・`/S/sticker/*`・`/ti/*`
-  形式も正規化する。
+  形式も正規化する。SquareChatのルーム名クリックでもカバーUI
+  （参加ボタン無し、メンバー一覧・ノート・トークボタン）を出す。
+  グループのルーム名クリックはグループカバー（背景画像があれば
+  表示、無ければ既定グラデーション、円形アイコン＋名前編集、
+  メンバー重なり＋人数、下部トーク/ノート/アルバム、右上
+  星/設定/閉じる）を出す。
 - **Talk受信fallback**: LEGY pusher（/PUSH）が届かない環境向けに
   /SYNC4ポーリングを追加（オープンチャットのfetchMyEvents fallbackと同様）。
 - **ブックマークレット版は従来通り**: 同一オリジンRPC前提、

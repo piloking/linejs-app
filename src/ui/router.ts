@@ -11,7 +11,9 @@ export interface Route {
   /** Selected Square (tab="squares"), when drilling into its chats. */
   squareMid?: string;
   /** Square view within the tab; "create" is the createSquare form. */
-  squareView?: "list" | "create";
+  squareView?: "list" | "create" | "cover";
+  /** Invitation ticket for the native cover (#/squares/cover?ticket=). */
+  squareCoverTicket?: string;
   /** Referral id from line://square/createSquare?octid=... (never logged). */
   squareCreateOctid?: string;
   /** Open Square chat room (tab="squares"). */
@@ -54,6 +56,17 @@ export function parseHash(hash: string): Route {
   if (head === "friends") return { tab: "friends", chatMid: a, settingsTab: "basic" };
   if (head === "addFriend") return { tab: "addFriend", settingsTab: "basic" };
   if (head === "squares") {
+    if (a === "cover") {
+      const ticket = queryPart
+        ? new URLSearchParams(queryPart).get("ticket") ?? undefined
+        : undefined;
+      return {
+        tab: "squares",
+        squareView: "cover",
+        squareCoverTicket: ticket || undefined,
+        settingsTab: "basic",
+      };
+    }
     if (a === "create") {
       const octid = queryPart
         ? new URLSearchParams(queryPart).get("octid") ?? undefined
@@ -109,6 +122,8 @@ export function navigate(path: string): void {
 export const chatPath = (tab: "friends" | "chats", chatMid: string) => `#/${tab}/${encodeURIComponent(chatMid)}`;
 
 export const squaresPath = () => "#/squares";
+export const squareCoverPath = (ticket: string) =>
+  `#/squares/cover?ticket=${encodeURIComponent(ticket)}`;
 export const squareCreatePath = (octid?: string) =>
   octid ? `#/squares/create?octid=${encodeURIComponent(octid)}` : "#/squares/create";
 export const squarePath = (squareMid: string) => `#/squares/${encodeURIComponent(squareMid)}`;

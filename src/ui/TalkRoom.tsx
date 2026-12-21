@@ -23,6 +23,8 @@ import { navigate, notePath, notesPath } from "./router";
 import type { NoteScope } from "../backend/types";
 import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
 import { Icon } from "./icons";
+import { SquareCoverOverlay } from "./SquareCover";
+import { GroupCoverOverlay } from "./GroupCover";
 import { ReactionIcons, ReactionImage, ReactionListPopup, STANDARD_REACTIONS } from "./reactions";
 import { logScrollDebug, useVirtualList } from "./virtual";
 import { clearDraft, loadDraft, saveDraft } from "./ui-cache";
@@ -606,6 +608,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [rejectInviteConfirm, setRejectInviteConfirm] = useState(false);
   const [memberList, setMemberList] = useState<UserDto[] | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
+  const [squareCoverOpen, setSquareCoverOpen] = useState(false);
+  const [groupCoverOpen, setGroupCoverOpen] = useState(false);
   const [mediaId, setMediaId] = useState<string | null>(null);
   // Long-message full-text popup (message id; body from messages).
   const [longTextFor, setLongTextFor] = useState<string | null>(null);
@@ -1768,7 +1772,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             class="room-name-button button-name"
             aria-label={chat?.type === "user" || kind === "square" && !chat?.memberCount ? `${title}のプロフィール` : `${title}のメンバー`}
             onClick={() => {
-              if (chat?.type === "user") setProfileUser(userOf(chatMid));
+              if (kind === "square" && squareMid) setSquareCoverOpen(true);
+              else if (chat?.type === "user") setProfileUser(userOf(chatMid));
+              else if (chat && (chat.type === "group" || chat.type === "room")) setGroupCoverOpen(true);
               else void openMembers();
             }}
           >
@@ -2632,6 +2638,47 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         />
       )}
 
+      {squareCoverOpen && kind === "square" && squareMid && (
+        <SquareCoverOverlay
+          backend={backend}
+          squareMid={squareMid}
+          onClose={() => setSquareCoverOpen(false)}
+          onMembers={() => {
+            setSquareCoverOpen(false);
+            void openMembers();
+          }}
+          onNotes={onOpenNotes ? () => {
+            setSquareCoverOpen(false);
+            onOpenNotes();
+          } : undefined}
+          onTalk={() => setSquareCoverOpen(false)}
+        />
+      )}
+      {groupCoverOpen && chat && (chat.type === "group" || chat.type === "room") && (
+        <GroupCoverOverlay
+          backend={backend}
+          chat={chat}
+          members={memberList ?? members}
+          onClose={() => setGroupCoverOpen(false)}
+          onMembers={() => {
+            setGroupCoverOpen(false);
+            void openMembers();
+          }}
+          onNotes={onOpenNotes ? () => {
+            setGroupCoverOpen(false);
+            onOpenNotes();
+          } : undefined}
+          onAlbums={onOpenAlbums ? () => {
+            setGroupCoverOpen(false);
+            onOpenAlbums();
+          } : undefined}
+          onSettings={() => {
+            setGroupCoverOpen(false);
+            setAdminOpen("groupAdmin");
+          }}
+          onNotice={setNotice}
+        />
+      )}
       {profileUser && (
         <ProfileModal
           user={profileUser}
