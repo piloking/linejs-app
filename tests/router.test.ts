@@ -7,6 +7,7 @@ import {
   parseHash,
   squareChatPath,
   squarePath,
+  squareCreatePath,
   squaresPath,
 } from "../src/ui/router";
 
@@ -23,6 +24,16 @@ describe("router: Square routes", () => {
       squareMid: "s-hobby",
       squareChatMid: "m-hobby-talk",
     });
+    expect(parseHash(squareCreatePath())).toMatchObject({
+      tab: "squares",
+      squareView: "create",
+    });
+    expect(parseHash(squareCreatePath("ref-1"))).toMatchObject({
+      tab: "squares",
+      squareView: "create",
+      squareCreateOctid: "ref-1",
+    });
+    expect(parseHash(squareCreatePath("ref-1")).squareMid).toBeUndefined();
   });
 });
 

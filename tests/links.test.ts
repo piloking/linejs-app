@@ -141,7 +141,7 @@ describe("resolveLink", () => {
       "line://allowCh?channelId=1&shouldIssueChannelToken=true",
       "line://pay/transfer",
       "line://call/dialpad",
-      "line://home/profile",
+      "line://home/feed",
       "line://unknownhost/path",
     ]) {
       expect(resolveLink(raw).kind, raw).toBe("notice");

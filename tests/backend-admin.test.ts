@@ -430,3 +430,27 @@ describe("combination sticker CSSTKID form", () => {
     expect(chat.invitationTicket).toBe("ticket-x");
   });
 });
+
+describe("createSquare (mock)", () => {
+  it("creates a Square + chat, lists it, octid accepted and dropped", async () => {
+    const b = await makeReady();
+    const result = await b.createSquare({
+      name: "新しいオープンチャット",
+      displayName: "作成者",
+      description: "説明",
+      searchable: true,
+      joinMethodType: "APPROVAL",
+      octid: "ref-1",
+    });
+    expect(result.squareMid).toMatch(/^s-created-/);
+    expect(result.squareChatMid).toMatch(/^m-created-/);
+    const squares = await b.listSquares();
+    expect(squares.some((s) => s.mid === result.squareMid && s.name === "新しいオープンチャット")).toBe(true);
+    const chats = await b.listSquareChats();
+    expect(chats.some((c) => c.mid === result.squareChatMid && c.squareMid === result.squareMid)).toBe(true);
+    await expect(b.createSquare({ name: "", displayName: "x" })).rejects.toThrow();
+    await expect(
+      b.createSquare({ name: "x", displayName: "y", joinMethodType: "CODE" }),
+    ).rejects.toThrow(/コード制/);
+  });
+});

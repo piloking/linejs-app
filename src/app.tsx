@@ -1203,6 +1203,11 @@ export function App({ backend }: { backend: LineBackend }) {
           chatMid={liffLaunch.chatMid}
           autoIssue={liffLaunch.autoIssue}
           onClose={() => setLiffLaunch(null)}
+          onNotice={(text) => {
+            const id = ++toastSeqRef.current;
+            setToasts((prev) => [...prev.slice(-4), { id, text, extName: "LIFF" }]);
+            setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4500);
+          }}
         />
       )}
     </div>

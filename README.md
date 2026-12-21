@@ -376,10 +376,21 @@ minor bumpの理由はOBSメディア送受信と拡張版の直接通信とい�
   http/httpsは新規タブ（noopener）、`line://` はLINE Android
   26.18.2のスキームルーター調査（line-apk-census/LINE-URI.md）に
   基づきアプリ内遷移へ変換する（nv/*タブ、ti/pトーク/友だち追加、
-  square/group/ノート、msg/text・shareは入力欄へ事前入力のみで
-  自動送信しない、stickerは公式Webショップ）。認証・承認
-  （au/*・allowCh）、決済、通話、VOOM等は未対応表示で
-  開かない。javascript:/data:等も開かない。Flexの
+  ti/g・ti/g2・square/join?ticket=は参加確認、square/main・home・
+  note/post、square/createSquare?octid=はオープンチャット作成画面
+  （octidは紹介IDとして引き継ぐがCreateSquareRequestに欄が無いため
+  送信・記録しない）、group/posts・albums、moa、msg/text・shareは
+  入力欄へ事前入力のみで自動送信しない、stickerは公式Webショップ）。
+  対応画面が無いもの（VOOM・通話・カレンダー・livetalk・report等）は
+  理由付きnoticeで無言失敗にしない。認証・承認・同意
+  （au/*・allowCh・jpki・pnp、access.line.me等のhttps認証入口、
+  lin.ee短縮URL）、決済は開かない。javascript:/data:等も開かない。
+  貼り付け実行・QRでも同じ処理。LIFF画面内のline://遷移は拡張版
+  ブリッジ（Navigation API/アンカー/form/window.openフック）で捕捉し
+  同じリンク処理へ渡す（アプリ内遷移はオーバーレイを閉じて実行、
+  noticeはLIFFを開いたまま理由表示）。Web/ブックマークレット版は
+  クロスオリジンiframeへ注入できないためLIFF内遷移は捕捉不可。
+  Flexの
   message/postbackは従来通り送信しない（送信者のFlexが自分として
   動作するのを防ぐため）。`line.me/R/*`・`/S/sticker/*`・`/ti/*`
   形式も正規化する。

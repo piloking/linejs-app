@@ -38,7 +38,10 @@ function buttonByText(root: HTMLElement, text: string) {
 
 /** Open the overlay in extension form up to the iframe, with a
  * bridge-message dispatcher bound to the current iframe. */
-async function openExtensionLiff(liffId = "mock-liff-1") {
+async function openExtensionLiff(
+  liffId = "mock-liff-1",
+  props: { onClose?: () => void; onNotice?: (text: string) => void } = {},
+) {
   const registered: unknown[] = [];
   const dnrRules: unknown[] = [];
   (globalThis as { chrome?: unknown }).chrome = {
@@ -68,7 +71,8 @@ async function openExtensionLiff(liffId = "mock-liff-1") {
     <LiffOverlay
       backend={backend}
       launch={{ liffId }}
-      onClose={() => {}}
+      onClose={props.onClose ?? (() => {})}
+      onNotice={props.onNotice}
       extensionOverride
     />,
   );
@@ -408,5 +412,54 @@ describe("LiffOverlay", () => {
     expect(src.searchParams.get("y")).toBe("2");
     expect(new URLSearchParams(src.hash.replace(/^#/, "")).get("feature_token"))
       .toBe("dummy-open");
+  });
+
+  it("line-navigate createSquare: closes overlay, routes with octid", async () => {
+    const onClose = vi.fn();
+    const { dispatch } = await openExtensionLiff("mock-liff-1", { onClose });
+    dispatch({
+      source: "linejs-app-liff-bridge",
+      type: "line-navigate",
+      url: "line://square/createSquare?octid=ref-1",
+    });
+    await flush();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(location.hash).toBe("#/squares/create?octid=ref-1");
+  });
+
+  it("line-navigate dangerous: notice, overlay stays open", async () => {
+    const onClose = vi.fn();
+    const onNotice = vi.fn();
+    const { iframe, dispatch } = await openExtensionLiff("mock-liff-1", {
+      onClose,
+      onNotice,
+    });
+    dispatch({
+      source: "linejs-app-liff-bridge",
+      type: "line-navigate",
+      url: "line://au/q/secret",
+    });
+    await flush();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onNotice).toHaveBeenCalledWith(expect.stringContaining("認証"));
+    expect(iframe()).toBeTruthy();
+  });
+
+  it("openWindow line://: app link handler, no external confirm", async () => {
+    const onClose = vi.fn();
+    const { root, dispatch } = await openExtensionLiff("mock-liff-1", { onClose });
+    const posted = dispatch({
+      source: "linejs-app-liff-bridge",
+      type: "call",
+      apiName: "openWindow",
+      featureToken: "mock-liff-feature-token",
+      callbackId: "cb-open-line",
+      params: { url: "line://nv/chat" },
+    });
+    await flush();
+    expect(root.textContent).not.toContain("外部ページを開こうとしています");
+    expect(JSON.stringify(posted)).not.toContain("NOT_SUPPORTED");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(location.hash).toBe("#/chats");
   });
 });

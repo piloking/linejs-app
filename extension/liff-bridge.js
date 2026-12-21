@@ -26,10 +26,17 @@
 // messages (message/v3/share, shareTargetPicker) are held for explicit
 // user confirmation in the parent before they proceed.
 // liff:// navigations (a LIFF app restarting itself, e.g. SquareMain
-// navigating to liff://app/<own id>?feature_token=...) cannot resolve
-// inside the iframe, so they are intercepted below and relayed to the
-// parent as {type:"liff-navigate", url}; the parent re-issues the view
-// and re-displays. Non-liff:// navigation passes through untouched.
+// navigating to liff://app/<own id>?feature_token=...) and line://
+// navigations (e.g. line://square/createSquare?octid=...) cannot
+// resolve inside the iframe, so they are intercepted below and
+// relayed to the parent as {type:"liff-navigate"|"line-navigate",
+// url}; the parent re-issues/re-displays LIFF launches and runs
+// line:// through the app link handler (src/ui/links.ts), closing
+// the overlay for in-app routes. Other navigation passes through
+// untouched. This interception needs the extension bridge
+// (MAIN-world injection); the web/bookmarklet forms cannot inject
+// into the cross-origin LIFF iframe, so in-page line:// / liff://
+// navigations are not captured there.
 // One SDK API does not use _liff.postMessage at all: getAppLanguage()
 // on iOS (Line >= 14.11, isInClient) synchronously calls
 // window.prompt("LIFF:GET_APP_LANGUAGE") and uses the return value as
@@ -161,29 +168,36 @@
     return originalFetch(input, init);
   };
 
-  // ---- liff:// navigation interception -------------------------------
+  // ---- liff:// / line:// navigation interception --------------------
   // Every hook is best-effort and isolated in try/catch: a hook that
   // the platform forbids must not break the bridge or the page.
   // Chrome makes every Location member (href setter, assign, replace)
   // an own, non-configurable property, so those hooks below normally
   // fail there; the Navigation API listener is the capture path that
   // actually fires for location.* navigations in Chrome (verified in
-  // headless Chromium: navigate fires with the full liff://
+  // headless Chromium: navigate fires with the full liff:// / line://
   // destination and preventDefault stops it). The click/open/form/
   // location hooks cover browsers without the Navigation API, and
   // each prevented navigation fires only one of the paths.
   const isLiffUrl = (value) =>
     typeof value === "string" && /^liff:\/\//i.test(value.trim());
+  const isLineUrl = (value) =>
+    typeof value === "string" && /^lineb?:\/\//i.test(value.trim());
+  const isSchemeUrl = (value) => isLiffUrl(value) || isLineUrl(value);
   const relayLiffNavigate = (url) => {
-    postToHost({ type: "liff-navigate", url: String(url).trim() });
+    const trimmed = String(url).trim();
+    postToHost({
+      type: isLineUrl(trimmed) ? "line-navigate" : "liff-navigate",
+      url: trimmed,
+    });
   };
 
   // Navigation API: location.href/assign/replace, anchor and form
-  // navigations to liff:// all surface here with the destination URL.
+  // navigations to liff:// / line:// all surface here with the destination URL.
   try {
     window.navigation?.addEventListener("navigate", (event) => {
       const url = event.destination?.url;
-      if (!isLiffUrl(url)) return;
+      if (!isSchemeUrl(url)) return;
       event.preventDefault();
       relayLiffNavigate(url);
     });
@@ -194,18 +208,18 @@
     document.addEventListener("click", (event) => {
       const anchor = event.target?.closest?.("a[href]");
       const href = anchor?.href ?? anchor?.getAttribute?.("href");
-      if (!isLiffUrl(href)) return;
+      if (!isSchemeUrl(href)) return;
       event.preventDefault();
       event.stopPropagation();
       relayLiffNavigate(href);
     }, true);
   } catch { /* click interception unavailable */ }
 
-  // Form submits whose action (or the submitter's formaction) is liff://.
+  // Form submits whose action (or the submitter's formaction) is liff:// / line://.
   try {
     document.addEventListener("submit", (event) => {
       const action = event.submitter?.formAction || event.target?.action;
-      if (!isLiffUrl(action)) return;
+      if (!isSchemeUrl(action)) return;
       event.preventDefault();
       event.stopPropagation();
       relayLiffNavigate(action);
@@ -215,7 +229,7 @@
   try {
     const originalSubmit = HTMLFormElement.prototype.submit;
     HTMLFormElement.prototype.submit = function () {
-      if (isLiffUrl(this.action)) {
+      if (isSchemeUrl(this.action)) {
         relayLiffNavigate(this.action);
         return;
       }
@@ -223,11 +237,11 @@
     };
   } catch { /* submit() stays native */ }
 
-  // window.open("liff://...")
+  // window.open("liff://..." / "line://...")
   try {
     const originalOpen = window.open.bind(window);
     window.open = (url, ...rest) => {
-      if (isLiffUrl(url == null ? url : String(url))) {
+      if (isSchemeUrl(url == null ? url : String(url))) {
         relayLiffNavigate(String(url));
         return null;
       }
@@ -235,13 +249,13 @@
     };
   } catch { /* window.open stays native */ }
 
-  // location.assign/replace("liff://..."). Own-property override
+  // location.assign/replace("liff://..." / "line://..."). Own-property override
   // first, prototype override as fallback; both may be forbidden.
   for (const method of ["assign", "replace"]) {
     try {
       const original = window.location[method].bind(window.location);
       const hooked = (url) => {
-        if (isLiffUrl(url == null ? url : String(url))) {
+        if (isSchemeUrl(url == null ? url : String(url))) {
           relayLiffNavigate(String(url));
           return;
         }
@@ -263,9 +277,9 @@
     } catch { /* location.<method> stays native */ }
   }
 
-  // location.href = "liff://..." setter. Chrome marks href
+  // location.href = "liff://..." / "line://..." setter. Chrome marks href
   // LegacyUnforgeable, so this normally throws and is skipped; where
-  // it is definable, non-liff values go to the original setter.
+  // it is definable, non-scheme values go to the original setter.
   try {
     const proto = Location.prototype;
     const descriptor = Object.getOwnPropertyDescriptor(proto, "href");
@@ -277,7 +291,7 @@
           return descriptor.get.call(window.location);
         },
         set(value) {
-          if (isLiffUrl(value == null ? value : String(value))) {
+          if (isSchemeUrl(value == null ? value : String(value))) {
             relayLiffNavigate(String(value));
             return;
           }
