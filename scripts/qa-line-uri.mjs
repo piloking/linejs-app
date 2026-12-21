@@ -132,7 +132,8 @@ try {
   check("paste ti/g2 opens native cover with join button",
     await waitFor(async () =>
       page.url().includes("#/squares/cover?ticket=mock-square-ticket-joinable") &&
-      (await page.locator(".square-cover-join-button").count()) > 0, 20000),
+      (await page.locator(".square-cover-join-button").count()) > 0 &&
+      (await page.locator("text=LINEを悪用した詐欺にご注意ください。").count()) === 0, 20000),
     page.url());
   await page.locator(".square-cover-join-button").click();
   await page.waitForSelector(".popup", { timeout: 10000 });
@@ -153,9 +154,9 @@ try {
   await page.waitForSelector(".room-name-button", { timeout: 15000 });
   await page.waitForTimeout(800);
   await page.locator(".room-name-button").first().click();
-  check("group room name opens group cover",
+  check("group room name opens group cover in overlay frame",
     await waitFor(async () =>
-      (await page.locator(".group-cover").count()) > 0 &&
+      (await page.locator(".popup-backdrop .group-cover.modal").count()) > 0 &&
       (await page.locator(".group-cover-name").count()) > 0 &&
       (await page.locator(".group-cover-action", { hasText: "アルバム" }).count()) > 0));
   await page.locator(".group-cover-action", { hasText: /^トーク$/ }).click();

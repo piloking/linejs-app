@@ -1,4 +1,7 @@
-// Group room-name cover (official group profile screen form):
+// Group room-name cover (official group profile screen form),
+// shown in the same overlay frame as the Square cover and the
+// user profile modal (popup-backdrop + modal, backdrop click /
+// Esc closes; not a full-screen page):
 // background image when known, otherwise the default teal
 // gradient; centered circular icon + group name with edit pencil;
 // overlapping member icons + member-count button; bottom
@@ -72,14 +75,16 @@ export function GroupCoverOverlay({ backend, chat, members, onClose, onMembers, 
   };
 
   return (
+    <div class="popup-backdrop modal-wrap" onClick={onClose}>
     <div
-      class="group-cover"
+      class="group-cover modal"
       role="dialog"
       aria-modal="true"
       aria-label={`${chat.name}のプロフィール`}
       style={chat.backgroundUrl
         ? `background-image:url(${JSON.stringify(chat.backgroundUrl)})`
         : undefined}
+      onClick={(e) => e.stopPropagation()}
     >
       <div class="group-cover-top">
         <button
@@ -187,6 +192,7 @@ export function GroupCoverOverlay({ backend, chat, members, onClose, onMembers, 
           </button>
         )}
       </div>
+    </div>
     </div>
   );
 }
