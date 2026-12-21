@@ -211,6 +211,7 @@ export class MockBackend implements LineBackend {
       { mid: "c-group-dev", type: "group", name: "開発チーム", memberCount: 5, unreadCount: 3, muted: true },
       { mid: "c-group-family", type: "group", name: "家族", memberCount: 4, unreadCount: 0 },
       { mid: "c-room-lunch", type: "room", name: "ランチ調整", memberCount: 3, unreadCount: 0 },
+      { mid: "u-official", type: "user", name: "公式アカウント（モック）", unreadCount: 1, isOfficial: true },
     ];
     this.chatPeers.set("c-aoi", ["u-aoi"]);
     this.chatPeers.set(SELF.mid, [SELF.mid]);
@@ -219,10 +220,16 @@ export class MockBackend implements LineBackend {
     this.chatPeers.set("c-group-dev", ["u-ken", "u-misaki", "u-sho", "u-rin"]);
     this.chatPeers.set("c-group-family", ["u-yui", "u-yuma", "u-aoi"]);
     this.chatPeers.set("c-room-lunch", ["u-ken", "u-aoi"]);
+    this.chatPeers.set("u-official", ["u-official"]);
 
     const seed = (chatMid: string, list: SeedMessage[]) => {
       this.messages.set(chatMid, this.makeSeedList(chatMid, list, now));
     };
+    seed("u-official", [
+      { fromMid: "u-official", text: "公式アカウントへようこそ（モック）", minutesAgo: 2880 },
+      { fromMid: "u-official", text: "新着情報があります（モック）", minutesAgo: 1440 },
+      { fromMid: "u-official", text: "公式アカウントからのお知らせ（モック）", minutesAgo: 30 },
+    ]);
     seed("c-aoi", [
       { fromMid: "u-aoi", text: "おはよう！今日の予定どうする？", minutesAgo: 180, e2eeState: "decrypted" },
       { fromMid: SELF.mid, text: "昼からなら空いてるよ", minutesAgo: 175, e2eeState: "decrypted", readByCount: 1 },
@@ -425,7 +432,7 @@ export class MockBackend implements LineBackend {
     ];
     this.squareChats = [
       { mid: "m-hobby-talk", squareMid: "s-hobby", name: "雑談", unreadCount: 2, pictureUrl: "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='104' height='104'%3E%3Crect width='104' height='104' fill='%23f59e0b'/%3E%3Ctext x='52' y='66' font-size='44' text-anchor='middle' fill='white'%3E雑%3C/text%3E%3C/svg%3E" },
-      { mid: "m-hobby-photo", squareMid: "s-hobby", name: "写真共有", unreadCount: 0 },
+      { mid: "m-hobby-photo", squareMid: "s-hobby", name: "写真共有", unreadCount: 0, memberCount: 42, muted: true },
       { mid: "t-dev-qa", squareMid: "s-dev", name: "質問部屋", unreadCount: 2 },
     ];
     const byMid = (mid: string) => FRIENDS.find((f) => f.mid === mid)!;
@@ -530,6 +537,39 @@ export class MockBackend implements LineBackend {
         likedByMe: false,
         comments: [],
         hasMedia: true,
+      },
+    );
+    seedNote(
+      { kind: "group", chatMid: "c-group-dev" },
+      {
+        text: "参考リンク https://example.com/article",
+        authorMid: "u-misaki",
+        authorName: nameOf("u-misaki"),
+        createdAt: now - 2 * 60 * 60_000,
+        updatedAt: now - 2 * 60 * 60_000,
+        likeCount: 0,
+        likedByMe: false,
+        comments: [],
+        linkPreview: {
+          url: "https://example.com/article",
+          title: "Example Page Title",
+          description: "Example description text for the linked page.",
+          siteName: "example.com",
+        },
+      },
+    );
+    seedNote(
+      { kind: "group", chatMid: "c-group-dev" },
+      {
+        // Long unbroken first line: list-card overflow QA.
+        text: `${"LongUnbrokenTitle".repeat(12)}\n本文です。`,
+        authorMid: "u-ken",
+        authorName: nameOf("u-ken"),
+        createdAt: now - 1 * 60 * 60_000,
+        updatedAt: now - 1 * 60 * 60_000,
+        likeCount: 0,
+        likedByMe: false,
+        comments: [],
       },
     );
     seedNote(
@@ -668,6 +708,7 @@ export class MockBackend implements LineBackend {
     this.requireReady();
     return clone(
       [...this.chats]
+        .filter((c) => !c.hidden)
         .map((c) => ({ ...c, name: chatDisplayName(c.mid, SELF.mid, c.name) }))
         .sort(compareChatsByUnread),
     );

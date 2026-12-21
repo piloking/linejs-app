@@ -13,7 +13,7 @@ import type {
   UserDto,
 } from "../backend/types";
 import type { UiSettings } from "../state/settings";
-import { Avatar, EmptyState, ErrorBox, ListNotice, RowContextMenu, SearchBox, Spinner, UnreadBadge, copyText, type ContextMenuItem } from "./components";
+import { Avatar, EmptyState, ErrorBox, ListNotice, RowContextMenu, SearchBox, Spinner, UnreadBadge, type ContextMenuItem } from "./components";
 import { formatListTime, tt } from "./format";
 import {
   chatLastMessageAt,
@@ -43,10 +43,6 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [notice, setNotice] = useState("");
-  const copyMid = (mid: string) => {
-    void copyText(mid).then((ok) =>
-      setNotice(ok ? `midをコピーしました: ${mid}` : `コピーできませんでした。mid: ${mid}`));
-  };
   const openSquareMenu = (e: MouseEvent, square: SquareDto) => {
     e.preventDefault();
     const extButtons = extHost?.buttonsFor("squareMenu") ?? [];
@@ -54,7 +50,6 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
       title: square.name, x: e.clientX, y: e.clientY,
       items: [
         { label: tt("keep.label.open", "開く"), onClick: () => navigate(squarePath(square.mid)) },
-        { label: "midをコピー", onClick: () => copyMid(square.mid) },
         ...(extButtons.length ? [
           { separator: true } as ContextMenuItem,
           ...extButtons.map((b): ContextMenuItem => ({
@@ -94,7 +89,6 @@ export function SquaresList({ squares, squareChats, error, squareMid, activeChat
             kind: "square", chatMid: chat.mid, squareMid: chat.squareMid,
           })),
         } as ContextMenuItem] : []),
-        { label: "midをコピー", onClick: () => copyMid(chat.mid) },
         ...(extButtons.length ? [
           { separator: true } as ContextMenuItem,
           ...extButtons.map((b): ContextMenuItem => ({

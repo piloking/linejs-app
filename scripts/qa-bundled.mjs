@@ -715,6 +715,54 @@ try {
   });
   await closePanel("mid-tools");
 
+  // Disable: buttons/menus must disappear (incl. built-in duplicates),
+  // stay gone after reload, and return on re-enable.
+  await attempt("mid-tools", "disable hides midコピー everywhere + reload", async () => {
+    await page.evaluate(async () => {
+      await window.__lineextHost.setEnabled("mid-tools", false);
+      await window.__lineextHost.setEnabled("raw-thrift", false);
+    });
+    await sleep(300);
+    const locs = ["friendMenu", "messageMenu", "chatHeader", "userMenu", "chatListItem", "squareMenu", "squareChatMenu"];
+    const btns = await page.evaluate((ls) =>
+      ls.flatMap((l) => window.__lineextHost.buttonsFor(l).map((b) => `${l}:${b.extId}`)), locs);
+    assert(!btns.some((b) => b.includes("mid-tools") || b.includes("raw-thrift")),
+      `buttons after disable: ${btns.join(",")}`);
+    await gotoHash("#/friends", ".friendlist-item");
+    const menu = await rightClickMenu(page.locator('.friendlist-item[data-mid="u-ken"]').first(), ".list-menu-overlay");
+    assert(!menu.includes("midコピー") && !menu.includes("midをコピー"), `friend menu: ${menu.replace(/\n/g, "|")}`);
+    await page.keyboard.press("Escape");
+    await gotoHash("#/chats", ".chat-row");
+    const chatMenu = await rightClickMenu(page.locator('.chat-row[data-mid="c-group-dev"]').first(), ".list-menu-overlay");
+    assert(!chatMenu.includes("midコピー") && !chatMenu.includes("midをコピー") && !chatMenu.includes("生データ"),
+      `chat menu: ${chatMenu.replace(/\n/g, "|")}`);
+    await page.keyboard.press("Escape");
+    await page.reload();
+    await login();
+    await gotoHash("#/chats", ".chat-row");
+    await sleep(800);
+    const afterReload = await page.evaluate((ls) =>
+      ls.flatMap((l) => window.__lineextHost.buttonsFor(l).map((b) => `${l}:${b.extId}`)), locs);
+    assert(!afterReload.some((b) => b.includes("mid-tools") || b.includes("raw-thrift")),
+      `buttons after reload: ${afterReload.join(",")}`);
+    const enabled = await page.evaluate(() =>
+      window.__lineextHost.records().filter((r) => ["mid-tools", "raw-thrift"].includes(r.id)).map((r) => r.enabled));
+    assert(enabled.every((e) => e === false), `enabled persisted: ${enabled}`);
+    return "disabled buttons gone, persisted across reload";
+  });
+  await attempt("mid-tools", "re-enable restores midコピー", async () => {
+    await page.evaluate(async () => {
+      await window.__lineextHost.setEnabled("mid-tools", true);
+      await window.__lineextHost.setEnabled("raw-thrift", true);
+    });
+    await sleep(800);
+    await gotoHash("#/friends", ".friendlist-item");
+    const menu = await rightClickMenu(page.locator('.friendlist-item[data-mid="u-ken"]').first(), ".list-menu-overlay");
+    assert(menu.includes("midコピー"), `friend menu: ${menu.replace(/\n/g, "|")}`);
+    await page.keyboard.press("Escape");
+    return "re-enabled";
+  });
+
   const finalToasts = await page.evaluate(() => window.__qaToasts ?? []).catch(() => []);
   record("app", "no 応答しません toast in final session",
     !finalToasts.some((t) => t.includes("応答しません")), JSON.stringify(finalToasts));

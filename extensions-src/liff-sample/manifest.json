@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "liff-sample",
   "name": "LIFFトークン サンプル",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "liff.token権限とカスタムタブ（ui.customTab）のサンプル。manifest宣言のliffId/スコープ内でトークン+context JSONを要求します",
   "author": "piloking",
   "ui": {

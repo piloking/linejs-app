@@ -39,6 +39,7 @@ import {
 import { Avatar, PopupShell } from "./components";
 import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay, tt } from "./format";
 import { Icon } from "./icons";
+import { ReactionImage } from "./reactions";
 
 interface CachedMedia {
   promise: Promise<{ blob: Blob; url: string }>;
@@ -869,7 +870,7 @@ export function MediaViewer({ backend, items, index, obsEnabled, nameOf, onClose
               <span key={reaction} class="reaction-chip">
                 {count.paid
                   ? <img class="paid-reaction-img" src={count.paid.imageUrl} alt="LINE絵文字リアクション" referrerPolicy="no-referrer" />
-                  : reaction}
+                  : <ReactionImage emoji={reaction} />}
                 {count.count > 1 ? ` ${count.count}` : ""}
               </span>
             ))}

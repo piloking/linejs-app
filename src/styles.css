@@ -272,17 +272,22 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .notes-page { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--bg-sub); }
 .notes-header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--bg); border-bottom: 1px solid var(--border); }
 .notes-body { flex: 1; overflow-y: auto; padding: 18px; min-height: 0; }
-.note-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; max-width: 960px; margin: 0 auto; }
-.note-card { display: flex; flex-direction: column; gap: 8px; text-align: left; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+.note-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 14px; max-width: 960px; margin: 0 auto; }
+.note-card { display: flex; flex-direction: column; gap: 8px; text-align: left; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 16px; min-width: 0; overflow: hidden; }
 .note-card:hover { border-color: var(--green); }
-.note-card-title { font-weight: 700; font-size: 15px; }
-.note-card-body { color: var(--muted); line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+.note-card-title { font-weight: 700; font-size: 15px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-link-preview { display: flex; flex-direction: column; gap: 4px; min-width: 0; border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 4px 0; background: var(--bg-sub); color: inherit; text-decoration: none; overflow: hidden; }
+a.note-link-preview:hover { border-color: var(--green); }
+.note-link-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-link-desc { color: var(--muted); font-size: 13px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.note-link-host { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-card-body { color: var(--muted); line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .note-card-meta { color: var(--muted); font-size: 12px; }
-.note-detail, .note-form { max-width: 760px; margin: 0 auto; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 22px; }
+.note-detail, .note-form { max-width: 760px; margin: 0 auto; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 22px; min-width: 0; overflow: hidden; }
 .note-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .note-author-button { display: inline-flex; align-items: center; gap: 8px; padding: 0; }
 .note-author-name { padding: 0; font-weight: 600; }
-.note-body-text { white-space: pre-wrap; word-break: break-word; line-height: 1.7; margin: 16px 0; }
+.note-body-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; margin: 16px 0; }
 .note-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 14px; }
 .note-liked { border-color: var(--green); color: var(--green-dark); font-weight: 700; }
 .note-delete { color: var(--danger); }
@@ -290,7 +295,7 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .note-comments h3 { margin: 0 0 12px; font-size: 15px; }
 .note-comment { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .note-comment-main { flex: 1; min-width: 0; }
-.note-comment-text { white-space: pre-wrap; word-break: break-word; line-height: 1.55; margin-top: 3px; }
+.note-comment-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; margin-top: 3px; }
 .note-comment-form { display: flex; gap: 8px; margin-top: 14px; }
 .note-comment-form input { flex: 1; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); min-width: 0; }
 .note-comment-form input:focus { outline: 2px solid var(--green); outline-offset: -1px; }
@@ -484,9 +489,24 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 }
 .mention-complete button:hover, .mention-complete button.active { background: var(--active-bg); }
 
-/* Sticker / emoji picker (package tabs) */
-.picker { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; max-height: 300px; }
-.picker-tabs { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 2px; }
+/* Sticker / emoji picker (package tabs).
+   Height allocation: the picker has a definite height and never
+   scrolls as a whole (overflow hidden overrides the legacy
+   overflow-y:auto above); the tab row / search / add form are
+   flex:none so they can never be squeezed or clipped, and the grid
+   takes the remainder (flex:1, min-height:0) and scrolls internally.
+   Before this, .picker-tabs had overflow-x:auto, which makes its
+   automatic minimum height 0 as a flex item, so a tall grid shrank
+   the tab row until it was cut off. */
+.picker {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;
+  height: min(340px, 48dvh); max-height: min(340px, 48dvh);
+  overflow: hidden; flex: none;
+}
+.picker-tabs {
+  display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden;
+  padding-bottom: 2px; flex: none; min-height: 38px;
+}
 .picker-tabs button {
   flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13px;
   color: var(--muted); border: 1px solid var(--border); min-height: 36px;
@@ -494,14 +514,19 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .picker-tabs button.active { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
 .picker-search {
   padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--bg-sub); width: 100%;
+  background: var(--bg-sub); width: 100%; flex: none;
 }
 .picker-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
-  gap: 6px; overflow-y: auto; min-height: 0;
+  gap: 6px; overflow-y: auto; flex: 1 1 auto; min-height: 0;
+  align-content: start; overscroll-behavior: contain;
 }
 .picker-grid-sticker { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); }
-.picker-empty { grid-column: 1 / -1; text-align: center; padding: 16px 0; font-size: 13px; }
+.picker-empty { grid-column: 1 / -1; text-align: center; padding: 16px 0; font-size: 13px; flex: none; }
+/* Row-virtualized picker grid (VirtualPickerGrid in Picker.tsx):
+   the container is the scrollport, rows are fixed-height grids. */
+.picker-virtual { display: block; overflow-y: auto; overflow-x: hidden; min-height: 0; overscroll-behavior: contain; }
+.picker-virtual-row { display: grid; align-content: start; }
 .sticker-cell-wrap { position: relative; display: block; }
 .sticker-cell { width: 100%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: var(--radius-lg); }
 .sticker-cell:hover { background: var(--active-bg); }
@@ -515,7 +540,7 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .emoji-cell { font-size: 24px; min-height: 44px; border-radius: var(--radius-lg); }
 .emoji-cell:hover { background: var(--active-bg); }
 .line-emoji-cell img { width: 32px; height: 32px; }
-.picker-add { display: flex; gap: 8px; }
+.picker-add { display: flex; gap: 8px; flex: none; }
 .picker-add input {
   flex: 1; padding: 8px 12px; border: 1px solid var(--border);
   border-radius: var(--radius); background: var(--bg);
@@ -947,11 +972,29 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .debug-log-source { flex: none; color: var(--muted-strong); }
 .debug-log-detail { color: var(--muted); }
 .paid-reaction-img { width: 20px; height: 20px; vertical-align: middle; object-fit: contain; }
-.paid-reaction-picker { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; max-width: 280px; }
+/* Paid-reaction picker: virtualized grid (VirtualPickerGrid) with a
+   capped scrollport height — 4 rows of 44px + padding — instead of
+   growing with every owned package inside the menu. */
+.paid-reaction-picker {
+  padding: 6px; width: 100%; max-width: 100%;
+  height: min(188px, 32dvh); max-height: min(188px, 32dvh);
+}
+.paid-reaction-picker.paid-reaction-empty { height: auto; max-height: none; }
+.paid-reaction-picker .picker-virtual-row { justify-items: center; }
 .paid-reaction-picker button { width: 40px; height: 40px; border-radius: 8px; }
 .paid-reaction-picker button:hover { background: var(--active-bg); }
 .paid-reaction-picker img { width: 32px; height: 32px; object-fit: contain; }
-.picker-combination { display: flex; flex-direction: column; gap: 8px; }
+/* Combination picker keeps its own allocation: canvas/controls never
+   shrink, the sticker grid gets a fixed scrollport, and the whole
+   picker may scroll on short screens (unlike the tab pickers above). */
+.picker-combination {
+  display: flex; flex-direction: column; gap: 8px;
+  height: auto; max-height: min(640px, 85dvh); overflow-y: auto;
+}
+.picker-combination .combination-canvas,
+.picker-combination .combination-controls,
+.picker-combination .combination-actions { flex: none; }
+.picker-combination .picker-grid { flex: none; height: 168px; }
 .combination-canvas {
   position: relative; width: min(370px, 100%); aspect-ratio: 370 / 320;
   margin: 0 auto; background: var(--bg-room); border-radius: var(--radius-lg);
@@ -998,10 +1041,17 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .msg-menu-overlay {
   position: fixed; z-index: 141; margin: 0;
   width: min(280px, calc(100vw - 16px));
-  max-height: min(70dvh, 520px); overflow-y: auto;
+  max-width: calc(100vw - 16px); min-width: 0;
+  max-height: min(70dvh, 520px); overflow-y: auto; overflow-x: hidden;
 }
 .room-header-menu { z-index: 141; max-height: min(70dvh, 520px); overflow-y: auto; }
 .msg-menu-reactions { align-items: center; }
+/* 6 standard reactions + the paid-picker toggle share the menu width
+   equally; fixed 44px buttons overflowed the 280px menu (7*44+gaps). */
+.msg-menu-reactions button {
+  flex: 1 1 0; min-width: 0;
+  display: flex; align-items: center; justify-content: center;
+}
 .msg-menu-more-reactions { font-weight: 700; color: var(--muted-strong); }
 
 @media (max-width: 760px) {
@@ -1013,7 +1063,19 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   /* iOS Safari zooms inputs under 16px; keep 16px there despite
      the APK's 15sp. */
   .composer-input { font-size: 16px; }
-  .msg-menu-overlay { width: min(280px, calc(100vw - 16px)); }
+  /* Wider phone message menu so the reaction row and items are not
+     clipped; placement clamps with the same width (msgMenuWidth in
+     TalkRoom.tsx). Scoped to .msg-menu-message: list menus sharing
+     .msg-menu-overlay keep 280px (their clamp assumes it). min-width
+     from the earlier mobile block must not force the menu wider than
+     the viewport. */
+  .msg-menu-overlay.msg-menu-message {
+    width: min(320px, calc(100vw - 16px));
+    max-width: calc(100vw - 16px);
+    min-width: 0;
+  }
+  .msg-menu-reactions button { min-width: 0; min-height: 44px; padding: 4px 2px; }
+  .paid-reaction-picker { width: 100%; max-width: 100%; }
 }
 
 /* ---- Media UI: official-extension layout (2026-12-21) ----
@@ -1086,7 +1148,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 14px; line-height: 1; pointer-events: none;
 }
-.media-select-checkbox.checked { background: var(--green, #06c755); border-color: #fff; }
+.media-select-checkbox.checked { background: var(--green); border-color: #fff; }
 .media-select-cover {
   position: absolute; inset: 0; z-index: 3; padding: 0;
   background: transparent; border-radius: inherit;
@@ -1181,7 +1243,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 }
 .media-audio-progress-fill {
   position: absolute; left: 0; top: 0; bottom: 0;
-  border-radius: 2px; background: var(--green, #06c755);
+  border-radius: 2px; background: var(--green);
 }
 .media-audio-time { font-size: 11px; color: #777; line-height: 1; white-space: nowrap; }
 .media-audio-element { display: none; }
@@ -1473,3 +1535,57 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   background: transparent; border: 0; padding: 2px; cursor: pointer;
   display: flex;
 }
+
+/* Chat-list category tabs (すべて/友だち/グループ/公式アカウント/
+   オープンチャット) above the sort switch. Tabs never shrink; the row
+   scrolls horizontally on narrow screens. */
+.chat-category-tabs {
+  display: flex; gap: 2px; padding: 0 12px; margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-soft);
+  overflow-x: auto; scrollbar-width: none;
+}
+.chat-category-tabs::-webkit-scrollbar { display: none; }
+.chat-category-tabs button {
+  position: relative; flex: none; white-space: nowrap;
+  padding: 8px 10px; font-size: 14px; color: var(--muted);
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.chat-category-tabs button.active {
+  color: var(--text); font-weight: 700; border-bottom-color: var(--text);
+}
+.chat-category-tabs .category-unread-dot {
+  position: absolute; top: 5px; right: 2px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--green);
+}
+
+/* Standard reaction images (official icon_100N_32x32.svg, reactions.tsx). */
+.reaction-img { width: 20px; height: 20px; vertical-align: middle; object-fit: contain; }
+.reaction-chip .reaction-img { width: 18px; height: 18px; }
+.msg-menu-reactions button .reaction-img { width: 28px; height: 28px; display: block; }
+.msg-menu-reactions button.reaction-selected { background: var(--active-bg); box-shadow: inset 0 0 0 2px var(--green); }
+
+/* Composer contenteditable (LINE emoji render as inline images).
+   No font-size here: the existing .composer-input cascade (15px
+   desktop, 16px under the mobile breakpoints) must keep winning. */
+.composer-input[contenteditable] {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-y: auto;
+  min-height: calc(1.5em + 16px);
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.composer-input[contenteditable][data-empty="true"]::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  pointer-events: none;
+}
+.composer-line-emoji {
+  /* .line-emoji-img already sizes it 22px; keep it on the text line
+     and selectable/deletable as one unit. */
+  vertical-align: -5px;
+  user-select: all;
+}
+
+.picker-grid-virtual { flex: 1 1 auto; }

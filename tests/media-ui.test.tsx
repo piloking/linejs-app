@@ -205,7 +205,9 @@ describe("media viewer", () => {
     expect(viewer?.querySelector(".media-info-name")?.textContent).toContain("相手A");
     expect(viewer?.querySelector(".media-info-meta")?.textContent).toContain("12:");
     expect(viewer?.querySelectorAll(".media-gallery .media-thumb")).toHaveLength(2);
-    expect(viewer?.querySelector(".media-viewer-reactions")?.textContent).toContain("❤️ 2");
+    const chip = viewer?.querySelector(".media-viewer-reactions .reaction-chip");
+    expect(chip?.querySelector("img.reaction-img")?.getAttribute("data-reaction-type")).toBe("LOVE");
+    expect(chip?.textContent).toContain("2");
     expect(buttonsByText(viewer!, "ダウンロード")).toHaveLength(1);
     expect((viewer?.querySelector(".button-prev") as HTMLButtonElement).disabled).toBe(true);
     (viewer?.querySelector(".button-next") as HTMLButtonElement).click();

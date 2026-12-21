@@ -94,6 +94,7 @@ import {
   CacheDb,
   deserializeRaw,
   isStale,
+  jitteredDetailFetchedAt,
   type ChatRecord,
   type ContactRecord,
   type SquareChatRecord,
@@ -106,8 +107,21 @@ import { logEvent } from "../../debug/log";
 const AUTH_TOKEN_KEY = "authToken";
 const PAGE_SIZE = 50;
 const RAW_CACHE_LIMIT = 500;
-/** Lazy detail refresh TTLs (design 3.2). */
-const CHAT_DETAIL_TTL_MS = 60 * 60 * 1000;
+/**
+ * Chat-detail refresh (name/picture/pin/mute/memberCount).
+ *
+ * Primary path is event-driven (2026-12-21, CHAT-DETAIL-EVENTS.md):
+ * Talk UPDATE_CHAT/NOTIFIED_UPDATE_CHAT (121/122) and friends force
+ * a re-fetch of just that chat; Square detail arrives in the event
+ * payloads. The TTL below is only a safety net for changes missed
+ * while PUSH was down, so it is long (24h), batched (100 chats per
+ * getChats, like bootstrap) and jittered (detailFetchedAt backdated
+ * by a per-mid hash over 6h) -- the old 1h TTL with one getChats
+ * per stale chat burst on simultaneous expiry after bootstrap.
+ */
+export const CHAT_DETAIL_TTL_MS = 24 * 60 * 60 * 1000;
+export const CHAT_DETAIL_JITTER_MS = 6 * 60 * 60 * 1000;
+export const CHAT_DETAIL_BATCH_SIZE = 100;
 const CONTACT_TTL_MS = 24 * 60 * 60 * 1000;
 
 const isSquareChatMid = (mid: string): boolean => mid.startsWith("m") || mid.startsWith("t");
@@ -178,8 +192,19 @@ export class LinejsBackend implements LineBackend {
   /** Account the DB bootstrap was verified for this session. */
   #dbOwnerMid = "";
   #talkBootstrapInFlight: Promise<void> | null = null;
-  /** Lazy single-chat/contact detail refresh dedupe (TTL, design 3.2). */
+  /** Lazy single-contact detail refresh dedupe (TTL, design 3.2). */
   #detailRefreshInFlight = new Set<string>();
+  /**
+   * Chat-detail refresh queue: chatMid -> force flag. Event-driven
+   * refreshes force (no TTL gate); TTL safety-net refreshes do not.
+   * A force request for a chat already queued/in flight upgrades it
+   * and re-runs after the current pass, so an event landing during
+   * a fetch is not lost.
+   */
+  #chatDetailQueue = new Map<string, boolean>();
+  #chatDetailWorkerRunning = false;
+  /** SquareChat icon force-refresh (event 31) dedupe. */
+  #squareIconRefreshInFlight = new Set<string>();
   /**
    * Square bot (v…) profile/membership resolution (square-bot.ts).
    * The vendored linejs predates BaseClient.squareBot, so it is
@@ -772,7 +797,7 @@ export class LinejsBackend implements LineBackend {
               }
             : undefined,
           updatedAt: now,
-          detailFetchedAt: now,
+          detailFetchedAt: jitteredDetailFetchedAt(raw.chatMid, now, CHAT_DETAIL_JITTER_MS),
         });
         if (memberMids) await db.putMembers(raw.chatMid, memberMids);
       }
@@ -803,6 +828,7 @@ export class LinejsBackend implements LineBackend {
           type: "user",
           name: chatDisplayName(mid, base.profile?.mid, user?.displayName ?? ""),
           pictureUrl: user?.pictureUrl,
+          isOfficial: user?.isOfficial,
           unreadCount: toNumber(box?.unreadCount) ?? 0,
           ...summary,
           lastDeliveredMessageId: box?.lastDeliveredMessageId
@@ -812,7 +838,7 @@ export class LinejsBackend implements LineBackend {
               }
             : undefined,
           updatedAt: now,
-          detailFetchedAt: now,
+          detailFetchedAt: jitteredDetailFetchedAt(mid, now, CHAT_DETAIL_JITTER_MS),
         });
       }
     }
@@ -890,6 +916,11 @@ export class LinejsBackend implements LineBackend {
     });
     if (result.inserted) {
       const chat = await db.getChat(chatMid);
+      // A new message unhides a hidden/removed chat (the record and
+      // its mute setting were kept, see SEND_CHAT_HIDDEN/REMOVED).
+      if (chat?.hidden) {
+        await db.putChat({ ...chat, hidden: undefined, updatedAt: Date.now() });
+      }
       if (chat && (!chat.name || chat.detailFetchedAt === undefined)) {
         this.#scheduleChatDetailRefresh([chatMid]);
       }
@@ -912,50 +943,116 @@ export class LinejsBackend implements LineBackend {
   }
 
   /**
-   * Lazy single-chat detail refresh for fields events cannot carry
-   * (pin / mute / name / picture / member count; design 3.2, TTL
-   * 1h). Background, deduped, small batches; emits chat-updated
-   * when the record changed. Never a full-list refetch, and never
-   * getMessageBoxes (unread is not corrected from boxes).
+   * Queue chat-detail refreshes (pin / mute / name / picture /
+   * member count). `force` is the event-driven path: Talk detail
+   * operations (121/122 etc.) carry no new values, only the chatMid,
+   * so that one chat is re-fetched unconditionally, exactly like
+   * the APK. Without force this is the TTL safety net and fresh
+   * records are skipped. Either way requests are batched: groups /
+   * rooms go through getChats 100 at a time, 1:1 chats through
+   * getContacts + getNotificationSettings 100 at a time -- never
+   * one request per chat, never getMessageBoxes (unread is not
+   * corrected from boxes). Emits chat-updated per chat whose
+   * displayed detail actually changed.
    */
-  #scheduleChatDetailRefresh(chatMids: string[]): void {
-    const pending = chatMids.filter(
-      (mid) => !this.#detailRefreshInFlight.has(mid),
-    );
-    if (!pending.length) return;
-    for (const mid of pending) this.#detailRefreshInFlight.add(mid);
+  #scheduleChatDetailRefresh(
+    chatMids: string[],
+    options?: { force?: boolean },
+  ): void {
+    for (const mid of chatMids) {
+      if (!mid) continue;
+      const queued = this.#chatDetailQueue.get(mid);
+      this.#chatDetailQueue.set(mid, Boolean(queued || options?.force));
+    }
+    if (this.#chatDetailWorkerRunning || !this.#chatDetailQueue.size) return;
+    this.#chatDetailWorkerRunning = true;
     void (async () => {
       try {
-        for (let i = 0; i < pending.length; i += 4) {
-          await Promise.all(
-            pending.slice(i, i + 4).map((mid) =>
-              this.#refreshChatDetail(mid).catch(() => {}),
-            ),
-          );
+        while (this.#chatDetailQueue.size) {
+          const batch = [...this.#chatDetailQueue.entries()];
+          this.#chatDetailQueue.clear();
+          await this.#refreshChatDetails(batch).catch(() => {});
         }
       } finally {
-        for (const mid of pending) this.#detailRefreshInFlight.delete(mid);
+        this.#chatDetailWorkerRunning = false;
       }
     })();
   }
 
-  async #refreshChatDetail(chatMid: string): Promise<void> {
+  /** One queue drain: TTL-gate, split group/room vs 1:1, batch-fetch. */
+  async #refreshChatDetails(
+    entries: [string, boolean][],
+  ): Promise<void> {
     const base = this.#base;
     if (!base?.authToken) return;
     const db = await this.#cacheDb();
-    const prev = await db.getChat(chatMid);
-    if (prev && !isStale(prev.detailFetchedAt, CHAT_DETAIL_TTL_MS)) return;
+    const groupMids: string[] = [];
+    const userMids: string[] = [];
+    for (const [mid, force] of entries) {
+      if (!force) {
+        const prev = await db.getChat(mid);
+        if (prev && !isStale(prev.detailFetchedAt, CHAT_DETAIL_TTL_MS)) {
+          continue;
+        }
+      }
+      if (mid.startsWith("c") || mid.startsWith("r")) groupMids.push(mid);
+      else if (mid.startsWith("u")) userMids.push(mid);
+    }
+    for (let i = 0; i < groupMids.length; i += CHAT_DETAIL_BATCH_SIZE) {
+      await this.#refreshGroupDetails(
+        db,
+        groupMids.slice(i, i + CHAT_DETAIL_BATCH_SIZE),
+      ).catch(() => {});
+    }
+    for (let i = 0; i < userMids.length; i += CHAT_DETAIL_BATCH_SIZE) {
+      await this.#refreshUserChatDetails(
+        db,
+        userMids.slice(i, i + CHAT_DETAIL_BATCH_SIZE),
+      ).catch(() => {});
+    }
+  }
+
+  /**
+   * getChats for up to CHAT_DETAIL_BATCH_SIZE group/room chats.
+   * withInvitees so invitee rows stay in sync with membership.
+   * A chat the server no longer returns (left/kicked meanwhile) is
+   * left as-is; the membership operations remove it explicitly.
+   */
+  async #refreshGroupDetails(db: CacheDb, chatMids: string[]): Promise<void> {
+    const base = this.#base;
+    if (!base?.authToken || !chatMids.length) return;
+    const { chats: rawChats } = await base.talk.getChats({
+      chatMids,
+      withInvitees: true,
+      withMembers: true,
+    });
     const now = Date.now();
-    if (chatMid.startsWith("c") || chatMid.startsWith("r")) {
-      const { chats: rawChats } = await base.talk.getChats({
-        chatMids: [chatMid],
-        withInvitees: false,
-        withMembers: true,
-      });
-      const raw = rawChats?.[0];
-      if (!raw) return;
+    const returned = new Set(
+      (rawChats ?? []).map((raw: LINETypes.Chat) => raw.chatMid),
+    );
+    for (const chatMid of chatMids) {
+      if (returned.has(chatMid)) continue;
+      // The server answered without this chat (left/kicked while
+      // offline): stamp the record so the TTL net does not refetch
+      // it on every list load. Membership ops remove it explicitly;
+      // a later detail event still force-refreshes.
+      await db.updateChat(chatMid, (chat) => ({
+        ...chat,
+        detailFetchedAt: jitteredDetailFetchedAt(
+          chatMid,
+          now,
+          CHAT_DETAIL_JITTER_MS,
+        ),
+      }));
+    }
+    for (const raw of rawChats ?? []) {
+      const chatMid = raw.chatMid;
+      const prev = await db.getChat(chatMid);
       const memberMids = raw.extra?.groupExtra?.memberMids
         ? Object.keys(raw.extra.groupExtra.memberMids)
+        : undefined;
+      const inviteeMids = raw.extra?.groupExtra?.inviteeMids
+        ? Object.keys(raw.extra.groupExtra.inviteeMids)
         : undefined;
       const baseRecord: ChatRecord = prev ?? {
         mid: chatMid,
@@ -964,7 +1061,7 @@ export class LinejsBackend implements LineBackend {
         unreadCount: 0,
         updatedAt: now,
       };
-      await db.putChat({
+      const next: ChatRecord = {
         ...baseRecord,
         name: raw.chatName ?? baseRecord.name,
         pictureUrl: pictureUrl(raw.picturePath) ?? baseRecord.pictureUrl,
@@ -972,18 +1069,54 @@ export class LinejsBackend implements LineBackend {
         pinned: (toNumber(raw.favoriteTimestamp) ?? 0) > 0 || undefined,
         muted: raw.notificationDisabled || undefined,
         updatedAt: now,
-        detailFetchedAt: now,
-      });
+        detailFetchedAt: jitteredDetailFetchedAt(
+          chatMid,
+          now,
+          CHAT_DETAIL_JITTER_MS,
+        ),
+      };
+      await db.putChat(next);
       if (memberMids) await db.putMembers(chatMid, memberMids);
-    } else {
-      const contact = (await this.#fetchContacts([chatMid])).get(chatMid);
-      if (!contact) return;
-      const existing = await db.getContact(chatMid);
-      await db.putContact({
-        ...contact,
-        isFriend: existing?.isFriend ?? contact.isFriend,
-        updatedAt: now,
-      });
+      if (inviteeMids) await db.putInvitees(chatMid, inviteeMids);
+      if (!prev || chatDetailChanged(prev, next)) {
+        this.#emit({ type: "chat-updated", chatMid });
+      }
+    }
+  }
+
+  /**
+   * 1:1 chat detail: name/picture/pin from the contact
+   * (displayNameOverridden / favoriteTime -- getContacts, because
+   * the V3 contact shape carries neither) and mute from
+   * getNotificationSettings. Both batched like getChats.
+   */
+  async #refreshUserChatDetails(
+    db: CacheDb,
+    chatMids: string[],
+  ): Promise<void> {
+    const base = this.#base;
+    if (!base?.authToken || !chatMids.length) return;
+    const [contacts, settings] = await Promise.all([
+      base.talk
+        .getContacts({ mids: chatMids })
+        .catch(() => [] as LINETypes.Contact[]),
+      base.talk
+        .getNotificationSettings({
+          request: { chatMids, syncReason: "INTERNAL" },
+        })
+        .catch(() => undefined),
+    ]);
+    const contactByMid = new Map(
+      (contacts as LINETypes.Contact[]).map((c) => [c.mid, c] as const),
+    );
+    const now = Date.now();
+    for (const chatMid of chatMids) {
+      const contact = contactByMid.get(chatMid);
+      const mute =
+        settings?.notificationSettingEntries?.[chatMid]?.notificationSetting
+          ?.mute;
+      if (!contact && mute === undefined) continue;
+      const prev = await db.getChat(chatMid);
       const baseRecord: ChatRecord = prev ?? {
         mid: chatMid,
         type: "user",
@@ -991,15 +1124,39 @@ export class LinejsBackend implements LineBackend {
         unreadCount: 0,
         updatedAt: now,
       };
-      await db.putChat({
+      let user: UserDto | undefined;
+      if (contact) {
+        user = contactToUserDto(contact, false);
+        const existing = await db.getContact(chatMid);
+        await db.putContact({
+          ...user,
+          isFriend: existing?.isFriend ?? false,
+          updatedAt: now,
+        });
+      }
+      const next: ChatRecord = {
         ...baseRecord,
-        name: chatDisplayName(chatMid, base.profile?.mid, contact.displayName),
-        pictureUrl: contact.pictureUrl ?? baseRecord.pictureUrl,
+        name: user
+          ? chatDisplayName(chatMid, base.profile?.mid, user.displayName)
+          : baseRecord.name,
+        pictureUrl: user?.pictureUrl ?? baseRecord.pictureUrl,
+        isOfficial: user?.isOfficial ?? baseRecord.isOfficial,
+        pinned: contact
+          ? (toNumber(contact.favoriteTime) ?? 0) > 0 || undefined
+          : baseRecord.pinned,
+        muted: mute === undefined ? baseRecord.muted : mute || undefined,
         updatedAt: now,
-        detailFetchedAt: now,
-      });
+        detailFetchedAt: jitteredDetailFetchedAt(
+          chatMid,
+          now,
+          CHAT_DETAIL_JITTER_MS,
+        ),
+      };
+      await db.putChat(next);
+      if (!prev || chatDetailChanged(prev, next)) {
+        this.#emit({ type: "chat-updated", chatMid });
+      }
     }
-    this.#emit({ type: "chat-updated", chatMid });
   }
 
   /**
@@ -1127,18 +1284,27 @@ export class LinejsBackend implements LineBackend {
 
   /**
    * Chat list from the DB, returned immediately (bootstrap first
-   * when there is no DB). Stale detail fields (pin/mute/name/
-   * picture/memberCount, TTL 1h) refresh singly in the background;
-   * unread/last-message come from event differential updates only.
+   * when there is no DB). Detail fields (pin/mute/name/picture/
+   * memberCount) are event-driven; a 24h TTL safety net refreshes
+   * stale ones in the background, batched and jittered. Hidden
+   * chats are excluded. Unread/last-message come from event
+   * differential updates only.
    */
   async listChats(): Promise<ChatDto[]> {
     const db = await this.#ensureDbReady();
     const records = await db.allChats();
+    // TTL safety net only (24h, batched, jittered): detail changes
+    // normally arrive as operations and force-refresh that one chat.
     const stale = records
-      .filter((chat) => isStale(chat.detailFetchedAt, CHAT_DETAIL_TTL_MS))
+      .filter(
+        (chat) => !chat.hidden && isStale(chat.detailFetchedAt, CHAT_DETAIL_TTL_MS),
+      )
       .map((chat) => chat.mid);
     if (stale.length) this.#scheduleChatDetailRefresh(stale);
-    return records.map(chatRecordToDto).sort(compareChatsByUnread);
+    return records
+      .filter((chat) => !chat.hidden)
+      .map(chatRecordToDto)
+      .sort(compareChatsByUnread);
   }
 
   /**
@@ -1890,6 +2056,10 @@ export class LinejsBackend implements LineBackend {
           await this.#onSquareEvent(event);
         } else {
           applySquareEvent(this.#squareSync, event);
+          // Detail payloads (memberCount / mute / rename) fold the
+          // same way; icon-change (31) fetches are live-only, a
+          // replayed 31 is superseded by the following update (12).
+          applySquareDetailEvent(this.#squareSync, event);
           // Bot membership/profile side of the fold (AddBot name is
           // saved immediately; icon fetch runs in the background).
           const botEvent = squareBotEventOf(event);
@@ -2855,32 +3025,225 @@ export class LinejsBackend implements LineBackend {
       return;
     }
     if (type === "NOTIFIED_JOIN_CHAT" || type === "NOTIFIED_LEAVE_CHAT") {
-      // param1 = chatMid, param2 = member mid (best-effort).
+      // param1 = chatMid, param2 = member mid.
       if (operation.param1 && operation.param2) {
         const db = await this.#cacheDb();
-        if (type === "NOTIFIED_JOIN_CHAT") {
+        const joined = type === "NOTIFIED_JOIN_CHAT";
+        const wasMember = await db.hasMember(operation.param1, operation.param2);
+        if (joined) {
           await db.addMember(operation.param1, operation.param2);
+          if (!wasMember) await this.#adjustMemberCount(db, operation.param1, 1);
         } else {
           await db.removeMember(operation.param1, operation.param2);
+          if (wasMember) await this.#adjustMemberCount(db, operation.param1, -1);
         }
-        // Member count / name etc. are not in the payload: refresh
-        // just this chat singly (TTL-gated inside).
+        // Name/picture etc. are not in the payload: TTL-gated
+        // detail refresh as a safety net (memberCount already
+        // adjusted above from the payload itself).
         this.#scheduleChatDetailRefresh([operation.param1]);
         this.#emit({
           type: "member",
           chatMid: operation.param1,
           mid: operation.param2,
-          joined: type === "NOTIFIED_JOIN_CHAT",
+          joined,
         });
         this.#emit({ type: "chat-updated", chatMid: operation.param1 });
       }
+      return;
     }
+    // ---- Chat-detail operations (CHAT-DETAIL-EVENTS.md) ----
+    // Operation payloads carry no new values, only param1=chatMid
+    // (plus target mids for membership ops): detail changes are
+    // applied by re-fetching that one chat, membership changes
+    // directly from the params, like the APK processors.
+    const chatMid = operation.param1;
+    const selfMid = this.#base?.profile?.mid;
+    switch (type) {
+      case "CREATE_CHAT": // 120
+      case "UPDATE_CHAT": // 121: own pin/mute/rename/icon change
+      case "NOTIFIED_UPDATE_CHAT": // 122: someone else's
+      case "ACCEPT_CHAT_INVITATION": // 129: self joined
+      case "UPDATE_ROOM": // 80: room mute etc. (param1 = roomMid)
+        // Force: the event itself is the change signal, no TTL gate.
+        if (chatMid) this.#scheduleChatDetailRefresh([chatMid], { force: true });
+        return;
+      case "NOTIFIED_INVITE_INTO_CHAT": { // 124
+        // param2 = inviter, param3 = invitee mids. Full sync of the
+        // chat (creates the record when self was invited).
+        if (!chatMid) return;
+        const db = await this.#cacheDb();
+        await db.addInvitees(chatMid, parseMidList(operation.param3));
+        this.#scheduleChatDetailRefresh([chatMid], { force: true });
+        return;
+      }
+      case "INVITE_INTO_CHAT": { // 123: self invited others (param2 = invitees)
+        if (!chatMid) return;
+        const db = await this.#cacheDb();
+        await db.addInvitees(chatMid, parseMidList(operation.param2));
+        this.#emit({ type: "chat-updated", chatMid });
+        return;
+      }
+      case "NOTIFIED_ACCEPT_CHAT_INVITATION": { // 130: param2 joined
+        if (!chatMid || !operation.param2) return;
+        const db = await this.#cacheDb();
+        const wasMember = await db.hasMember(chatMid, operation.param2);
+        await db.addMember(chatMid, operation.param2);
+        if (!wasMember) await this.#adjustMemberCount(db, chatMid, 1);
+        this.#emit({
+          type: "member",
+          chatMid,
+          mid: operation.param2,
+          joined: true,
+        });
+        this.#emit({ type: "chat-updated", chatMid });
+        return;
+      }
+      case "CANCEL_CHAT_INVITATION": // 125: targets in param2
+      case "NOTIFIED_CANCEL_CHAT_INVITATION": { // 126: targets in param3
+        if (!chatMid) return;
+        const targets = parseMidList(
+          type === "CANCEL_CHAT_INVITATION" ? operation.param2 : operation.param3,
+        );
+        const db = await this.#cacheDb();
+        if (selfMid && targets.includes(selfMid)) {
+          await db.deleteChatAndMembers(chatMid);
+        } else {
+          await db.removeMembers(chatMid, targets);
+        }
+        this.#emit({ type: "chat-updated", chatMid });
+        return;
+      }
+      case "REJECT_CHAT_INVITATION": // 131: self declined
+      case "DELETE_SELF_FROM_CHAT": { // 127: self left
+        if (!chatMid) return;
+        const db = await this.#cacheDb();
+        await db.deleteChatAndMembers(chatMid);
+        this.#emit({ type: "chat-updated", chatMid });
+        return;
+      }
+      case "NOTIFIED_DELETE_SELF_FROM_CHAT": { // 128: param2 left
+        if (!chatMid || !operation.param2) return;
+        const db = await this.#cacheDb();
+        if (operation.param2 === selfMid) {
+          await db.deleteChatAndMembers(chatMid);
+        } else {
+          const wasMember = await db.hasMember(chatMid, operation.param2);
+          await db.removeMember(chatMid, operation.param2);
+          if (wasMember) await this.#adjustMemberCount(db, chatMid, -1);
+          this.#emit({
+            type: "member",
+            chatMid,
+            mid: operation.param2,
+            joined: false,
+          });
+        }
+        this.#emit({ type: "chat-updated", chatMid });
+        return;
+      }
+      case "DELETE_OTHER_FROM_CHAT": // 132: kicked targets in param2
+      case "NOTIFIED_DELETE_OTHER_FROM_CHAT": { // 133: targets in param3
+        if (!chatMid) return;
+        const targets = parseMidList(
+          type === "DELETE_OTHER_FROM_CHAT" ? operation.param2 : operation.param3,
+        );
+        const db = await this.#cacheDb();
+        if (selfMid && targets.includes(selfMid)) {
+          // Kicked: the chat leaves the joined list (messages kept
+          // locally, as with leaving).
+          await db.deleteChatAndMembers(chatMid);
+        } else {
+          let removed = 0;
+          for (const mid of targets) {
+            if (await db.hasMember(chatMid, mid)) removed++;
+          }
+          await db.removeMembers(chatMid, targets);
+          if (removed) await this.#adjustMemberCount(db, chatMid, -removed);
+          for (const mid of targets) {
+            this.#emit({ type: "member", chatMid, mid, joined: false });
+          }
+        }
+        this.#emit({ type: "chat-updated", chatMid });
+        return;
+      }
+      case "SEND_CHAT_REMOVED": // 41: removed from list, mute kept
+      case "SEND_CHAT_HIDDEN": { // 137: param3 = "1" hidden / "0" shown
+        if (!chatMid) return;
+        const hidden =
+          type === "SEND_CHAT_REMOVED" ? true : operation.param3 === "1";
+        const db = await this.#cacheDb();
+        await db.updateChat(chatMid, (chat) => ({
+          ...chat,
+          hidden: hidden || undefined,
+          updatedAt: Date.now(),
+        }));
+        this.#emit({ type: "chat-updated", chatMid });
+        return;
+      }
+      case "UPDATE_CONTACT": // 49: 1:1 favorite/mute/display name
+        // param1 = contactMid, param2 = attribute mask (unused:
+        // the refresh re-reads name/pin/mute together).
+        if (chatMid) this.#scheduleChatDetailRefresh([chatMid], { force: true });
+        return;
+      case "CHAT_META_SYNC_ALL": // 138: resync every group/room
+        void this.#resyncAllChatMeta();
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** memberCount delta from a membership payload (no fetch). */
+  async #adjustMemberCount(
+    db: CacheDb,
+    chatMid: string,
+    delta: number,
+  ): Promise<void> {
+    await db.updateChat(chatMid, (chat) =>
+      chat.memberCount === undefined
+        ? undefined
+        : {
+            ...chat,
+            memberCount: Math.max(0, chat.memberCount + delta),
+            updatedAt: Date.now(),
+          },
+    );
+  }
+
+  /**
+   * CHAT_META_SYNC_ALL (138): full group/room detail resync,
+   * batched through the same queue (100 per getChats). The joined
+   * set comes from getAllChatMids so chats unknown locally are
+   * picked up too; if that call fails the locally known chats are
+   * still refreshed (error recovery for a safety-net resync, not
+   * an API substitution).
+   */
+  async #resyncAllChatMeta(): Promise<void> {
+    const base = this.#base;
+    if (!base?.authToken) return;
+    let mids: string[];
+    try {
+      const joined = await base.talk.getAllChatMids({
+        request: { withMemberChats: true },
+        syncReason: "INTERNAL",
+      });
+      mids = (joined.memberChatMids ?? []).filter(
+        (id: string) => id.startsWith("c") || id.startsWith("r"),
+      );
+    } catch {
+      const db = await this.#cacheDb();
+      mids = (await db.allChats())
+        .filter((chat) => chat.type !== "user")
+        .map((chat) => chat.mid);
+    }
+    this.#scheduleChatDetailRefresh(mids, { force: true });
   }
 
   async #onSquareEvent(event: LINETypes.SquareEvent): Promise<void> {
     // Keep joined-list state current (rename/leave/delete/status...).
-    const changed = applySquareEvent(this.#squareSync, event);
-    const type = String(event.type);
+    const foldChanged = applySquareEvent(this.#squareSync, event);
+    const detail = applySquareDetailEvent(this.#squareSync, event);
+    const changed = foldChanged || detail.changed;
+    const type = squareEventTypeName(event.type);
     const payload = event.payload ?? ({} as LINETypes.SquareEvent["payload"]);
     // Bot add/remove (33/34): membership + immediate display name in
     // the DB, icon via background getSquareBot (square-bot.ts).
@@ -2986,10 +3349,59 @@ export class LinejsBackend implements LineBackend {
       }
       return;
     }
-    if (changed) {
-      // Rename / leave / delete / status folds land in the DB
-      // records; lists read them on the next reload.
+    if (changed || detail.iconRefreshMid) {
+      // Rename / icon / memberCount / mute / leave / delete folds
+      // land in the DB records, then chat-updated reloads the lists
+      // immediately (the UI coalesces bursts).
       await this.#persistSquareSync().catch(() => {});
+      if (detail.chatMid) {
+        this.#emit({ type: "chat-updated", chatMid: detail.chatMid });
+      } else if (detail.squareMid) {
+        // Square-level change: emit per chat of that Square (the
+        // UI keys its Square-list reload off m/t chat mids). When
+        // the Square is gone and no chats remain, emit for the
+        // remaining Square chats so the list still reloads.
+        const targets = [...this.#squareSync.chats.values()]
+          .filter((chat) => chat.squareMid === detail.squareMid)
+          .map((chat) => chat.mid);
+        const emitMids = targets.length
+          ? targets
+          : [...this.#squareSync.chats.keys()];
+        if (emitMids.length) {
+          for (const chatMid of emitMids) {
+            this.#emit({ type: "chat-updated", chatMid });
+          }
+        } else {
+          this.#emit({ type: "chat-updated", chatMid: detail.squareMid });
+        }
+      }
+    }
+    if (detail.iconRefreshMid) {
+      void this.#refreshSquareChatIcon(detail.iconRefreshMid);
+    }
+  }
+
+  /**
+   * NOTIFIED_UPDATE_SQUARE_CHAT_PROFILE_IMAGE (31) carries no new
+   * hash (editor only); the APK waits for the full update (12).
+   * Fetch just that chat so the icon changes immediately instead.
+   */
+  async #refreshSquareChatIcon(squareChatMid: string): Promise<void> {
+    const base = this.#base;
+    if (!base?.authToken) return;
+    if (this.#squareIconRefreshInFlight.has(squareChatMid)) return;
+    this.#squareIconRefreshInFlight.add(squareChatMid);
+    try {
+      const res = await base.square.getSquareChat({ squareChatMid });
+      if (applyFetchedSquareChat(this.#squareSync, res.squareChat)) {
+        await this.#persistSquareSync().catch(() => {});
+        this.#emit({ type: "chat-updated", chatMid: squareChatMid });
+      }
+    } catch {
+      // The following NOTIFIED_UPDATE_SQUARE_CHAT (12) carries the
+      // new hash; a failed single fetch is not fatal.
+    } finally {
+      this.#squareIconRefreshInFlight.delete(squareChatMid);
     }
   }
 
@@ -3172,21 +3584,274 @@ function squareEventMessage(event: LINETypes.SquareEvent): LINETypes.Message | u
   );
 }
 
+/**
+ * Numeric OpType -> name, for operations that arrive with a numeric
+ * type (the thrift layer usually renames them, but not on every
+ * path: JOIN/LEAVE 60/61 were missing here and silently dropped).
+ * Covers every type #onTalkOperation handles.
+ */
 const OPERATION_TYPE_BY_NUMBER: Record<number, string> = {
   25: "SEND_MESSAGE",
   26: "RECEIVE_MESSAGE",
   27: "SEND_MESSAGE_RECEIPT",
   28: "RECEIVE_MESSAGE_RECEIPT",
   40: "SEND_CHAT_CHECKED",
+  41: "SEND_CHAT_REMOVED",
+  49: "UPDATE_CONTACT",
   55: "NOTIFIED_READ_MESSAGE",
+  60: "NOTIFIED_JOIN_CHAT",
+  61: "NOTIFIED_LEAVE_CHAT",
   64: "DESTROY_MESSAGE",
   65: "NOTIFIED_DESTROY_MESSAGE",
+  80: "UPDATE_ROOM",
+  120: "CREATE_CHAT",
+  121: "UPDATE_CHAT",
+  122: "NOTIFIED_UPDATE_CHAT",
+  123: "INVITE_INTO_CHAT",
+  124: "NOTIFIED_INVITE_INTO_CHAT",
+  125: "CANCEL_CHAT_INVITATION",
+  126: "NOTIFIED_CANCEL_CHAT_INVITATION",
+  127: "DELETE_SELF_FROM_CHAT",
+  128: "NOTIFIED_DELETE_SELF_FROM_CHAT",
+  129: "ACCEPT_CHAT_INVITATION",
+  130: "NOTIFIED_ACCEPT_CHAT_INVITATION",
+  131: "REJECT_CHAT_INVITATION",
+  132: "DELETE_OTHER_FROM_CHAT",
+  133: "NOTIFIED_DELETE_OTHER_FROM_CHAT",
+  137: "SEND_CHAT_HIDDEN",
+  138: "CHAT_META_SYNC_ALL",
   158: "EDIT_MESSAGE",
   159: "NOTIFIED_EDIT_MESSAGE",
 };
 
-function operationTypeName(type: LINETypes.Operation["type"]): string {
+export function operationTypeName(type: LINETypes.Operation["type"]): string {
   return typeof type === "number" ? (OPERATION_TYPE_BY_NUMBER[type] ?? String(type)) : String(type);
+}
+
+/** Operation param mid list: multiple mids are \x1e-separated. */
+export function parseMidList(param: string | undefined): string[] {
+  if (!param) return [];
+  return param.split("\x1e").map((mid) => mid.trim()).filter(Boolean);
+}
+
+/** Displayed chat-detail fields differ (drives chat-updated emit). */
+function chatDetailChanged(prev: ChatRecord, next: ChatRecord): boolean {
+  return (
+    prev.name !== next.name ||
+    prev.pictureUrl !== next.pictureUrl ||
+    prev.memberCount !== next.memberCount ||
+    prev.pinned !== next.pinned ||
+    prev.muted !== next.muted ||
+    prev.hidden !== next.hidden ||
+    prev.isOfficial !== next.isOfficial
+  );
+}
+
+/**
+ * Numeric SquareEventType -> name for the types handled here.
+ * square-sync.ts has its own table for the fold; it lacks 31
+ * (profile image), so the backend keeps this complete-for-its-use
+ * copy instead of editing the fold module.
+ */
+const SQUARE_EVENT_TYPE_BY_NUMBER: Record<number, string> = {
+  0: "RECEIVE_MESSAGE",
+  1: "SEND_MESSAGE",
+  2: "NOTIFIED_JOIN_SQUARE_CHAT",
+  3: "NOTIFIED_INVITE_INTO_SQUARE_CHAT",
+  4: "NOTIFIED_LEAVE_SQUARE_CHAT",
+  5: "NOTIFIED_DESTROY_MESSAGE",
+  6: "NOTIFIED_MARK_AS_READ",
+  8: "NOTIFIED_UPDATE_SQUARE",
+  9: "NOTIFIED_UPDATE_SQUARE_STATUS",
+  11: "NOTIFIED_UPDATE_SQUARE_MEMBER",
+  12: "NOTIFIED_UPDATE_SQUARE_CHAT",
+  13: "NOTIFIED_UPDATE_SQUARE_CHAT_STATUS",
+  14: "NOTIFIED_UPDATE_SQUARE_CHAT_MEMBER",
+  15: "NOTIFIED_CREATE_SQUARE_MEMBER",
+  16: "NOTIFIED_CREATE_SQUARE_CHAT_MEMBER",
+  18: "NOTIFIED_SHUTDOWN_SQUARE",
+  19: "NOTIFIED_KICKOUT_FROM_SQUARE",
+  20: "NOTIFIED_DELETE_SQUARE_CHAT",
+  26: "NOTIFICATION_KICKED_OUT",
+  27: "NOTIFICATION_SQUARE_DELETE",
+  28: "NOTIFICATION_SQUARE_CHAT_DELETE",
+  29: "NOTIFICATION_MESSAGE",
+  30: "NOTIFIED_UPDATE_SQUARE_CHAT_PROFILE_NAME",
+  31: "NOTIFIED_UPDATE_SQUARE_CHAT_PROFILE_IMAGE",
+  33: "NOTIFIED_ADD_BOT",
+  34: "NOTIFIED_REMOVE_BOT",
+  38: "NOTIFIED_UPDATE_SQUARE_CHAT_MAX_MEMBER_COUNT",
+};
+
+export function squareEventTypeName(
+  type: LINETypes.SquareEvent["type"],
+): string {
+  return typeof type === "number"
+    ? (SQUARE_EVENT_TYPE_BY_NUMBER[type] ?? String(type))
+    : String(type);
+}
+
+export interface SquareDetailResult {
+  /** Detail fields on the state changed (persist + emit). */
+  changed: boolean;
+  /** Affected SquareChat, for the chat-updated emit target. */
+  chatMid?: string;
+  /** Affected Square (square-level change), emit target fallback. */
+  squareMid?: string;
+  /** Icon changed without a hash in the payload (31): refetch it. */
+  iconRefreshMid?: string;
+}
+
+/**
+ * Square chat-detail fold for payloads applySquareEvent
+ * (square-sync.ts) does not cover: memberCount (13, and the create
+ * status in 16), own mute (14, and the create member in 16),
+ * profile-name rename (30; the fold reads a `name` field the real
+ * payload does not carry -- it is `updatedChatName`), and the
+ * icon-change signal (31, no hash: caller refetches that chat).
+ * Also reports the emit target for every list-changing event so
+ * fold changes reload the UI immediately. Runs after
+ * applySquareEvent; never resurrects a chat the fold removed.
+ */
+export function applySquareDetailEvent(
+  state: SquareSyncState,
+  event: LINETypes.SquareEvent,
+): SquareDetailResult {
+  const type = squareEventTypeName(event.type);
+  const payload = event.payload ?? ({} as LINETypes.SquareEvent["payload"]);
+  const applyMute = (
+    chat: SquareChatDto,
+    notificationForMessage: boolean | undefined,
+  ): boolean => {
+    if (notificationForMessage === undefined) return false;
+    const muted = notificationForMessage ? undefined : true;
+    if (chat.muted === muted) return false;
+    chat.muted = muted;
+    return true;
+  };
+  switch (type) {
+    case "NOTIFIED_UPDATE_SQUARE_CHAT_STATUS": { // 13
+      const p = payload.notifiedUpdateSquareChatStatus;
+      const chat = p?.squareChatMid ? state.chats.get(p.squareChatMid) : undefined;
+      if (!chat) return { changed: false, chatMid: p?.squareChatMid };
+      const memberCount = p?.statusWithoutMessage?.memberCount;
+      const changed =
+        typeof memberCount === "number" && chat.memberCount !== memberCount;
+      if (changed) chat.memberCount = memberCount;
+      return { changed, chatMid: chat.mid };
+    }
+    case "NOTIFIED_UPDATE_SQUARE_CHAT_MEMBER": { // 14
+      const p = payload.notifiedUpdateSquareChatMember;
+      const chatMid = p?.squareChatMid ?? p?.squareChatMember?.squareChatMid;
+      const chat = chatMid ? state.chats.get(chatMid) : undefined;
+      // No chat: LEFT already removed it in the fold; the caller
+      // still emits so the list drops it immediately.
+      if (!chat) return { changed: false, chatMid };
+      const member = p?.squareChatMember;
+      const self = state.selfMember.get(chat.squareMid);
+      if (self && member?.squareMemberMid && member.squareMemberMid !== self) {
+        return { changed: false, chatMid };
+      }
+      return {
+        changed: applyMute(chat, member?.notificationForMessage),
+        chatMid,
+      };
+    }
+    case "NOTIFIED_CREATE_SQUARE_CHAT_MEMBER": { // 16
+      const p = payload.notifiedCreateSquareChatMember;
+      const chatMid = p?.chat?.squareChatMid;
+      const chat = chatMid ? state.chats.get(chatMid) : undefined;
+      if (!chat) return { changed: false, chatMid };
+      let changed = applyMute(chat, p?.chatMember?.notificationForMessage);
+      const memberCount = p?.chatStatus?.otherStatus?.memberCount;
+      if (typeof memberCount === "number" && chat.memberCount !== memberCount) {
+        chat.memberCount = memberCount;
+        changed = true;
+      }
+      return { changed, chatMid };
+    }
+    case "NOTIFIED_UPDATE_SQUARE_CHAT_PROFILE_NAME": { // 30
+      const p = payload.notifiedUpdateSquareChatProfileName;
+      const chat = p?.squareChatMid ? state.chats.get(p.squareChatMid) : undefined;
+      if (!chat || !p?.updatedChatName) {
+        return { changed: false, chatMid: p?.squareChatMid };
+      }
+      const changed = chat.name !== p.updatedChatName;
+      chat.name = p.updatedChatName;
+      return { changed, chatMid: chat.mid };
+    }
+    case "NOTIFIED_UPDATE_SQUARE_CHAT_PROFILE_IMAGE": { // 31
+      const p = payload.notifiedUpdateSquareChatProfileImage;
+      const chatMid = p?.squareChatMid;
+      return {
+        changed: false,
+        chatMid,
+        iconRefreshMid: chatMid && state.chats.has(chatMid) ? chatMid : undefined,
+      };
+    }
+    case "NOTIFIED_UPDATE_SQUARE_CHAT": // 12: rename/icon, fold-applied
+      return {
+        changed: false,
+        chatMid: payload.notifiedUpdateSquareChat?.squareChat?.squareChatMid,
+      };
+    case "NOTIFIED_DELETE_SQUARE_CHAT": // 20
+      return {
+        changed: false,
+        chatMid: payload.notifiedDeleteSquareChat?.squareChat?.squareChatMid,
+      };
+    case "NOTIFICATION_SQUARE_CHAT_DELETE": // 28
+      return {
+        changed: false,
+        chatMid: payload.notificationSquareChatDelete?.squareChatMid,
+      };
+    case "NOTIFIED_LEAVE_SQUARE_CHAT": // 4
+      return {
+        changed: false,
+        chatMid: payload.notifiedLeaveSquareChat?.squareChatMid,
+      };
+    case "NOTIFIED_KICKOUT_FROM_SQUARE": // 19
+      return {
+        changed: false,
+        chatMid: payload.notifiedKickoutFromSquare?.squareChatMid,
+      };
+    case "NOTIFIED_UPDATE_SQUARE": // 8
+      return {
+        changed: false,
+        squareMid: payload.notifiedUpdateSquare?.square?.mid,
+      };
+    case "NOTIFIED_UPDATE_SQUARE_STATUS": // 9
+      return {
+        changed: false,
+        squareMid: payload.notifiedUpdateSquareStatus?.squareMid,
+      };
+    case "NOTIFIED_UPDATE_SQUARE_MEMBER": // 11
+      return {
+        changed: false,
+        squareMid: payload.notifiedUpdateSquareMember?.squareMid,
+      };
+    case "NOTIFIED_CREATE_SQUARE_MEMBER": // 15
+      return {
+        changed: false,
+        squareMid: payload.notifiedCreateSquareMember?.square?.mid,
+      };
+    case "NOTIFIED_SHUTDOWN_SQUARE": // 18
+      return {
+        changed: false,
+        squareMid: payload.notifiedShutdownSquare?.square?.mid,
+      };
+    case "NOTIFICATION_SQUARE_DELETE": // 27
+      return {
+        changed: false,
+        squareMid: payload.notificationSquareDelete?.squareMid,
+      };
+    case "NOTIFICATION_KICKED_OUT": // 26
+      return {
+        changed: false,
+        squareMid: payload.notificationKickedOut?.squareMid,
+      };
+    default:
+      return { changed: false };
+  }
 }
 
 export interface ParsedProductProperty {

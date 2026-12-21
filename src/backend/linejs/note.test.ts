@@ -12,7 +12,11 @@ import { NoteAdapter } from "./note";
 const groupScope: NoteScope = { kind: "group", chatMid: "c-group1" };
 const squareScope: NoteScope = { kind: "square", chatMid: "m-squarechat1", squareMid: "s-square1" };
 
-type EmbeddedPost = NotePost & { comments: NoteComment[]; hasMedia: boolean };
+type EmbeddedPost = NotePost & {
+  comments: NoteComment[];
+  hasMedia: boolean;
+  linkPreview?: { url: string; title?: string; description?: string; siteName?: string };
+};
 
 function post(overrides: Partial<EmbeddedPost> = {}): EmbeddedPost {
   return {
@@ -131,6 +135,21 @@ describe("NoteAdapter group scope", () => {
     expect(note.hasMedia).toBe(true);
     expect(note.comments).toEqual([]);
     expect(note).not.toHaveProperty("media");
+  });
+
+  it("linkPreview maps through; absent when the post has none", async () => {
+    const { adapter, timeline } = makeAdapter();
+    const preview = {
+      url: "https://example.com/article",
+      title: "Example Page Title",
+      description: "Example description.",
+      siteName: "example.com",
+    };
+    timeline.getGroupNote.mockResolvedValueOnce(post({ linkPreview: preview }));
+    const note = await adapter.getNote(groupScope, "post-1");
+    expect(note.linkPreview).toEqual(preview);
+    const plain = await adapter.getNote(groupScope, "post-1");
+    expect(plain.linkPreview).toBeUndefined();
   });
 
   it("create/update pass text as-is; own author name filled from profile", async () => {

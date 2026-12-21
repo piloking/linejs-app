@@ -35,7 +35,9 @@ lineext.on("button.clicked", async ({ buttonId, context }) => {
   }
   const mid = context.userMid
     || (context.message && context.message.from)
-    || context.chatMid;
+    || context.chatMid
+    || context.squareChatMid
+    || context.squareMid;
   await copyMid(mid);
 });
 

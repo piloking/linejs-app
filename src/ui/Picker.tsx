@@ -14,7 +14,9 @@
 // placeholder and are sent with REPLACE metadata (see backend
 // SendOptions.lineEmojis).
 
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { ComponentChild } from "preact";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useVirtualList } from "./virtual";
 import { stickerCacheKey, useCachedImageUrl } from "../backend/media-cache";
 import type { CombinationLayout, LineBackend, StickerPackageDto } from "../backend/types";
 import { Icon } from "./icons";
@@ -70,6 +72,89 @@ function loadJson<T>(key: string, fallback: T): T {
 }
 function saveJson(key: string, value: unknown): void {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+}
+
+/**
+ * Row-virtualized picker grid on top of useVirtualList: items are
+ * chunked into rows of `columns` (derived from the measured container
+ * width and minCellWidth, like CSS auto-fill) and only the visible
+ * rows (+ overscan) are in the DOM, so owning many packages does not
+ * mean rendering every cell. Row height is fixed (rowHeight includes
+ * the row gap), which suits fixed-size cells (paid reactions 40px,
+ * LINE emoji 44px); aspect-ratio cells whose height follows the
+ * column width (stickers) must not use this as-is.
+ *
+ * The container itself is the scrollport: give it a height via CSS
+ * (class prop). Remount with a key when the item set changes identity
+ * (e.g. package tab switch) to reset the scroll position.
+ */
+export function VirtualPickerGrid<T extends { key: string }>({
+  items, minCellWidth, gap = 6, rowHeight, fallbackColumns = 6,
+  contentInset = 0, class: className, ariaLabel, renderItem,
+}: {
+  items: T[];
+  minCellWidth: number;
+  gap?: number;
+  rowHeight: number;
+  /** Columns before the container width is measured (first paint / jsdom). */
+  fallbackColumns?: number;
+  /** Horizontal padding of the container, excluded from the column math. */
+  contentInset?: number;
+  class?: string;
+  ariaLabel?: string;
+  renderItem: (item: T) => ComponentChild;
+}) {
+  const [width, setWidth] = useState(0);
+  const columns = width > contentInset
+    ? Math.max(1, Math.floor((width - contentInset + gap) / (minCellWidth + gap)))
+    : fallbackColumns;
+  const rows = useMemo(() => {
+    const out: T[][] = [];
+    for (let i = 0; i < items.length; i += columns) out.push(items.slice(i, i + columns));
+    return out;
+  }, [items, columns]);
+  const rowKeys = useMemo(() => rows.map((_, i) => `row-${i}`), [rows]);
+  const estimateRowHeight = useCallback(() => rowHeight, [rowHeight]);
+  const virtual = useVirtualList({
+    keys: rowKeys,
+    estimateHeight: estimateRowHeight,
+    overscanPx: rowHeight * 4,
+    anchorPrepend: false,
+  });
+  const elRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = virtual.scrollRef;
+  const setRef = useCallback((el: HTMLDivElement | null) => {
+    elRef.current = el;
+    scrollRef(el);
+    if (el) setWidth(el.clientWidth);
+  }, [scrollRef]);
+  useEffect(() => {
+    const el = elRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setWidth(el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div class={`picker-virtual ${className ?? ""}`} aria-label={ariaLabel} ref={setRef}>
+      <div class="virtual-spacer" style={{ height: virtual.range.totalHeight }}>
+        <div class="virtual-window" style={{ transform: `translateY(${virtual.range.offsetTop}px)` }}>
+          {rows.slice(virtual.range.start, virtual.range.end).map((row, i) => {
+            const rowKey = rowKeys[virtual.range.start + i];
+            return (
+              <div key={rowKey} ref={virtual.measureRef(rowKey)} class="picker-virtual-row"
+                style={{
+                  height: rowHeight, gap,
+                  gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                }}>
+                {row.map(renderItem)}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function loadRecentStickers(): RecentSticker[] {
@@ -202,19 +287,29 @@ export function Picker({ backend, mode, onSendSticker, onInsertLineEmoji, onSend
         {packages !== null && emojiPackages.length === 0 && (
           <div class="muted picker-empty">保有LINE絵文字がありません</div>
         )}
-        <div class="picker-grid">
-          {linePkg?.stickers.map((s) => (
-            <button key={s.stickerId} type="button" class="emoji-cell line-emoji-cell"
-              aria-label={`LINE絵文字 ${s.stickerId}`}
-              onClick={() => onInsertLineEmoji(linePkg.packageId, s.stickerId)}>
-              <CachedImg src={s.imageUrl} alt=""
-                onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = "hidden"; }} />
-            </button>
-          ))}
-          {linePkg && linePkg.stickers.length === 0 && (
-            <span class="muted picker-empty">このパッケージの絵文字を取得できませんでした</span>
-          )}
-        </div>
+        {linePkg && linePkg.stickers.length === 0 && (
+          <span class="muted picker-empty">このパッケージの絵文字を取得できませんでした</span>
+        )}
+        {linePkg && linePkg.stickers.length > 0 && (
+          <VirtualPickerGrid
+            key={linePkg.packageId}
+            class="picker-grid-virtual"
+            ariaLabel="LINE絵文字"
+            items={linePkg.stickers.map((s) => ({ key: s.stickerId, ...s }))}
+            minCellWidth={44}
+            gap={6}
+            rowHeight={50}
+            fallbackColumns={8}
+            renderItem={(s) => (
+              <button key={s.key} type="button" class="emoji-cell line-emoji-cell"
+                aria-label={`LINE絵文字 ${s.stickerId}`}
+                onClick={() => onInsertLineEmoji(linePkg.packageId, s.stickerId)}>
+                <CachedImg src={s.imageUrl} alt=""
+                  onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = "hidden"; }} />
+              </button>
+            )}
+          />
+        )}
       </div>
     );
   }

@@ -80,10 +80,26 @@ export interface HostOptions {
   ui: HostUi;
   createTransport: TransportFactory;
   hookTimeoutMs?: number;
+  /** Guest must announce guest-ready within this long or it is restarted. */
+  guestReadyTimeoutMs?: number;
+  /** Consecutive start/handshake failures before giving up (toast). */
+  maxStartAttempts?: number;
+  /** Base delay for start-failure retries (doubled per failure). */
+  startRetryDelayMs?: number;
+  /** Queued button click waits this long for guest-ready before restart. */
+  clickTimeoutMs?: number;
   /** "Chrome拡張版" / "ブックマークレット版" for approval dialogs. */
   runtimeLabel?: string;
   /** fetch implementation for network scope / sticker images (tests). */
   fetchFn?: typeof fetch;
+}
+
+interface PendingClick {
+  buttonId: string;
+  context: ButtonContext;
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Already restarted the guest once for this click. */
+  retried: boolean;
 }
 
 interface Running {
@@ -94,7 +110,9 @@ interface Running {
   /** Guest SDK accepted the port (guest-ready). False = still loading
    *  or the guest document never ran (e.g. CSP-blocked). */
   ready: boolean;
-  pendingClicks: { buttonId: string; context: ButtonContext; timer: ReturnType<typeof setTimeout> }[];
+  startedAt: number;
+  readyTimer: ReturnType<typeof setTimeout> | null;
+  pendingClicks: PendingClick[];
 }
 
 const METHOD_SCOPES: Record<string, Scope | null> = {
@@ -165,6 +183,17 @@ export class ExtensionHost {
   #ui: HostUi;
   #createTransport: TransportFactory;
   #hookTimeoutMs: number;
+  #guestReadyTimeoutMs: number;
+  #maxStartAttempts: number;
+  #startRetryDelayMs: number;
+  #clickTimeoutMs: number;
+  #disposed = false;
+  #started = false;
+  /** Consecutive start/handshake failures per extension (reset on ready). */
+  #failures = new Map<string, number>();
+  #retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** guest-lost restart timestamps, to cap reload loops. */
+  #lostRestarts = new Map<string, number[]>();
   #fetchFn: typeof fetch;
   #runtimeLabel: string;
   #unsubscribeLog: (() => void) | null = null;
@@ -185,6 +214,10 @@ export class ExtensionHost {
     this.#ui = options.ui;
     this.#createTransport = options.createTransport;
     this.#hookTimeoutMs = options.hookTimeoutMs ?? 2000;
+    this.#guestReadyTimeoutMs = options.guestReadyTimeoutMs ?? 10000;
+    this.#maxStartAttempts = options.maxStartAttempts ?? 5;
+    this.#startRetryDelayMs = options.startRetryDelayMs ?? 1000;
+    this.#clickTimeoutMs = options.clickTimeoutMs ?? 5000;
     this.#fetchFn = options.fetchFn ?? ((...args) => fetch(...args));
     this.#runtimeLabel = options.runtimeLabel ?? "linejs-app";
   }
@@ -218,23 +251,95 @@ export class ExtensionHost {
   isRunning(id: string): boolean { return this.#running.has(id); }
 
   async start(): Promise<void> {
-    for (const record of await this.#store.list()) this.#records.set(record.id, record);
-    this.#unsubscribe = this.#backend.subscribe((event) => this.#onBackendEvent(event));
-    // Log subscription for debug.logs extensions (entries are masked
-    // at capture time in debug/log.ts).
-    this.#unsubscribeLog = logStore.subscribe((entry) => {
-      this.broadcastEvent("log.entry", entry);
-    });
-    for (const record of this.records()) {
-      if (record.enabled) this.#startOne(record);
+    if (this.#started || this.#disposed) return;
+    this.#started = true;
+    try {
+      // The store list can transiently fail (IndexedDB opening during
+      // reload); retry instead of leaving every extension dead until a
+      // manual restart.
+      let records: InstalledExtension[] | null = null;
+      let lastError: unknown = null;
+      for (let attempt = 1; attempt <= this.#maxStartAttempts; attempt++) {
+        try {
+          records = await this.#store.list();
+          break;
+        } catch (e) {
+          lastError = e;
+          console.error(`[lineext] store list failed (attempt ${attempt})`, e);
+          logEvent("error", "ext", `store list failed (attempt ${attempt}): ${e instanceof Error ? e.message : String(e)}`);
+          if (attempt < this.#maxStartAttempts) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, this.#startRetryDelayMs * 2 ** (attempt - 1)));
+          }
+          if (this.#disposed) return;
+        }
+      }
+      if (!records) throw lastError ?? new Error("extension store list failed");
+      // dispose() raced the await above (backend swap): do not start
+      // guests on a dead host; the new host owns them.
+      if (this.#disposed) return;
+      for (const record of records) this.#records.set(record.id, record);
+      this.#unsubscribe = this.#backend.subscribe((event) => this.#onBackendEvent(event));
+      // Log subscription for debug.logs extensions (entries are masked
+      // at capture time in debug/log.ts).
+      this.#unsubscribeLog = logStore.subscribe((entry) => {
+        this.broadcastEvent("log.entry", entry);
+      });
+      for (const record of this.records()) {
+        if (record.enabled) this.#startOne(record);
+      }
+      this.#changed();
+    } catch (e) {
+      this.#started = false; // allow a later start() retry
+      throw e;
     }
-    this.#changed();
   }
 
   dispose(): void {
+    this.#disposed = true;
     this.#unsubscribe?.();
     this.#unsubscribeLog?.();
+    for (const timer of this.#retryTimers.values()) clearTimeout(timer);
+    this.#retryTimers.clear();
     for (const id of [...this.#running.keys()]) this.#stopOne(id);
+  }
+
+  /**
+   * Auto-recovery sweep: start enabled extensions that are not running
+   * (start failed earlier, e.g. the panel container was not mounted yet
+   * at host start) and restart guests stuck before guest-ready.
+   * Disabled extensions are never started. Called by the app when the
+   * session becomes ready (panel container settled in its final tree).
+   */
+  ensureRunning(): void {
+    if (this.#disposed) return;
+    let changed = false;
+    for (const record of this.records()) {
+      if (!record.enabled) continue;
+      const running = this.#running.get(record.id);
+      if (!running) {
+        this.#resetFailures(record.id);
+        this.#startOne(record);
+        changed = true;
+      } else if (!running.ready && Date.now() - running.startedAt > this.#guestReadyTimeoutMs) {
+        logEvent("warn", "ext", `${record.id} stuck before guest-ready; restarting`);
+        const pending = this.#stopOne(record.id, true);
+        this.#resetFailures(record.id);
+        this.#startOne(record, pending);
+        changed = true;
+      }
+    }
+    if (changed) this.#changed();
+  }
+
+  #resetFailures(id: string): void {
+    this.#failures.delete(id);
+    this.#lostRestarts.delete(id);
+    const timer = this.#retryTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this.#retryTimers.delete(id);
+    }
   }
 
   // ---------------------------------------------------------- install ----
@@ -273,6 +378,7 @@ export class ExtensionHost {
     await this.#store.put(record);
     this.#records.set(record.id, record);
     this.#stopOne(record.id);
+    this.#resetFailures(record.id);
     if (record.enabled) this.#startOne(record);
     this.#changed();
     return record;
@@ -283,6 +389,7 @@ export class ExtensionHost {
     if (!record) throw new Error(`extension not installed: ${id}`);
     record.enabled = enabled;
     await this.#store.put(record);
+    this.#resetFailures(id);
     if (enabled) this.#startOne(record);
     else {
       this.#dynamicTabs.delete(id);
@@ -303,6 +410,7 @@ export class ExtensionHost {
       if (key.startsWith(`${id}:`)) this.#tabBadges.delete(key);
     }
     this.#stopOne(id);
+    this.#resetFailures(id);
     this.#ui.applyTheme(id, null);
     this.#ui.applyTabsVisibility(id, {});
     if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
@@ -322,34 +430,99 @@ export class ExtensionHost {
 
   // ---------------------------------------------------------- runtime ----
 
-  #startOne(record: InstalledExtension): void {
-    if (this.#running.has(record.id)) return;
+  #startOne(record: InstalledExtension, pendingClicks: PendingClick[] = []): void {
+    if (this.#disposed || !record.enabled || this.#running.has(record.id)) return;
     let transport: GuestTransport;
     try {
       transport = this.#createTransport(record);
     } catch (e) {
+      // Transient causes (panel container not mounted yet during the
+      // boot/login tree, sandbox page not ready) must not leave the
+      // extension dead until a manual restart: retry with backoff.
       console.error(`[lineext] failed to start ${record.id}`, e);
-      this.#ui.toast(
-        `拡張機能「${record.manifest.name}」を起動できませんでした: ${e instanceof Error ? e.message : String(e)}`,
-        record.manifest.name,
-      );
+      this.#noteFailure(record, `起動に失敗しました: ${e instanceof Error ? e.message : String(e)}`, pendingClicks);
       return;
     }
     const running: Running = {
       record, transport, hooks: new Set(), hookWaiters: new Map(),
-      ready: false, pendingClicks: [],
+      ready: false, startedAt: Date.now(), readyTimer: null, pendingClicks,
     };
     this.#running.set(record.id, running);
     transport.onMessage((msg) => { void this.#onGuestMessage(record.id, msg); });
     transport.post({ kind: "init", manifest: record.manifest, options: record.options });
+    // Handshake watchdog: a guest whose document never ran (sandbox
+    // page load lost on extension reload, CSP block, iframe destroyed
+    // by a container remount) otherwise stays "running" forever and
+    // every click/event silently goes to a dead port.
+    running.readyTimer = setTimeout(() => {
+      if (this.#running.get(record.id) !== running || running.ready) return;
+      console.error(`[lineext] ${record.id} did not announce guest-ready; restarting`);
+      const pending = this.#stopOne(record.id, true);
+      this.#noteFailure(record, "応答がありません（guest-ready未受信）", pending);
+      this.#changed();
+    }, this.#guestReadyTimeoutMs);
   }
 
-  #stopOne(id: string): void {
+  /**
+   * Record a start/handshake failure: schedule a backoff retry, or give
+   * up with a toast after maxStartAttempts consecutive failures. The
+   * extension is left not-running then, so a click / ensureRunning /
+   * manual restart starts a fresh attempt cycle. Disabled extensions
+   * are never retried.
+   */
+  #noteFailure(record: InstalledExtension, reason: string, pendingClicks: PendingClick[] = []): void {
+    const failures = (this.#failures.get(record.id) ?? 0) + 1;
+    this.#failures.set(record.id, failures);
+    logEvent("error", "ext", `${record.id} ${reason} (failure ${failures}/${this.#maxStartAttempts})`);
+    if (this.#disposed || !record.enabled || this.#records.get(record.id) !== record) {
+      for (const pending of pendingClicks) {
+        if (pending.timer) clearTimeout(pending.timer);
+      }
+      return;
+    }
+    if (failures >= this.#maxStartAttempts) {
+      for (const pending of pendingClicks) {
+        if (pending.timer) clearTimeout(pending.timer);
+      }
+      this.#ui.toast(
+        `拡張機能「${record.manifest.name}」が応答しません（${reason}）。自動再起動を${failures}回試みましたが回復しませんでした。設定 > 拡張機能で再起動・再インストールしてください`,
+        record.manifest.name,
+      );
+      return;
+    }
+    const delay = Math.min(this.#startRetryDelayMs * 2 ** (failures - 1), 15000);
+    const existing = this.#retryTimers.get(record.id);
+    if (existing) clearTimeout(existing);
+    this.#retryTimers.set(record.id, setTimeout(() => {
+      this.#retryTimers.delete(record.id);
+      // Re-check at fire time: disabled/uninstalled/disposed meanwhile
+      // must not resurrect the guest.
+      if (this.#disposed || !record.enabled || this.#records.get(record.id) !== record) {
+        for (const pending of pendingClicks) {
+          if (pending.timer) clearTimeout(pending.timer);
+        }
+        return;
+      }
+      this.#startOne(record, pendingClicks);
+      this.#changed();
+    }, delay));
+  }
+
+  /** Stop a guest. With keepPending, queued clicks survive for the
+   *  replacement guest (their timers keep running). */
+  #stopOne(id: string, keepPending = false): PendingClick[] {
     const running = this.#running.get(id);
-    if (!running) return;
-    for (const pending of running.pendingClicks) clearTimeout(pending.timer);
+    if (!running) return [];
+    if (running.readyTimer) clearTimeout(running.readyTimer);
+    const pending = keepPending ? running.pendingClicks : [];
+    if (!keepPending) {
+      for (const p of running.pendingClicks) {
+        if (p.timer) clearTimeout(p.timer);
+      }
+    }
     this.#running.delete(id);
     try { running.transport.terminate(); } catch { /* ignore */ }
+    return pending;
   }
 
   /** Restart a running extension (e.g. after option change that needs it). */
@@ -357,6 +530,7 @@ export class ExtensionHost {
     const record = this.#records.get(id);
     if (!record?.enabled) return;
     this.#stopOne(id);
+    this.#resetFailures(id);
     this.#startOne(record);
     this.#changed();
   }
@@ -364,10 +538,44 @@ export class ExtensionHost {
   async #onGuestMessage(extId: string, msg: GuestMessage): Promise<void> {
     const running = this.#running.get(extId);
     if (!running) return;
+    if ((msg as { kind: string }).kind === "guest-lost") {
+      // Synthetic transport signal (runtime.ts): the guest document is
+      // gone — its iframe was removed from the DOM (container remount
+      // across the boot/login/main trees) or reloaded (extension page
+      // reload), so the transferred port is dead and cannot be reused.
+      // Restart the guest instead of leaving a zombie "running" entry.
+      const record = running.record;
+      if (!record.enabled || this.#disposed) return;
+      const now = Date.now();
+      const recent = (this.#lostRestarts.get(extId) ?? []).filter((t) => now - t < 60000);
+      recent.push(now);
+      this.#lostRestarts.set(extId, recent);
+      console.error(`[lineext] ${extId} guest document lost; restarting (${recent.length} in 60s)`);
+      logEvent("error", "ext", `${extId} guest document lost; restarting (${recent.length} in 60s)`);
+      const pending = this.#stopOne(extId, true);
+      if (recent.length > 3) {
+        for (const p of pending) {
+          if (p.timer) clearTimeout(p.timer);
+        }
+        this.#ui.toast(
+          `拡張機能「${record.manifest.name}」が繰り返し停止するため自動再起動を止めました。設定 > 拡張機能で再起動してください`,
+          record.manifest.name,
+        );
+      } else {
+        this.#startOne(record, pending);
+      }
+      this.#changed();
+      return;
+    }
     if (msg.kind === "guest-ready") {
       running.ready = true;
+      if (running.readyTimer) {
+        clearTimeout(running.readyTimer);
+        running.readyTimer = null;
+      }
+      this.#failures.delete(extId);
       for (const pending of running.pendingClicks.splice(0)) {
-        clearTimeout(pending.timer);
+        if (pending.timer) clearTimeout(pending.timer);
         this.#sendEvent(extId, "button.clicked", {
           buttonId: pending.buttonId, context: pending.context,
         });
@@ -522,6 +730,16 @@ export class ExtensionHost {
         );
       case "ui.openPanel":
         if (!record.manifest.ui?.panel) throw new Error("this extension has no panel");
+        if (!this.#running.has(extId)) {
+          // Settings "パネルを開く" reaches here even when the guest
+          // failed to start; retry, and surface failure as an error
+          // instead of opening a non-existent panel wrapper.
+          this.#resetFailures(extId);
+          this.#startOne(record);
+          if (!this.#running.has(extId)) {
+            throw new Error(`拡張機能「${record.manifest.name}」を起動できませんでした`);
+          }
+        }
         this.openPanelId = extId;
         this.#ui.openPanel(extId);
         this.#sendEvent(extId, "panel.opened", {});
@@ -838,28 +1056,62 @@ export class ExtensionHost {
         this.#ui.toast(`拡張機能「${record.manifest.name}」は無効です`, record.manifest.name);
         return;
       }
-      // Start failed earlier or was stopped: retry once, queue the click.
+      // Start failed earlier or was stopped: retry, queue the click.
+      this.#resetFailures(extId);
       this.#startOne(record);
       running = this.#running.get(extId);
-      if (!running) return; // #startOne already toasted the failure
+      if (!running) {
+        // Start failed again; a backoff retry is scheduled, but this
+        // click cannot wait for it silently.
+        this.#ui.toast(
+          `拡張機能「${record.manifest.name}」を起動できませんでした。自動で再試行します`,
+          record.manifest.name,
+        );
+        return;
+      }
     }
     if (running.ready) {
       this.#sendEvent(extId, "button.clicked", { buttonId, context });
       return;
     }
-    // Guest document still loading (or never ran): queue briefly, then
-    // surface the failure instead of silently dropping the click.
-    const timer = setTimeout(() => {
-      const current = this.#running.get(extId);
-      if (current) {
-        current.pendingClicks = current.pendingClicks.filter((p) => p.timer !== timer);
+    // Guest document still loading (or never ran): queue briefly. On
+    // timeout restart the guest once and re-queue the click instead of
+    // only telling the user to restart manually.
+    const pending: PendingClick = { buttonId, context, timer: null, retried: false };
+    pending.timer = setTimeout(() => this.#clickTimedOut(record, pending), this.#clickTimeoutMs);
+    running.pendingClicks.push(pending);
+  }
+
+  #clickTimedOut(record: InstalledExtension, pending: PendingClick): void {
+    const extId = record.id;
+    const current = this.#running.get(extId);
+    if (current) {
+      current.pendingClicks = current.pendingClicks.filter((p) => p !== pending);
+    }
+    if (this.#disposed || !record.enabled) return;
+    if (!pending.retried) {
+      pending.retried = true;
+      console.error(`[lineext] ${extId} did not answer a button click; restarting guest`);
+      logEvent("error", "ext", `${extId} button click unanswered; restarting guest`);
+      const carried = current ? this.#stopOne(extId, true) : [];
+      this.#resetFailures(extId);
+      pending.timer = setTimeout(() => this.#clickTimedOut(record, pending), this.#clickTimeoutMs);
+      this.#startOne(record, [...carried, pending]);
+      if (!this.#running.has(extId)) {
+        // Restart failed to even create a transport; the scheduled
+        // start retry carries the click, but tell the user now.
+        this.#ui.toast(
+          `拡張機能「${record.manifest.name}」が応答しません。自動で再起動を試みています`,
+          record.manifest.name,
+        );
       }
-      this.#ui.toast(
-        `拡張機能「${record.manifest.name}」が応答しません。設定 > 拡張機能で再起動・再インストールしてください`,
-        record.manifest.name,
-      );
-    }, 5000);
-    running.pendingClicks.push({ buttonId, context, timer });
+      this.#changed();
+      return;
+    }
+    this.#ui.toast(
+      `拡張機能「${record.manifest.name}」が応答しません。設定 > 拡張機能で再起動・再インストールしてください`,
+      record.manifest.name,
+    );
   }
 
   /** Whether the guest document of an extension accepted its port. */
@@ -888,15 +1140,29 @@ export class ExtensionHost {
       let manifest;
       try {
         manifest = parseManifest(files);
-      } catch {
+      } catch (e) {
+        console.error(`[lineext] bundled ${entry.id} manifest invalid; skipping update`, e);
+        logEvent("error", "ext", `bundled ${entry.id} manifest invalid: ${e instanceof Error ? e.message : String(e)}`);
         continue;
       }
       if (compareVersions(manifest.version, existing.manifest.version) <= 0) continue;
       if (!manifest.scopes.every((scope) => existing.manifest.scopes.includes(scope))) {
+        logEvent("warn", "ext", `bundled ${entry.id} update skipped: scope expansion needs re-approval`);
         continue; // scope expansion needs manual re-approval
       }
-      await this.install(files, { bundled: true });
-      updated.push(entry.id);
+      try {
+        await this.install(files, { bundled: true });
+        updated.push(entry.id);
+      } catch (e) {
+        // One failing bundled update must not abort the rest (or the
+        // caller's restoreUiState chain).
+        console.error(`[lineext] bundled ${entry.id} update failed`, e);
+        logEvent("error", "ext", `bundled ${entry.id} update failed: ${e instanceof Error ? e.message : String(e)}`);
+        this.#ui.toast(
+          `同梱拡張機能「${existing.manifest.name}」の更新に失敗しました: ${e instanceof Error ? e.message : String(e)}`,
+          existing.manifest.name,
+        );
+      }
     }
     return updated;
   }
@@ -941,6 +1207,21 @@ export class ExtensionHost {
   clickTab(extId: string, tabId: string): void {
     const record = this.#records.get(extId);
     if (!record?.enabled) return;
+    if (!this.#running.has(extId)) {
+      // Guest start failed earlier (e.g. panel container not mounted yet
+      // at host start) or was stopped: retry once like clickButton does,
+      // otherwise the panel wrapper does not exist and the click is a
+      // silent no-op ("LIFFが開かない").
+      this.#resetFailures(extId);
+      this.#startOne(record);
+      if (!this.#running.has(extId)) {
+        this.#ui.toast(
+          `拡張機能「${record.manifest.name}」を起動できませんでした。自動で再試行します`,
+          record.manifest.name,
+        );
+        return;
+      }
+    }
     this.#sendEvent(extId, "tab.clicked", { tabId });
     if (record.manifest.ui?.panel) {
       this.openPanelId = extId;
@@ -1084,10 +1365,15 @@ export class ExtensionHost {
   async restoreUiState(): Promise<void> {
     for (const record of this.records()) {
       if (!record.enabled) continue;
-      const theme = await this.#store.kvGet(record.id, "__theme");
-      if (theme && typeof theme === "object") this.#ui.applyTheme(record.id, theme as Record<string, string>);
-      const tabs = await this.#store.kvGet(record.id, "__tabs");
-      if (tabs && typeof tabs === "object") this.#ui.applyTabsVisibility(record.id, tabs as Record<string, boolean>);
+      try {
+        const theme = await this.#store.kvGet(record.id, "__theme");
+        if (theme && typeof theme === "object") this.#ui.applyTheme(record.id, theme as Record<string, string>);
+        const tabs = await this.#store.kvGet(record.id, "__tabs");
+        if (tabs && typeof tabs === "object") this.#ui.applyTabsVisibility(record.id, tabs as Record<string, boolean>);
+      } catch (e) {
+        console.error(`[lineext] restoreUiState failed for ${record.id}`, e);
+        logEvent("error", "ext", `restoreUiState failed for ${record.id}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
   }
 }

@@ -34,6 +34,7 @@ document.getElementById("request").addEventListener("click", async () => {
       endpointUrl: token.endpointUrl,
     }, null, 2);
   } catch (e) {
-    result.textContent = "取得できませんでした: " + e.message;
+    result.textContent = "取得できませんでした: " + e.message
+      + "\n（mock-liff-1はモック用liffIdです。実サーバーでは実在するliffIdをmanifestに宣言した拡張が必要です）";
   }
 });

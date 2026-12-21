@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "mid-tools",
   "name": "midコピー / mid検索",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "midをコピーしたり、midでユーザーを検索します（K2ge3Air同梱）",
   "author": "piloking",
   "ui": {
@@ -11,7 +11,11 @@
       { "id": "copy-mid-friend", "location": "friendMenu", "label": "midコピー" },
       { "id": "copy-mid-message", "location": "messageMenu", "label": "送信者midコピー" },
       { "id": "copy-mid-chat", "location": "chatHeader", "label": "mid" },
-      { "id": "search-mid", "location": "chatHeader", "label": "mid検索" }
+      { "id": "search-mid", "location": "chatHeader", "label": "mid検索" },
+      { "id": "copy-mid-user", "location": "userMenu", "label": "midコピー" },
+      { "id": "copy-mid-chatlist", "location": "chatListItem", "label": "midコピー" },
+      { "id": "copy-mid-square", "location": "squareMenu", "label": "midコピー" },
+      { "id": "copy-mid-squarechat", "location": "squareChatMenu", "label": "midコピー" }
     ]
   },
   "scopes": ["ui.button", "ui.panel", "clipboard.write", "friends.read", "ui.toast"]

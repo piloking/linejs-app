@@ -154,6 +154,12 @@ export interface MemberRecord {
   chatMid: string;
   mid: string;
   updatedAt: number;
+  /**
+   * Invited but not yet joined (Talk group invitee). Invitees are
+   * not members: getMembers() excludes them, memberCount must not
+   * count them. Cleared when the invitation is accepted.
+   */
+  invited?: boolean;
 }
 
 export interface SquareRecord extends SquareDto {
@@ -623,6 +629,20 @@ export class CacheDb {
     await this.#adapter.delete("chats", mid);
   }
 
+  /**
+   * Delete a chat record and its member/invitee rows (left / kicked /
+   * invitation rejected or cancelled for self). Messages are kept:
+   * rejoining the chat restores the local history.
+   */
+  async deleteChatAndMembers(mid: string): Promise<void> {
+    await this.#enqueue(async () => {
+      await this.#adapter.delete("chats", mid);
+      for (const record of await this.#memberRecords(mid)) {
+        await this.#adapter.delete("members", [mid, record.mid]);
+      }
+    });
+  }
+
   /** Patch one chat record in place (serialized with other writes). */
   async updateChat(
     mid: string,
@@ -657,13 +677,24 @@ export class CacheDb {
 
   // ----------------------------------------------------------- members ---
 
-  /** Replace the member list of one chat (bootstrap / detail fetch). */
+  async #memberRecords(chatMid: string): Promise<MemberRecord[]> {
+    return this.#adapter.indexGetAll<MemberRecord>("members", "chatMid", {
+      equals: chatMid,
+    });
+  }
+
+  /**
+   * Replace the member list of one chat (bootstrap / detail fetch).
+   * Invitee rows are preserved (they are synced separately by
+   * putInvitees); a mid that appears in `mids` becomes a member.
+   */
   async putMembers(chatMid: string, mids: string[]): Promise<void> {
     await this.#enqueue(async () => {
-      const existing = await this.getMembers(chatMid);
       const keep = new Set(mids);
-      for (const mid of existing) {
-        if (!keep.has(mid)) await this.#adapter.delete("members", [chatMid, mid]);
+      for (const record of await this.#memberRecords(chatMid)) {
+        if (!record.invited && !keep.has(record.mid)) {
+          await this.#adapter.delete("members", [chatMid, record.mid]);
+        }
       }
       const now = Date.now();
       for (const mid of mids) {
@@ -676,6 +707,33 @@ export class CacheDb {
     });
   }
 
+  /** Replace the invitee list of one chat (detail fetch withInvitees). */
+  async putInvitees(chatMid: string, mids: string[]): Promise<void> {
+    await this.#enqueue(async () => {
+      const keep = new Set(mids);
+      const records = await this.#memberRecords(chatMid);
+      const memberMids = new Set(
+        records.filter((r) => !r.invited).map((r) => r.mid),
+      );
+      for (const record of records) {
+        if (record.invited && !keep.has(record.mid)) {
+          await this.#adapter.delete("members", [chatMid, record.mid]);
+        }
+      }
+      const now = Date.now();
+      for (const mid of mids) {
+        if (memberMids.has(mid)) continue;
+        await this.#adapter.put("members", {
+          chatMid,
+          mid,
+          updatedAt: now,
+          invited: true,
+        } satisfies MemberRecord);
+      }
+    });
+  }
+
+  /** Add (or promote an invitee to) a member. */
   async addMember(chatMid: string, mid: string): Promise<void> {
     await this.#adapter.put("members", {
       chatMid,
@@ -684,17 +742,61 @@ export class CacheDb {
     } satisfies MemberRecord);
   }
 
+  /** Record invitees without counting them as members. */
+  async addInvitees(chatMid: string, mids: string[]): Promise<void> {
+    const now = Date.now();
+    for (const mid of mids) {
+      const existing = await this.#adapter.get<MemberRecord>("members", [
+        chatMid,
+        mid,
+      ]);
+      if (existing && !existing.invited) continue;
+      await this.#adapter.put("members", {
+        chatMid,
+        mid,
+        updatedAt: now,
+        invited: true,
+      } satisfies MemberRecord);
+    }
+  }
+
   async removeMember(chatMid: string, mid: string): Promise<void> {
     await this.#adapter.delete("members", [chatMid, mid]);
   }
 
-  async getMembers(chatMid: string): Promise<string[]> {
-    const all = await this.#adapter.indexGetAll<MemberRecord>(
-      "members",
-      "chatMid",
-      { equals: chatMid },
-    );
-    return all.map((m) => m.mid);
+  /** Remove members/invitees in bulk (cancel / kick operations). */
+  async removeMembers(chatMid: string, mids: string[]): Promise<void> {
+    for (const mid of mids) await this.removeMember(chatMid, mid);
+  }
+
+  /** Member mids of one chat; invitees excluded unless asked. */
+  async getMembers(
+    chatMid: string,
+    options?: { includeInvited?: boolean },
+  ): Promise<string[]> {
+    const all = await this.#memberRecords(chatMid);
+    return all
+      .filter((m) => options?.includeInvited || !m.invited)
+      .map((m) => m.mid);
+  }
+
+  /** Invitee mids of one chat (invited, not yet joined). */
+  async getInvitees(chatMid: string): Promise<string[]> {
+    const all = await this.#memberRecords(chatMid);
+    return all.filter((m) => m.invited).map((m) => m.mid);
+  }
+
+  async hasMember(
+    chatMid: string,
+    mid: string,
+    options?: { includeInvited?: boolean },
+  ): Promise<boolean> {
+    const record = await this.#adapter.get<MemberRecord>("members", [
+      chatMid,
+      mid,
+    ]);
+    if (!record) return false;
+    return Boolean(options?.includeInvited || !record.invited);
   }
 
   // ---------------------------------------------------- squares / chats ---
@@ -1066,4 +1168,36 @@ export function isStale(
   now = Date.now(),
 ): boolean {
   return fetchedAt === undefined || now - fetchedAt >= ttlMs;
+}
+
+/**
+ * Deterministic per-chat jitter in [0, windowMs), hashed from the
+ * chat mid (FNV-1a). Bootstrap stamps every chat's detailFetchedAt
+ * at once; without jitter they would all expire in the same instant
+ * and the TTL safety net would burst. Hashing the mid spreads
+ * expiry over the window with no stored random state, and the same
+ * chat keeps the same offset across refreshes.
+ */
+export function detailJitterMs(mid: string, windowMs: number): number {
+  if (!(windowMs > 0)) return 0;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < mid.length; i++) {
+    hash ^= mid.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) % windowMs;
+}
+
+/**
+ * detailFetchedAt stamp for a detail fetch that just completed:
+ * backdated by the chat's jitter so TTL expiry spreads over
+ * [ttl - window, ttl] after the fetch instead of landing all at
+ * once. The stamp is only ever compared against the TTL.
+ */
+export function jitteredDetailFetchedAt(
+  mid: string,
+  now: number,
+  windowMs: number,
+): number {
+  return now - detailJitterMs(mid, windowMs);
 }

@@ -444,6 +444,41 @@ describe("extension host", () => {
       .rejects.toThrow(/https/);
   });
 
+  it("clickTab retries a failed guest start and opens the panel", async () => {
+    const backend = fakeBackend();
+    const ui = fakeUi();
+    const guests = new Map<string, FakeGuest>();
+    let failStart = true;
+    const host = new ExtensionHost({
+      backend, store: new MemoryExtensionStore(), ui,
+      createTransport: (record) => {
+        if (failStart) throw new Error("panel container is not mounted yet");
+        return fakeTransportFactory(guests)(record);
+      },
+    });
+    await host.start();
+    const manifest = {
+      ...baseManifest, scopes: ["ui.panel", "ui.customTab"],
+      ui: {
+        panel: { entry: "panel.html", title: "P" },
+        customTabs: [{ id: "t1", label: "T", iconUrl: "https://example.com/i.png" }],
+      },
+    };
+    const { files } = await host.inspectZip(extZip(manifest, { "panel.html": "<html></html>" }));
+    await host.install(files);
+    expect(host.isRunning("test-ext")).toBe(false);
+    failStart = false;
+    host.clickTab("test-ext", "t1");
+    expect(host.isRunning("test-ext")).toBe(true);
+    expect(ui.openPanel).toHaveBeenCalledWith("test-ext");
+    // Disabled: clickTab is a no-op (no restart, no panel).
+    await host.setEnabled("test-ext", false);
+    (ui.openPanel as ReturnType<typeof vi.fn>).mockClear();
+    host.clickTab("test-ext", "t1");
+    expect(host.isRunning("test-ext")).toBe(false);
+    expect(ui.openPanel).not.toHaveBeenCalled();
+  });
+
   it("button clicks are delivered with context", async () => {
     const { host, guests } = await makeHost();
     const manifest = {
@@ -452,6 +487,11 @@ describe("extension host", () => {
     };
     const { files } = await host.inspectZip(extZip(manifest));
     await host.install(files);
+    expect(host.buttonsFor("messageMenu")).toHaveLength(1);
+    await host.setEnabled("test-ext", false);
+    expect(host.buttonsFor("messageMenu")).toHaveLength(0);
+    expect(host.isRunning("test-ext")).toBe(false);
+    await host.setEnabled("test-ext", true);
     expect(host.buttonsFor("messageMenu")).toHaveLength(1);
     host.clickButton("test-ext", "b1", { location: "messageMenu", chatMid: "c", messageId: "1" });
     const event = guests.get("test-ext")!.received.find((m) => m.kind === "event") as { type: string; payload: { buttonId: string } };
@@ -556,5 +596,160 @@ describe("sticker-gif conversion code", () => {
     expect(parsed.frames[1].delayMs).toBe(200);
     // Each frame is a standalone PNG.
     expect(parsed.frames[1].png[0]).toBe(137);
+  });
+});
+
+// ------------------------------------------------------- auto-recovery --
+// Reload bug: guests created during boot/login were destroyed by the
+// UI tree change (or never announced guest-ready) and stayed zombie
+// "running" until a manual restart. The host must recover by itself,
+// and must never start a disabled extension while doing so.
+
+describe("extension auto-recovery", () => {
+  const buttonManifest = {
+    ...baseManifest, scopes: ["ui.button"],
+    ui: { buttons: [{ id: "b1", location: "messageMenu", label: "B" }] },
+  };
+
+  /** Guest factory whose Nth guest (0-based) never sends guest-ready. */
+  function flakyGuests(guests: Map<string, FakeGuest>, silent: (attempt: number) => boolean) {
+    let attempt = 0;
+    const base = fakeTransportFactory(guests);
+    return (record: InstalledExtension): GuestTransport => {
+      const mine = attempt++;
+      const transport = base(record);
+      if (!silent(mine)) return transport;
+      // Swallow the init -> guest-ready answer of this attempt.
+      return {
+        post: (msg) => { if (msg.kind !== "init") transport.post(msg); },
+        onMessage: (h) => transport.onMessage(h),
+        terminate: () => transport.terminate(),
+      };
+    };
+  }
+
+  async function makeFlakyHost(
+    createTransport: (record: InstalledExtension) => GuestTransport,
+    options: { guestReadyTimeoutMs?: number; maxStartAttempts?: number; clickTimeoutMs?: number } = {},
+  ) {
+    const ui = fakeUi();
+    const host = new ExtensionHost({
+      backend: fakeBackend(), store: new MemoryExtensionStore(), ui,
+      createTransport, hookTimeoutMs: 50,
+      guestReadyTimeoutMs: options.guestReadyTimeoutMs ?? 40,
+      maxStartAttempts: options.maxStartAttempts ?? 5,
+      startRetryDelayMs: 5,
+      clickTimeoutMs: options.clickTimeoutMs ?? 5000,
+    });
+    await host.start();
+    return { host, ui };
+  }
+
+  it("retries a failed guest start with backoff until it runs", async () => {
+    const guests = new Map<string, FakeGuest>();
+    let failuresLeft = 2;
+    const { host } = await makeFlakyHost((record) => {
+      if (failuresLeft-- > 0) throw new Error("panel container is not mounted yet");
+      return fakeTransportFactory(guests)(record);
+    });
+    const { files } = await host.inspectZip(extZip(baseManifest));
+    await host.install(files);
+    expect(host.isRunning("test-ext")).toBe(false);
+    await vi.waitFor(() => expect(host.isGuestReady("test-ext")).toBe(true));
+    host.dispose();
+  });
+
+  it("never retries a disabled extension", async () => {
+    let calls = 0;
+    const { host } = await makeFlakyHost(() => {
+      calls++;
+      throw new Error("panel container is not mounted yet");
+    });
+    const { files } = await host.inspectZip(extZip(baseManifest));
+    await host.install(files);
+    expect(calls).toBe(1);
+    await host.setEnabled("test-ext", false);
+    host.ensureRunning();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(calls).toBe(1);
+    expect(host.isRunning("test-ext")).toBe(false);
+    host.dispose();
+  });
+
+  it("restarts a guest that never announces guest-ready and delivers the queued click", async () => {
+    const guests = new Map<string, FakeGuest>();
+    const { host } = await makeFlakyHost(flakyGuests(guests, (attempt) => attempt === 0));
+    const { files } = await host.inspectZip(extZip(buttonManifest));
+    await host.install(files);
+    host.clickButton("test-ext", "b1", { location: "messageMenu", chatMid: "c", messageId: "1" });
+    await vi.waitFor(() => expect(host.isGuestReady("test-ext")).toBe(true));
+    const event = guests.get("test-ext")!.received.find((m) => m.kind === "event") as
+      { type: string; payload: { buttonId: string } } | undefined;
+    expect(event?.type).toBe("button.clicked");
+    expect(event?.payload.buttonId).toBe("b1");
+    host.dispose();
+  });
+
+  it("gives up with a toast after maxStartAttempts silent guests", async () => {
+    const guests = new Map<string, FakeGuest>();
+    const { host, ui } = await makeFlakyHost(
+      flakyGuests(guests, () => true),
+      { guestReadyTimeoutMs: 15, maxStartAttempts: 2 },
+    );
+    const { files } = await host.inspectZip(extZip(baseManifest));
+    await host.install(files);
+    await vi.waitFor(() =>
+      expect(ui.toasts.some((t) => t.includes("応答しません"))).toBe(true));
+    expect(host.isRunning("test-ext")).toBe(false);
+    host.dispose();
+  });
+
+  it("restarts the guest when a button click goes unanswered", async () => {
+    const guests = new Map<string, FakeGuest>();
+    const { host } = await makeFlakyHost(
+      flakyGuests(guests, (attempt) => attempt === 0),
+      { guestReadyTimeoutMs: 60000, clickTimeoutMs: 20 },
+    );
+    const { files } = await host.inspectZip(extZip(buttonManifest));
+    await host.install(files);
+    host.clickButton("test-ext", "b1", { location: "messageMenu", chatMid: "c", messageId: "1" });
+    await vi.waitFor(() => expect(host.isGuestReady("test-ext")).toBe(true));
+    const event = guests.get("test-ext")!.received.find((m) => m.kind === "event") as
+      { type: string } | undefined;
+    expect(event?.type).toBe("button.clicked");
+    host.dispose();
+  });
+
+  it("restarts the guest on guest-lost (iframe destroyed/reloaded)", async () => {
+    const guests = new Map<string, FakeGuest>();
+    const { host } = await makeFlakyHost(fakeTransportFactory(guests));
+    const { files } = await host.inspectZip(extZip(baseManifest));
+    await host.install(files);
+    await vi.waitFor(() => expect(host.isGuestReady("test-ext")).toBe(true));
+    const first = guests.get("test-ext")!;
+    first.send({ kind: "guest-lost" } as unknown as GuestMessage);
+    await vi.waitFor(() => expect(host.isGuestReady("test-ext")).toBe(true));
+    expect(first.terminated).toBe(true);
+    expect(guests.get("test-ext")).not.toBe(first);
+    host.dispose();
+  });
+
+  it("ensureRunning revives enabled extensions only", async () => {
+    const guests = new Map<string, FakeGuest>();
+    let failStart = true;
+    const { host } = await makeFlakyHost((record) => {
+      if (failStart) throw new Error("panel container is not mounted yet");
+      return fakeTransportFactory(guests)(record);
+    }, { guestReadyTimeoutMs: 60000 });
+    for (const id of ["ext-on", "ext-off"]) {
+      const { files } = await host.inspectZip(extZip({ ...baseManifest, id }));
+      await host.install(files);
+    }
+    await host.setEnabled("ext-off", false);
+    failStart = false;
+    host.ensureRunning();
+    expect(host.isRunning("ext-on")).toBe(true);
+    expect(host.isRunning("ext-off")).toBe(false);
+    host.dispose();
   });
 });

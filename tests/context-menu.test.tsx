@@ -75,7 +75,7 @@ describe("list right-click overlays", () => {
     await flush();
     expect(el.querySelector(".list-menu-header")?.textContent).toBe("佐藤 葵");
     expect(menuButtons(el)).toEqual(
-      expect.arrayContaining(["プロフィール表示", "midをコピー", "生データ"]),
+      expect.arrayContaining(["プロフィール表示", "生データ"]),
     );
     const raw = [...el.querySelectorAll(".list-menu-overlay button")]
       .find((b) => b.textContent?.trim() === "生データ")!;
@@ -116,7 +116,7 @@ describe("list right-click overlays", () => {
     rightClick(el.querySelector('[data-mid="c-group"]')!);
     await flush();
     expect(menuButtons(el)).toEqual(
-      expect.arrayContaining(["開く", "既読にする", "ノートを開く", "midをコピー", "生データ"]),
+      expect.arrayContaining(["開く", "既読にする", "ノートを開く", "生データ"]),
     );
     [...el.querySelectorAll(".list-menu-overlay button")]
       .find((b) => b.textContent?.trim() === "既読にする")!
@@ -156,7 +156,7 @@ describe("list right-click overlays", () => {
     rightClick(el.querySelector('[data-mid="s-1"]')!);
     await flush();
     expect(menuButtons(el)).toEqual(
-      expect.arrayContaining(["開く", "midをコピー", "生データ"]),
+      expect.arrayContaining(["開く", "生データ"]),
     );
     [...el.querySelectorAll(".list-menu-overlay button")]
       .find((b) => b.textContent?.trim() === "生データ")!
@@ -175,7 +175,7 @@ describe("list right-click overlays", () => {
     rightClick(el2.querySelector('[data-mid="m-1"]')!);
     await flush();
     expect(menuButtons(el2)).toEqual(
-      expect.arrayContaining(["開く", "既読にする", "ノートを開く", "midをコピー", "生データ"]),
+      expect.arrayContaining(["開く", "既読にする", "ノートを開く", "生データ"]),
     );
     [...el2.querySelectorAll(".list-menu-overlay button")]
       .find((b) => b.textContent?.trim() === "生データ")!

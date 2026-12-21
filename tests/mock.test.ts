@@ -108,7 +108,7 @@ describe("MockBackend data", () => {
     expect(friends.every((f) => f.isFriend && f.displayName)).toBe(true);
 
     const chats = await b.listChats();
-    expect(chats).toHaveLength(7);
+    expect(chats).toHaveLength(8);
     expect(chats.some((c) => c.name === "Keepメモ")).toBe(true);
     expect(new Set(chats.map((c) => c.type))).toEqual(new Set(["user", "group", "room"]));
     for (const chat of chats) {

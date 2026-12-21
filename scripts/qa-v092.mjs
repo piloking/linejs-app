@@ -156,7 +156,7 @@ try {
     await page.waitForTimeout(500);
     const cards = await page.locator(".note-card").allInnerTexts();
     info(`group note cards: ${cards.map((c) => c.replace(/\n/g, " | ")).join(" ;; ")}`);
-    check("group note list shows 3 seed notes", cards.length === 3, `${cards.length}`);
+    check("group note list shows 5 seed notes", cards.length === 5, `${cards.length}`);
     check("group note list: title + author (佐藤 花)",
       cards.some((c) => c.includes("グループノートのサンプル") && c.includes("佐藤 花")));
     check("group note list: media-only note is （メディア） + author 鈴木 健",

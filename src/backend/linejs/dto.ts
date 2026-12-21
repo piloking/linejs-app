@@ -53,6 +53,7 @@ export function contactToUserDto(contact: LINETypes.Contact, isFriend: boolean):
     statusMessage: contact.statusMessage || undefined,
     pictureUrl: pictureUrl(contact.picturePath) ?? (contact.thumbnailUrl || undefined),
     isFriend,
+    isOfficial: contact.type === "PROMOTION_BOT" || undefined,
   };
 }
 
@@ -64,6 +65,7 @@ export function contactV3ToUserDto(raw: LINETypes.GetContactV3Response, isFriend
     statusMessage: detail?.statusMessage?.content || undefined,
     pictureUrl: pictureUrl(detail?.picturePath),
     isFriend,
+    isOfficial: raw.userType === "BOT" || undefined,
   };
 }
 

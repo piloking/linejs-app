@@ -53,6 +53,7 @@ type SquareNoteTimeline = Timeline & {
 type NotePostEmbedded = NotePost & {
   comments?: NoteComment[];
   hasMedia?: boolean;
+  linkPreview?: { url: string; title?: string; description?: string; siteName?: string };
 };
 
 function validateInput(input: NoteInput): NoteInput {
@@ -115,6 +116,7 @@ export class NoteAdapter {
         this.#commentToDto(comment, post.postId)
       ),
       hasMedia: post.hasMedia ?? false,
+      ...(post.linkPreview?.url ? { linkPreview: post.linkPreview } : {}),
     };
   }
 

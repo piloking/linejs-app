@@ -6,13 +6,14 @@ import {
   type ChatDto,
   type ChatSortMode,
   type ProfileDto,
+  type SquareChatDto,
   type UserDto,
 } from "../backend/types";
 import { useVirtualList } from "./virtual";
 import { Icon } from "./icons";
 import type { ExtensionHost } from "../extensions/host";
 import { toLineChat, toLineContact } from "../extensions/normalize";
-import { Avatar, EmptyState, ErrorBox, ListNotice, ProfileModal, RowContextMenu, SearchBox, Spinner, UnreadBadge, copyText, searchPlaceholder, toggleFavoriteFriend, useFavoriteFriends, type ContextMenuItem, type ProfileModalUser } from "./components";
+import { Avatar, EmptyState, ErrorBox, ListNotice, ProfileModal, RowContextMenu, SearchBox, Spinner, UnreadBadge, searchPlaceholder, toggleFavoriteFriend, useFavoriteFriends, type ContextMenuItem, type ProfileModalUser } from "./components";
 import { formatListTime, tt } from "./format";
 import { PENDING_LINE_ID_KEY } from "./links";
 
@@ -33,10 +34,6 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
   const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [notice, setNotice] = useState("");
   const favorites = useFavoriteFriends();
-  const copyMid = (mid: string) => {
-    void copyText(mid).then((ok) =>
-      setNotice(ok ? `midをコピーしました: ${mid}` : `コピーできませんでした。mid: ${mid}`));
-  };
   const extItems = (
     location: "friendMenu" | "userMenu",
     user: UserDto,
@@ -67,7 +64,6 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
           label: favorites.has(f.mid) ? "お気に入りから外す" : tt("talk.menu.addfavorite", "お気に入りに追加"),
           onClick: () => { toggleFavoriteFriend(f.mid); },
         },
-        { label: "midをコピー", onClick: () => copyMid(f.mid) },
         ...extItems("friendMenu", f),
       ],
     });
@@ -80,7 +76,6 @@ export function FriendsList({ profile, friends, error, activeMid, onRetry, onOpe
       items: [
         { label: tt("Keep.info.from.keepmemo", "Keepメモ"), onClick: () => onOpenChat(profile.mid) },
         { label: "プロフィール表示", onClick: () => setProfileUser({ ...profile, isSelf: true }) },
-        { label: "midをコピー", onClick: () => copyMid(profile.mid) },
         ...extItems("userMenu", self),
       ],
     });
@@ -164,6 +159,68 @@ interface ChatsProps {
   /** Open group notes (right-click menu, group chats only). */
   onOpenNotes?: (chat: ChatDto) => void;
   extHost?: ExtensionHost | null;
+  /**
+   * Mids of official-account (PROMOTION_BOT) 1:1 chats. ChatDto carries
+   * no official flag (the raw Contact.type is dropped by the DTO layer),
+   * so the caller/backend must supply the set; without it the
+   * 公式アカウント tab matches nothing and 友だち includes official chats.
+   */
+  officialMids?: ReadonlySet<string>;
+  /** Total open-chat (Square) unread count, for the tab's unread dot. */
+  squareUnreadCount?: number;
+  /**
+   * Open chats (m… SquareChats) for the オープンチャット category: listed
+   * in the same row form as talk chats, not the Square (s…) list.
+   */
+  squareChats?: SquareChatDto[] | null;
+  /** Open an open-chat room from the オープンチャット category. */
+  onOpenSquareChat?: (chat: SquareChatDto) => void;
+  /** Mark an open chat read (right-click menu in the category). */
+  onMarkReadSquareChat?: (chat: SquareChatDto) => Promise<void>;
+}
+
+/** Chat-list category tabs (desktop.chatfolder.tab.*). */
+export type ChatCategory = "all" | "friends" | "groups" | "official" | "openchats";
+
+const CHAT_CATEGORY_KEY = "linejs-app:chatCategory";
+export function loadChatCategory(): ChatCategory {
+  try {
+    const v = localStorage.getItem(CHAT_CATEGORY_KEY);
+    if (v === "all" || v === "friends" || v === "groups" || v === "official" || v === "openchats") return v;
+  } catch { /* ignore */ }
+  return "all";
+}
+
+/**
+ * Category membership. 友だち is every 1:1 chat that is not an official
+ * account — including Keepメモ (the self chat is type "user"), so it stays
+ * reachable outside すべて. オープンチャット (m… SquareChats) are not in
+ * `chats`; that category lists `squareChats` instead, so nothing here
+ * matches it.
+ */
+export function chatInCategory(
+  chat: ChatDto,
+  category: ChatCategory,
+  officialMids?: ReadonlySet<string>,
+): boolean {
+  switch (category) {
+    case "all": return true;
+    case "friends": return chat.type === "user" && !chat.isOfficial && !officialMids?.has(chat.mid);
+    case "groups": return chat.type === "group" || chat.type === "room";
+    case "official": return chat.type === "user" && (!!chat.isOfficial || !!officialMids?.has(chat.mid));
+    case "openchats": return false;
+  }
+}
+
+/** Whether the category tab shows the green unread dot. */
+export function categoryHasUnread(
+  chats: ChatDto[] | null,
+  category: ChatCategory,
+  officialMids?: ReadonlySet<string>,
+  squareUnreadCount?: number,
+): boolean {
+  if (category === "openchats") return (squareUnreadCount ?? 0) > 0;
+  return !!chats?.some((c) => c.unreadCount > 0 && chatInCategory(c, category, officialMids));
 }
 
 const SORT_MODE_KEY = "linejs-app:chatSortMode";
@@ -175,7 +232,7 @@ export function loadChatSortMode(): ChatSortMode {
   return "unread";
 }
 
-export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMarkReadChat, onOpenNotes, extHost }: ChatsProps) {
+export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMarkReadChat, onOpenNotes, extHost, officialMids, squareUnreadCount, squareChats, onOpenSquareChat, onMarkReadSquareChat }: ChatsProps) {
   const [menu, setMenu] = useState<{ title: string; x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [notice, setNotice] = useState("");
   const openChatMenu = (e: MouseEvent, c: ChatDto) => {
@@ -198,13 +255,6 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
           label: tt("setting.shortcut.open.note", "ノートを開く"),
           onClick: () => onOpenNotes(c),
         } as ContextMenuItem] : []),
-        {
-          label: "midをコピー",
-          onClick: () => {
-            void copyText(c.mid).then((ok) =>
-              setNotice(ok ? `midをコピーしました: ${c.mid}` : `コピーできませんでした。mid: ${c.mid}`));
-          },
-        },
         ...(extButtons.length ? [
           { separator: true } as ContextMenuItem,
           ...extButtons.map((b): ContextMenuItem => ({
@@ -226,17 +276,45 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
     setSortMode(mode);
     try { localStorage.setItem(SORT_MODE_KEY, mode); } catch { /* ignore */ }
   };
+  const [category, setCategory] = useState<ChatCategory>(() => loadChatCategory());
+  const changeCategory = (next: ChatCategory) => {
+    setCategory(next);
+    try { localStorage.setItem(CHAT_CATEGORY_KEY, next); } catch { /* ignore */ }
+  };
+  // Open-chat category rows: SquareChats in talk-row form. The original
+  // DTO is kept alongside for open/mark-read.
+  const squareByMid = useMemo(
+    () => new Map((squareChats ?? []).map((c) => [c.mid, c] as const)),
+    [squareChats],
+  );
   const filtered = useMemo(() => {
+    if (category === "openchats") {
+      const rows: ChatDto[] = (squareChats ?? []).map((c) => ({
+        mid: c.mid, type: "group", name: c.name, pictureUrl: c.pictureUrl,
+        memberCount: c.memberCount, unreadCount: c.unreadCount,
+        lastMessage: c.lastMessage, lastMessageText: c.lastMessageText,
+        lastMessageAt: c.lastMessageAt, pinned: c.pinned, muted: c.muted,
+        mentioned: c.mentioned,
+      }));
+      const q = query.trim().normalize("NFKC").toLowerCase();
+      const list = q
+        ? rows.filter((c) =>
+            c.name.normalize("NFKC").toLowerCase().includes(q)
+            || chatLastMessageText(c).normalize("NFKC").toLowerCase().includes(q))
+        : rows;
+      return applyChatSort(list, sortMode);
+    }
     if (!chats) return [];
+    const inCategory = chats.filter((c) => chatInCategory(c, category, officialMids));
     // Name / last-message preview substring, case/width-insensitive.
     const q = query.trim().normalize("NFKC").toLowerCase();
     const list = q
-      ? chats.filter((c) =>
+      ? inCategory.filter((c) =>
           c.name.normalize("NFKC").toLowerCase().includes(q)
           || chatLastMessageText(c).normalize("NFKC").toLowerCase().includes(q))
-      : chats;
+      : inCategory;
     return applyChatSort(list, sortMode);
-  }, [chats, query, sortMode]);
+  }, [chats, squareChats, query, sortMode, category, officialMids]);
   const chatKeys = useMemo(() => filtered.map((c) => c.mid), [filtered]);
   const estimateChat = useCallback(() => 76, []);
   const virtual = useVirtualList({ keys: chatKeys, estimateHeight: estimateChat, anchorPrepend: false });
@@ -246,6 +324,26 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
       <header class="list-header"><h1>{tt("menu.menubar.view.chat", "トーク")}</h1></header>
       <ListNotice text={notice} onClose={() => setNotice("")} />
       <SearchBox value={query} onInput={setQuery} placeholder={tt("chatlist.search.hint.chatList", "トークルーム検索")} />
+      <div class="chat-category-tabs" role="tablist" aria-label="カテゴリ">
+        {([
+          ["all", tt("desktop.chatfolder.tab.all", "すべて")],
+          ["friends", tt("desktop.chatfolder.tab.friends", "友だち")],
+          ["groups", tt("desktop.chatfolder.tab.groups", "グループ")],
+          ["official", tt("desktop.chatfolder.tab.officialaccounts", "公式アカウント")],
+          ["openchats", tt("desktop.chatfolder.tab.openchats", "オープンチャット")],
+        ] as [ChatCategory, string][]).map(([cat, label]) => {
+          const hasUnread = categoryHasUnread(chats, cat, officialMids, squareUnreadCount);
+          return (
+            <button key={cat} type="button" role="tab" data-category={cat}
+              aria-selected={category === cat}
+              aria-label={hasUnread ? `${label}（未読あり）` : label}
+              class={category === cat ? "active" : ""} onClick={() => changeCategory(cat)}>
+              {label}
+              {hasUnread && <span class="category-unread-dot" aria-hidden="true" />}
+            </button>
+          );
+        })}
+      </div>
       <div class="sort-switch" role="tablist" aria-label="並び順">
         {([
           ["unread", "未読順"],
@@ -258,8 +356,10 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
       </div>
       <div class="list-scroll" ref={virtual.scrollRef}>
         {error && <ErrorBox message={error} onRetry={onRetry} />}
-        {!chats && !error && <Spinner />}
-        {chats && filtered.length === 0 && <EmptyState text={query ? tt("chat.msg.search.result.noResult", "検索結果がありません") : sortMode === "unreadOnly" ? "未読のトークはありません" : "トークがありません"} />}
+        {category === "openchats"
+          ? (!squareChats && !error && <Spinner />)
+          : (!chats && !error && <Spinner />)}
+        {(category === "openchats" ? !!squareChats : !!chats) && filtered.length === 0 && <EmptyState text={query ? tt("chat.msg.search.result.noResult", "検索結果がありません") : sortMode === "unreadOnly" ? "未読のトークはありません" : category === "friends" ? "友だちとのトークはありません" : category === "groups" ? "グループのトークはありません" : category === "official" ? "公式アカウントのトークはありません" : category === "openchats" ? "オープンチャットのトークはありません" : "トークがありません"} />}
         <div class="virtual-spacer" style={{ height: virtual.range.totalHeight }}>
           <div class="virtual-window" style={{ transform: `translateY(${virtual.range.offsetTop}px)` }}>
         {filtered.slice(virtual.range.start, virtual.range.end).map((c) => (
@@ -267,8 +367,33 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
           <button type="button" data-mid={c.mid}
             class={`list-row list-row-button chat-row chatlist-item ${activeMid === c.mid ? "active" : ""}`}
             aria-label={`${c.name}${c.unreadCount ? `、未読${c.unreadCount}件` : ""}${c.muted ? "、通知オフ" : ""}${c.mentioned ? "、メンションあり" : ""}`}
-            onClick={() => onOpenChat(c.mid)}
-            onContextMenu={(e: MouseEvent) => openChatMenu(e, c)}>
+            onClick={() => {
+              if (category === "openchats") {
+                const sc = squareByMid.get(c.mid);
+                if (sc) onOpenSquareChat?.(sc);
+              } else onOpenChat(c.mid);
+            }}
+            onContextMenu={(e: MouseEvent) => {
+              if (category !== "openchats") { openChatMenu(e, c); return; }
+              e.preventDefault();
+              const sc = squareByMid.get(c.mid);
+              if (!sc) return;
+              setMenu({
+                title: sc.name, x: e.clientX, y: e.clientY,
+                items: [
+                  { label: tt("keep.label.open", "開く"), onClick: () => onOpenSquareChat?.(sc) },
+                  ...(sc.unreadCount > 0 && onMarkReadSquareChat ? [{
+                    label: "既読にする",
+                    onClick: () => {
+                      void onMarkReadSquareChat(sc)
+                        .then(() => setNotice(`「${sc.name}」を既読にしました`))
+                        .catch((err: unknown) => setNotice(
+                          `既読にできませんでした: ${err instanceof Error ? err.message : String(err)}`));
+                    },
+                  } as ContextMenuItem] : []),
+                ],
+              });
+            }}>
             <Avatar name={c.name} pictureUrl={c.pictureUrl} size={48} mid={c.mid} />
             <span class="list-row-main info">
               <span class="list-row-name title-box">

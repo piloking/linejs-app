@@ -69,6 +69,8 @@ export interface UserDto {
   isFriend: boolean;
   /** Square bot (v… mid; not a SquareMember, resolved via getSquareBot). */
   isBot?: boolean;
+  /** Official account (Contact.type PROMOTION_BOT / V3 userType BOT). */
+  isOfficial?: boolean;
 }
 
 /** Display name for the chat with oneself (i18n Keep.info.from.keepmemo). */
@@ -101,8 +103,15 @@ export interface ChatDto {
   pinned?: boolean;
   /** Notification muted (group/room: Chat.notificationDisabled). */
   muted?: boolean;
+  /**
+   * Hidden from the chat list (SEND_CHAT_HIDDEN / SEND_CHAT_REMOVED).
+   * The record (incl. mute setting) is kept; a new message unhides.
+   */
+  hidden?: boolean;
   /** Last message mentions the logged-in user (chatlistItem mention). */
   mentioned?: boolean;
+  /** 1:1 chat with an official account (公式アカウント category). */
+  isOfficial?: boolean;
 }
 
 export type MessageKind =
@@ -309,6 +318,11 @@ export interface SquareChatDto {
   mentioned?: boolean;
   pinned?: boolean;
   memberCount?: number;
+  /**
+   * Notification muted for this SquareChat (own SquareChatMember
+   * .notificationForMessage === false, NOTIFIED_UPDATE_SQUARE_CHAT_MEMBER).
+   */
+  muted?: boolean;
 }
 
 /**
@@ -398,6 +412,20 @@ export interface NoteDto {
    * placeholder shown for an empty text.
    */
   hasMedia: boolean;
+  /**
+   * URL preview from additionalContents { title, main, sub,
+   * url.targetUrl } when the note links a page. Displayed as a
+   * preview card (unlike note media, which is never shown).
+   */
+  linkPreview?: NoteLinkPreviewDto;
+}
+
+export interface NoteLinkPreviewDto {
+  url: string;
+  title?: string;
+  description?: string;
+  /** Host name (additionalContents.sub). */
+  siteName?: string;
 }
 
 export interface NoteCommentDto {

@@ -22,8 +22,12 @@ const decoder = new TextDecoder();
 const textOf = (record: InstalledExtension, path: string) =>
   decoder.decode(record.files[path] ?? new Uint8Array());
 
-function portTransport(port: MessagePort, terminate: () => void): GuestTransport {
+function portTransport(
+  port: MessagePort,
+  terminate: () => void,
+): GuestTransport & { notifyLost(): void } {
   let handler: ((msg: GuestMessage) => void) | null = null;
+  let lostNotified = false;
   const queued: HostMessage[] = [];
   port.onmessage = (event) => handler?.(event.data as GuestMessage);
   port.start();
@@ -35,6 +39,15 @@ function portTransport(port: MessagePort, terminate: () => void): GuestTransport
     },
     onMessage(h) { handler = h; },
     terminate,
+    // The guest document is gone (iframe removed/reloaded): the
+    // transferred port is dead and cannot be re-sent, so tell the host
+    // to restart the guest with a fresh transport. Synthetic message,
+    // handled in host.ts before the GuestMessage kinds.
+    notifyLost() {
+      if (lostNotified) return;
+      lostNotified = true;
+      handler?.({ kind: "guest-lost" } as unknown as GuestMessage);
+    },
   };
 }
 
@@ -177,12 +190,35 @@ export function createBrowserTransportFactory(
     // document (no init-port listener) and lost; the real guest load
     // afterwards is then suppressed by the portSent guard.
     let documentSent = false;
+    let terminated = false;
+    const transport = portTransport(channel.port1, () => {
+      terminated = true;
+      observer.disconnect();
+      window.removeEventListener("message", onMessage);
+      wrapper.remove();
+      channel.port1.close();
+    });
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframe.contentWindow) return;
       const kind = (event.data as { kind?: string } | null)?.kind;
       if (kind === "guest-listening") {
-        sendPort();
-      } else if (kind === "sandbox-ready" && options.sandboxUrl && !documentSent) {
+        if (portSent) {
+          // A second guest-listening means the iframe document was
+          // replaced (extension page reload, iframe moved in the DOM):
+          // the port already transferred to the old document is dead
+          // and cannot be re-sent. Ask the host to restart the guest.
+          console.error(`[lineext] ${record.id} guest document reloaded; port lost`);
+          transport.notifyLost();
+        } else {
+          sendPort();
+        }
+      } else if (kind === "sandbox-ready" && options.sandboxUrl) {
+        if (documentSent) {
+          // Sandbox page reloaded (e.g. extension reload): same as above.
+          console.error(`[lineext] ${record.id} sandbox page reloaded; port lost`);
+          transport.notifyLost();
+          return;
+        }
         // Extension build: the MV3 sandbox page is up; hand it the
         // extension document, which it navigates to as a blob
         // (inline scripts allowed there). Its message listener was
@@ -192,22 +228,39 @@ export function createBrowserTransportFactory(
         iframe.contentWindow?.postMessage({ kind: "panel-document", html }, "*");
       }
     };
+    // If the wrapper leaves the document (panel container remounted by
+    // a UI tree change: boot -> login -> main), the iframe document is
+    // destroyed and the port dies with it. Detect and let the host
+    // restart the guest into the new container instead of leaving a
+    // zombie that never answers ("リロード後、拡張機能が応答しない").
+    let wasConnected = wrapper.isConnected;
+    const observer = new MutationObserver(() => {
+      if (wrapper.isConnected) {
+        wasConnected = true;
+        return;
+      }
+      if (!terminated && wasConnected) {
+        console.error(`[lineext] ${record.id} panel iframe removed from DOM; port lost`);
+        transport.notifyLost();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    iframe.addEventListener("error", () => {
+      console.error(`[lineext] ${record.id} panel iframe error`);
+    });
     window.addEventListener("message", onMessage);
     if (options.sandboxUrl) {
       iframe.src = options.sandboxUrl;
     } else {
+      // No load-event fallback: if the SDK ran, guest-listening has
+      // already sent the port; if it never ran (CSP-blocked inline
+      // script), posting the port on load only loses it and blocks a
+      // later guest-listening. The host's guest-ready watchdog
+      // restarts such a guest and eventually toasts.
       iframe.srcdoc = html;
-      // Fallback only: a single srcdoc document whose SDK listener is
-      // registered (in <head>) before load. Normally guest-listening
-      // has already sent the port and this is a no-op.
-      iframe.addEventListener("load", sendPort);
     }
 
-    return portTransport(channel.port1, () => {
-      window.removeEventListener("message", onMessage);
-      wrapper.remove();
-      channel.port1.close();
-    });
+    return transport;
   };
 }
 

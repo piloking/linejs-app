@@ -3,7 +3,7 @@
 // Routes: #/notes/group/:chatMid[...] and
 // #/notes/square/:squareMid/:squareChatMid[...] (see router.ts).
 import { useCallback, useEffect, useState } from "preact/hooks";
-import type { LineBackend, NoteDto, NoteScope, ProfileDto } from "../backend/types";
+import type { LineBackend, NoteDto, NoteLinkPreviewDto, NoteScope, ProfileDto } from "../backend/types";
 import { Icon } from "./icons";
 import {
   Avatar,
@@ -46,6 +46,38 @@ function noteCardText(note: NoteDto): { title: string; body: string } {
     title: lines[titleIndex],
     body: lines.slice(titleIndex + 1).join("\n").trim(),
   };
+}
+
+
+/**
+ * URL preview card (additionalContents). Only http/https links
+ * open, in a new tab with noopener; other schemes render as a
+ * plain (non-link) card. In the list the card sits inside the
+ * note-card <button>, so it must not be an <a> there.
+ */
+function NoteLinkPreview({ preview, asLink }: { preview: NoteLinkPreviewDto; asLink: boolean }) {
+  let host = preview.siteName ?? "";
+  let safeUrl = "";
+  try {
+    const u = new URL(preview.url);
+    if (u.protocol === "http:" || u.protocol === "https:") safeUrl = u.href;
+    if (!host) host = u.hostname;
+  } catch { /* keep host from siteName, no link */ }
+  const inner = (
+    <>
+      {preview.title && <span class="note-link-title">{preview.title}</span>}
+      {preview.description && <span class="note-link-desc">{preview.description}</span>}
+      <span class="note-link-host">{host || preview.url}</span>
+    </>
+  );
+  if (asLink && safeUrl) {
+    return (
+      <a class="note-link-preview" href={safeUrl} target="_blank" rel="noopener noreferrer">
+        {inner}
+      </a>
+    );
+  }
+  return <span class="note-link-preview">{inner}</span>;
 }
 
 export function NotesPage({ backend, scope, view, postId, profile, title, onBack }: Props) {
@@ -260,6 +292,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
               <div class={`note-body-text${note.text.trim() ? "" : " muted"}`}>
                 {note.text.trim() ? note.text : emptyNoteLabel(note)}
               </div>
+              {note.linkPreview && <NoteLinkPreview preview={note.linkPreview} asLink />}
               <div class="note-actions">
                 <button
                   type="button"
@@ -360,6 +393,7 @@ export function NotesPage({ backend, scope, view, postId, profile, title, onBack
               >
                 <span class="note-card-title">{card.title}</span>
                 {card.body && <span class="note-card-body">{card.body}</span>}
+                {item.linkPreview && <NoteLinkPreview preview={item.linkPreview} asLink={false} />}
                 <span class="note-card-meta">
                   {item.authorName} ・ {formatWhen(item.updatedAt)} ・ <Icon name="heart" size={12} /> {item.likeCount} ・ <Icon name="comment" size={12} /> {item.commentCount}
                 </span>

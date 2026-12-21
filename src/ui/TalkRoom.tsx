@@ -1,3 +1,4 @@
+import type { ComponentChild } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { BackendEvent, ChatDto, LineBackend, MediaTransferProgress, MessageDto, ProfileDto, UserDto } from "../backend/types";
 import type { ConnectionSettings } from "../backend/types";
@@ -8,7 +9,7 @@ import type { ExtensionHost } from "../extensions/host";
 import { renderMarkdown } from "../extensions/markdown";
 import { toLineChat, toLineMessage, toLineSquareChat, toSquareMessage } from "../extensions/normalize";
 import type { RenderMessageResult } from "../extensions/types";
-import { Picker } from "./Picker";
+import { Picker, VirtualPickerGrid } from "./Picker";
 import {
   buildMessageRows, defaultMediaFileName, ForwardDialog, forwardMedia,
   hasSaveFilePicker, ImageGroup, loadMediaBlob, MEDIA_KINDS, MediaViewer,
@@ -19,10 +20,212 @@ import { isExtensionRuntime } from "../state/runtime";
 import { FlexMessageView } from "./FlexMessage";
 import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
 import { Icon } from "./icons";
+import { ReactionImage, STANDARD_REACTIONS } from "./reactions";
 import { useVirtualList } from "./virtual";
 import { clearDraft, loadDraft, saveDraft } from "./ui-cache";
 
 export interface IncomingEvent { seq: number; event: BackendEvent }
+
+/* ---- Composer (contenteditable) LINE emoji ---------------------------
+ * The composer is a contenteditable div so inserted LINE emoji render
+ * as images inline. The DOM is the source of truth while editing:
+ * each emoji is an <img data-product-id data-sticon-id> and
+ * serializeComposer walks the DOM in order, emitting the "(emoji)"
+ * placeholder plus the matching lineEmojis entry, so body order and
+ * REPLACE metadata order always correspond (deletion, mid-text
+ * insertion and multiple emoji included). The `text` /
+ * `pendingLineEmojis` states are mirrors of that serialization
+ * (draft save, mention query, send-button state read them). */
+
+export interface ComposerLineEmoji { productId: string; sticonId: string }
+
+export const LINE_EMOJI_PLACEHOLDER = "(emoji)";
+
+/** Same sticonshop URL pattern the backend/Picker use for emoji images. */
+export function lineEmojiImageUrl(productId: string, sticonId: string): string {
+  return `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${productId}/android/${sticonId}.png`;
+}
+
+export function createComposerEmojiImg(doc: Document, emoji: ComposerLineEmoji): HTMLImageElement {
+  const img = doc.createElement("img");
+  img.className = "composer-line-emoji line-emoji-img";
+  img.src = lineEmojiImageUrl(emoji.productId, emoji.sticonId);
+  img.alt = LINE_EMOJI_PLACEHOLDER;
+  img.draggable = false;
+  img.referrerPolicy = "no-referrer";
+  img.dataset.productId = emoji.productId;
+  img.dataset.sticonId = emoji.sticonId;
+  return img;
+}
+
+function composerEmojiOf(node: Node): ComposerLineEmoji | null {
+  if (node.nodeType !== 1) return null;
+  const el = node as HTMLElement;
+  if (el.tagName !== "IMG") return null;
+  const { productId, sticonId } = el.dataset;
+  return productId && sticonId ? { productId, sticonId } : null;
+}
+
+/**
+ * DOM -> { text, lineEmojis }. Text nodes verbatim (nbsp normalized to
+ * space), emoji imgs become "(emoji)" in DOM order, <br> and block
+ * boundaries become "\n". Unknown elements are recursed into (rich
+ * paste is intercepted, but drag-drop / IME may still produce them).
+ */
+export function serializeComposer(root: Node): { text: string; lineEmojis: ComposerLineEmoji[] } {
+  const lineEmojis: ComposerLineEmoji[] = [];
+  let text = "";
+  const walk = (node: Node, isRoot: boolean) => {
+    node.childNodes.forEach((child) => {
+      if (child.nodeType === 3) {
+        text += (child.textContent ?? "").replace(/\u00a0/g, " ");
+        return;
+      }
+      if (child.nodeType !== 1) return;
+      const emoji = composerEmojiOf(child);
+      if (emoji) {
+        text += LINE_EMOJI_PLACEHOLDER;
+        lineEmojis.push(emoji);
+        return;
+      }
+      const tag = (child as HTMLElement).tagName;
+      if (tag === "BR") { text += "\n"; return; }
+      const block = tag === "DIV" || tag === "P" || tag === "LI";
+      if (block && !isRoot && text && !text.endsWith("\n")) text += "\n";
+      walk(child, false);
+    });
+  };
+  walk(root, true);
+  return { text, lineEmojis };
+}
+
+/**
+ * Rebuild composer DOM from serialized text + emoji list (draft
+ * restore, line:// prefill, clear). Placeholders are matched to
+ * lineEmojis in order; surplus placeholders stay literal text and
+ * surplus emoji entries are dropped.
+ */
+export function renderComposerContent(
+  root: HTMLElement,
+  text: string,
+  lineEmojis: ComposerLineEmoji[],
+): void {
+  const doc = root.ownerDocument;
+  root.replaceChildren();
+  let emojiIndex = 0;
+  const parts = text.split(LINE_EMOJI_PLACEHOLDER);
+  parts.forEach((part, i) => {
+    if (part) {
+      part.split("\n").forEach((line, j) => {
+        if (j > 0) root.appendChild(doc.createElement("br"));
+        if (line) root.appendChild(doc.createTextNode(line));
+      });
+    }
+    if (i < parts.length - 1) {
+      const emoji = lineEmojis[emojiIndex++];
+      if (emoji) root.appendChild(createComposerEmojiImg(doc, emoji));
+      else root.appendChild(doc.createTextNode(LINE_EMOJI_PLACEHOLDER));
+    }
+  });
+}
+
+/**
+ * Map a serialized-text offset to a DOM position (for mention
+ * replacement). Emoji count as placeholder length, <br>/block
+ * boundaries as one "\n". Offsets inside a placeholder clamp to
+ * before/after the img.
+ */
+export function composerPositionAt(
+  root: HTMLElement,
+  offset: number,
+): { node: Node; offset: number } {
+  let remaining = Math.max(0, offset);
+  let result: { node: Node; offset: number } | null = null;
+  const walk = (parent: Node, isRoot: boolean): boolean => {
+    const children = [...parent.childNodes];
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child.nodeType === 3) {
+        const len = (child.textContent ?? "").length;
+        if (remaining <= len) { result = { node: child, offset: remaining }; return true; }
+        remaining -= len;
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      if (composerEmojiOf(child)) {
+        if (remaining < LINE_EMOJI_PLACEHOLDER.length) {
+          result = remaining === 0
+            ? { node: parent, offset: i }
+            : { node: parent, offset: i + 1 };
+          return true;
+        }
+        remaining -= LINE_EMOJI_PLACEHOLDER.length;
+        continue;
+      }
+      const tag = (child as HTMLElement).tagName;
+      if (tag === "BR") {
+        if (remaining === 0) { result = { node: parent, offset: i }; return true; }
+        remaining -= 1;
+        continue;
+      }
+      const block = tag === "DIV" || tag === "P" || tag === "LI";
+      if (block && !isRoot && i > 0) {
+        if (remaining === 0) { result = { node: parent, offset: i }; return true; }
+        remaining -= 1;
+      }
+      if (walk(child, false)) return true;
+    }
+    return false;
+  };
+  if (!walk(root, true) || !result) {
+    return { node: root, offset: root.childNodes.length };
+  }
+  return result;
+}
+
+/** Caret offset in serialized-text coordinates, or null if outside. */
+export function composerCaretOffset(root: HTMLElement): number | null {
+  const sel = root.ownerDocument.getSelection?.();
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.startContainer)) return null;
+  const prefix = range.cloneRange();
+  prefix.selectNodeContents(root);
+  prefix.setEnd(range.startContainer, range.startOffset);
+  return serializeComposer(prefix.cloneContents()).text.length;
+}
+
+/* Draft emoji metadata: the draft text itself stays plain
+ * ("(emoji)" placeholders, ui-cache) and the product/sticon list is
+ * kept beside it in localStorage so a restored draft renders images
+ * again and sends with REPLACE metadata. Count-validated on restore;
+ * a mismatch (literal "(emoji)" typed by hand, stale entry) drops
+ * the metadata and the placeholders stay literal text. */
+const draftEmojisKey = (chatMid: string) => `linejs-app:draft-emojis:${chatMid}`;
+
+export function loadDraftEmojis(chatMid: string, draftText: string): ComposerLineEmoji[] {
+  try {
+    const raw = localStorage.getItem(draftEmojisKey(chatMid));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const emojis = parsed.filter((e): e is ComposerLineEmoji =>
+      !!e && typeof e === "object"
+      && typeof (e as ComposerLineEmoji).productId === "string"
+      && typeof (e as ComposerLineEmoji).sticonId === "string");
+    const placeholders = draftText.split(LINE_EMOJI_PLACEHOLDER).length - 1;
+    return emojis.length === placeholders ? emojis : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDraftEmojis(chatMid: string, emojis: ComposerLineEmoji[]): void {
+  try {
+    if (emojis.length) localStorage.setItem(draftEmojisKey(chatMid), JSON.stringify(emojis));
+    else localStorage.removeItem(draftEmojisKey(chatMid));
+  } catch { /* storage unavailable: draft text still saved */ }
+}
 
 interface Props {
   backend: LineBackend;
@@ -51,7 +254,6 @@ interface Props {
   squareMid?: string;
 }
 
-const REACTIONS = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
 
 
 const KIND_LABEL = (): Record<string, string> => ({
@@ -220,6 +422,74 @@ function LinkifiedText({ text, onNotice }: { text: string; onNotice: (t: string)
   );
 }
 
+/**
+ * Message-menu overlay width. Keep in sync with .msg-menu-overlay in
+ * styles.css: 280px on desktop, 320px on phones (<=760px, where the
+ * 7-button reaction row needs the extra room), always leaving an 8px
+ * margin on both sides of the viewport.
+ */
+export function msgMenuWidth(viewportWidth: number): number {
+  return Math.min(viewportWidth <= 760 ? 320 : 280, Math.max(0, viewportWidth - 16));
+}
+
+/** Clamp a menu opened at (x, y) fully inside the viewport (8px margin). */
+export function clampMsgMenuPosition(
+  x: number, y: number, menuWidth: number, menuHeight: number,
+  viewportWidth: number, viewportHeight: number,
+): { left: number; top: number } {
+  return {
+    left: Math.max(8, Math.min(x, viewportWidth - menuWidth - 8)),
+    top: Math.max(8, Math.min(y, viewportHeight - menuHeight - 8)),
+  };
+}
+
+/**
+ * Paid (LINE emoji) reaction picker inside the message menu. All owned
+ * emoji packages are flattened into one virtualized grid (40px cells,
+ * 44px rows); the scrollport height is capped in CSS
+ * (.paid-reaction-picker) instead of growing with the package count.
+ */
+export function PaidReactionPicker({ packages, onPick }: {
+  packages: { packageId: string; stickers: { stickerId: string; imageUrl: string }[] }[];
+  onPick: (packageId: string, stickerId: string) => void;
+}) {
+  const items = useMemo(
+    () => packages.flatMap((pkg) => pkg.stickers.map((st) => ({
+      key: `${pkg.packageId}:${st.stickerId}`,
+      packageId: pkg.packageId,
+      stickerId: st.stickerId,
+      imageUrl: st.imageUrl,
+    }))),
+    [packages],
+  );
+  if (!items.length) {
+    return (
+      <div class="paid-reaction-picker paid-reaction-empty" aria-label="LINE絵文字リアクション">
+        <span class="muted">保有LINE絵文字がありません</span>
+      </div>
+    );
+  }
+  return (
+    <VirtualPickerGrid
+      class="paid-reaction-picker"
+      ariaLabel="LINE絵文字リアクション"
+      items={items}
+      minCellWidth={40}
+      gap={4}
+      rowHeight={44}
+      fallbackColumns={6}
+      contentInset={12}
+      renderItem={(item) => (
+        <button key={item.key} type="button"
+          aria-label={`絵文字リアクション ${item.stickerId}`}
+          onClick={() => onPick(item.packageId, item.stickerId)}>
+          <img src={item.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+        </button>
+      )}
+    />
+  );
+}
+
 export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "talk", members, subtitle, onOpenNotes, onOpenAlbums, ui, conn, incoming, onBack, onRead, extHost, extTick, nameOverrides, squareMid }: Props) {
   const [messages, setMessages] = useState<MessageDto[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
@@ -234,10 +504,6 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const draftDirtyRef = useRef(false);
   const textRef = useRef("");
   textRef.current = text;
-  const updateText = (value: string) => {
-    draftDirtyRef.current = true;
-    setText(value);
-  };
   // In-room message search: substring match over loaded messages,
   // prev/next jumps through the virtual list (jumpToMessage).
   const [searchOpen, setSearchOpen] = useState(false);
@@ -263,7 +529,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const [notice, setNotice] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [selectedMentions, setSelectedMentions] = useState<{ mid: string; name: string }[]>([]);
-  const [pendingLineEmojis, setPendingLineEmojis] = useState<{ productId: string; sticonId: string }[]>([]);
+  const [pendingLineEmojis, setPendingLineEmojis] = useState<ComposerLineEmoji[]>([]);
+  const pendingLineEmojisRef = useRef<ComposerLineEmoji[]>([]);
+  pendingLineEmojisRef.current = pendingLineEmojis;
   const [cursorPos, setCursorPos] = useState(0);
   const [profileUser, setProfileUser] = useState<ProfileModalUser | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
@@ -290,9 +558,69 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const dragDepthRef = useRef(0);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  // Last caret/selection inside the composer, kept across blur so the
+  // emoji picker (which steals focus on click) inserts at the caret,
+  // like textarea selectionStart did.
+  const savedRangeRef = useRef<Range | null>(null);
+  const cursorPosRef = useRef(0);
   const stickBottomRef = useRef(true);
   const lastSeqRef = useRef(incoming[incoming.length - 1]?.seq ?? 0);
+
+  /* Composer state mirrors: DOM is the truth while editing, these
+   * keep text/pendingLineEmojis/cursorPos in serialized coordinates. */
+  const syncComposerFromDom = useCallback(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const { text: next, lineEmojis } = serializeComposer(el);
+    draftDirtyRef.current = true;
+    setText(next);
+    setPendingLineEmojis(lineEmojis);
+    const caret = composerCaretOffset(el);
+    if (caret !== null && caret !== cursorPosRef.current) {
+      cursorPosRef.current = caret;
+      setCursorPos(caret);
+    }
+  }, []);
+
+  /** External write (draft restore / prefill / clear): rebuild DOM. */
+  const setComposerContent = useCallback((
+    nextText: string,
+    lineEmojis: ComposerLineEmoji[],
+    dirty: boolean,
+  ) => {
+    const el = editorRef.current;
+    if (el) renderComposerContent(el, nextText, lineEmojis);
+    savedRangeRef.current = null;
+    if (dirty) draftDirtyRef.current = true;
+    setText(nextText);
+    // Only placeholders that actually rendered as images stay pending.
+    const placeholders = nextText.split(LINE_EMOJI_PLACEHOLDER).length - 1;
+    setPendingLineEmojis(lineEmojis.slice(0, placeholders));
+    cursorPosRef.current = nextText.length;
+    setCursorPos(nextText.length);
+  }, []);
+
+  // Track the caret while it is inside the composer (mention query +
+  // picker insertion point). selectionchange covers arrows, mouse
+  // drags and IME commits that keyup/click miss.
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const el = editorRef.current;
+      const sel = document.getSelection?.();
+      if (!el || !sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (!el.contains(range.startContainer)) return;
+      savedRangeRef.current = range.cloneRange();
+      const caret = composerCaretOffset(el);
+      if (caret !== null && caret !== cursorPosRef.current) {
+        cursorPosRef.current = caret;
+        setCursorPos(caret);
+      }
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
+  }, []);
 
   // line://msg/text draft handed over by links.ts: prefill, never send.
   useEffect(() => {
@@ -300,7 +628,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       const pending = sessionStorage.getItem(PENDING_DRAFT_KEY);
       if (pending) {
         sessionStorage.removeItem(PENDING_DRAFT_KEY);
-        updateText(pending);
+        setComposerContent(pending, [], true);
         setNotice("リンクのテキストを入力欄に入れました（送信は手動）");
       }
     } catch { /* ignore */ }
@@ -312,7 +640,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     void loadDraft(chatMid)
       .then((draft) => {
         if (cancelled) return;
-        if (draft && !draftDirtyRef.current) setText(draft);
+        if (draft && !draftDirtyRef.current) {
+          setComposerContent(draft, loadDraftEmojis(chatMid, draft), false);
+        }
         draftReadyRef.current = true;
         setDraftReady(true);
       })
@@ -322,13 +652,17 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         setDraftReady(true);
       });
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatMid]);
 
   useEffect(() => {
     if (!draftReady) return;
-    const timer = setTimeout(() => { void saveDraft(chatMid, text); }, 200);
+    const timer = setTimeout(() => {
+      void saveDraft(chatMid, text);
+      saveDraftEmojis(chatMid, text ? pendingLineEmojis : []);
+    }, 200);
     return () => clearTimeout(timer);
-  }, [chatMid, text, draftReady]);
+  }, [chatMid, text, pendingLineEmojis, draftReady]);
 
   // Flush on room close / page hide so the last keystrokes survive
   // even inside the debounce window. Before the restore resolves,
@@ -337,6 +671,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     const flush = () => {
       if (draftReadyRef.current || draftDirtyRef.current) {
         void saveDraft(chatMid, textRef.current);
+        saveDraftEmojis(chatMid, textRef.current ? pendingLineEmojisRef.current : []);
       }
     };
     window.addEventListener("pagehide", flush);
@@ -552,8 +887,103 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   };
 
 
+  /* Composer insertion primitives. execCommand keeps the native
+   * undo stack; the manual Range fallback covers environments
+   * without it (jsdom tests). All paths re-sync state from the DOM. */
+  const restoreComposerSelection = (): Range | null => {
+    const el = editorRef.current;
+    if (!el) return null;
+    el.focus();
+    const sel = document.getSelection?.();
+    if (!sel) return null;
+    if (sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).startContainer)) {
+      return sel.getRangeAt(0);
+    }
+    const saved = savedRangeRef.current;
+    const range = saved && el.contains(saved.startContainer)
+      ? saved.cloneRange()
+      : (() => {
+          const r = document.createRange();
+          r.selectNodeContents(el);
+          r.collapse(false);
+          return r;
+        })();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return range;
+  };
+
+  const placeCaretAfter = (node: Node) => {
+    const sel = document.getSelection?.();
+    if (!sel) return;
+    const range = document.createRange();
+    range.setStartAfter(node);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    savedRangeRef.current = range.cloneRange();
+  };
+
+  const insertComposerNode = (node: Node, html?: string) => {
+    const el = editorRef.current;
+    if (!el) return;
+    const range = restoreComposerSelection();
+    if (!range) return;
+    const done = html !== undefined
+      && typeof document.execCommand === "function"
+      && document.execCommand("insertHTML", false, html);
+    if (!done) {
+      range.deleteContents();
+      range.insertNode(node);
+      placeCaretAfter(node);
+    }
+    syncComposerFromDom();
+  };
+
+  const insertComposerText = (insert: string) => {
+    const el = editorRef.current;
+    if (!el || !insert) return;
+    const range = restoreComposerSelection();
+    if (!range) return;
+    const done = typeof document.execCommand === "function"
+      && document.execCommand("insertText", false, insert);
+    if (!done) {
+      range.deleteContents();
+      const fragment = document.createDocumentFragment();
+      let last: Node | null = null;
+      insert.split("\n").forEach((line, i) => {
+        if (i > 0) { last = document.createElement("br"); fragment.appendChild(last); }
+        if (line) { last = document.createTextNode(line); fragment.appendChild(last); }
+      });
+      range.insertNode(fragment);
+      if (last) placeCaretAfter(last);
+    }
+    syncComposerFromDom();
+  };
+
+  const insertComposerLineBreak = () => {
+    const el = editorRef.current;
+    if (!el) return;
+    const range = restoreComposerSelection();
+    if (!range) return;
+    const done = typeof document.execCommand === "function"
+      && document.execCommand("insertLineBreak");
+    if (!done) {
+      range.deleteContents();
+      const br = document.createElement("br");
+      range.insertNode(br);
+      placeCaretAfter(br);
+    }
+    syncComposerFromDom();
+  };
+
   const send = async () => {
-    let body = text.trim();
+    // Serialize from the DOM (source of truth) so body placeholder
+    // order and lineEmojis order correspond by construction.
+    const serialized = editorRef.current
+      ? serializeComposer(editorRef.current)
+      : { text, lineEmojis: pendingLineEmojis };
+    let body = serialized.text.trim();
     if (!body || sending) return;
     setSending(true);
     setNotice("");
@@ -572,24 +1002,32 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         if (verdict.action === "modify" && verdict.text !== undefined) body = verdict.text;
       }
       const mentions = selectedMentions.filter((mn) => body.includes(`@${mn.name}`));
+      // REPLACE metadata matches "(emoji)" occurrences in order; only
+      // pass lineEmojis when the count still corresponds (a literal
+      // "(emoji)" typed by hand or an extension rewrite would
+      // otherwise shift the mapping onto the wrong placeholder).
+      const placeholders = body.split(LINE_EMOJI_PLACEHOLDER).length - 1;
+      const lineEmojis = placeholders === serialized.lineEmojis.length
+        ? serialized.lineEmojis
+        : [];
       const m = kind === "square"
         ? await backend.sendSquareText(chatMid, body, {
             ...(replyTo ? { replyToId: replyTo.id } : {}),
             ...(mentions.length ? { mentions } : {}),
-            ...(pendingLineEmojis.length ? { lineEmojis: pendingLineEmojis } : {}),
+            ...(lineEmojis.length ? { lineEmojis } : {}),
           })
         : await backend.sendText(chatMid, body, {
             ...(replyTo ? { replyToId: replyTo.id } : {}),
             ...(mentions.length ? { mentions } : {}),
-            ...(pendingLineEmojis.length ? { lineEmojis: pendingLineEmojis } : {}),
+            ...(lineEmojis.length ? { lineEmojis } : {}),
           });
       appendOwn(m);
-      setText("");
+      setComposerContent("", [], false);
       void clearDraft(chatMid);
+      saveDraftEmojis(chatMid, []);
       setSelectedMentions([]);
-      setPendingLineEmojis([]);
       setReplyTo(null);
-      textareaRef.current?.focus();
+      editorRef.current?.focus();
     } catch (e) {
       setNotice(`送信できませんでした: ${errText(e)}`);
     } finally {
@@ -613,25 +1051,16 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Enter" || e.isComposing || (e as KeyboardEvent & { keyCode?: number }).keyCode === 229) return;
     const shouldSend = ui.sendKey === "enter" ? !e.shiftKey : e.ctrlKey || e.metaKey;
-    if (shouldSend) { e.preventDefault(); void send(); }
+    e.preventDefault();
+    if (shouldSend) void send();
+    else insertComposerLineBreak();
   };
 
-  // Insert text at the composer cursor. Only used for the LINE emoji
-  // "(emoji)" placeholder (Unicode emoji picker was removed 2026-12-21;
-  // the emoji button now opens LINE emoji packages only).
-  const insertComposerText = (insert: string) => {
-    const el = textareaRef.current;
-    if (!el) { updateText(text + insert); return; }
-    const start = el.selectionStart ?? text.length;
-    const end = el.selectionEnd ?? text.length;
-    const next = text.slice(0, start) + insert + text.slice(end);
-    updateText(next);
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(start + insert.length, start + insert.length); });
-  };
-
+  // LINE emoji insert as an inline image at the caret (picker click
+  // steals focus; restoreComposerSelection uses the saved caret).
   const insertLineEmoji = (productId: string, sticonId: string) => {
-    setPendingLineEmojis((prev) => [...prev, { productId, sticonId }]);
-    insertComposerText("(emoji)");
+    const img = createComposerEmojiImg(document, { productId, sticonId });
+    insertComposerNode(img, img.outerHTML);
   };
 
   // Mention completion: "@query" immediately before the cursor.
@@ -649,15 +1078,25 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       .slice(0, 8);
   }, [mentionQuery, kind, members, friends, profile.mid]);
   const applyMention = (user: UserDto) => {
-    const before = text.slice(0, cursorPos).replace(/@([^@\s]*)$/, `@${user.displayName} `);
-    const next = before + text.slice(cursorPos);
-    updateText(next);
+    const el = editorRef.current;
+    const match = text.slice(0, cursorPos).match(/@([^@\s]*)$/);
+    if (!el || !match) return;
+    // Replace the "@query" range in the DOM so emoji imgs elsewhere
+    // (and their order) are untouched.
+    const start = composerPositionAt(el, cursorPos - match[0].length);
+    const end = composerPositionAt(el, cursorPos);
+    const range = document.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    const sel = document.getSelection?.();
+    el.focus();
+    if (sel) {
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    savedRangeRef.current = range.cloneRange();
+    insertComposerText(`@${user.displayName} `);
     setSelectedMentions((prev) => [...prev.filter((m) => m.mid !== user.mid), { mid: user.mid, name: user.displayName }]);
-    setCursorPos(before.length);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) { el.focus(); el.setSelectionRange(before.length, before.length); }
-    });
   };
 
   const act = async (fn: () => Promise<void>, failLabel: string) => {
@@ -683,7 +1122,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     setReplyTo(m);
     setJumpStack([]); // reply target changed: jump history resets
     setMenuFor(null);
-    textareaRef.current?.focus();
+    editorRef.current?.focus();
     if (viaDoubleClick) {
       try {
         if (!localStorage.getItem("linejs-app:reply-doubleclick-toast-shown")) {
@@ -1308,18 +1747,6 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                   });
                 }}>{b.label}</button>
             ))}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setHeaderMenu(false);
-                void navigator.clipboard?.writeText(chatMid)
-                  .then(() => setNotice("chatMidをコピーしました"))
-                  .catch(() => setNotice(chatMid));
-              }}
-            >
-              chatMidをコピー
-            </button>
           </div>
           </>
         )}
@@ -1537,7 +1964,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                         <span key={reaction} class="reaction-chip">
                           {count.paid
                             ? <img class="paid-reaction-img" src={count.paid.imageUrl} alt="LINE絵文字リアクション" referrerPolicy="no-referrer" />
-                            : reaction}
+                            : <ReactionImage emoji={reaction} />}
                           {count.count > 1 ? ` ${count.count}` : ""}
                         </span>
                       ))}
@@ -1555,16 +1982,43 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
 
       {menuFor && menuMessage && ((m) => (
         <div class="menu-backdrop" onClick={closeMenu} onContextMenu={(e: MouseEvent) => { e.preventDefault(); closeMenu(); }}>
-          <div class="msg-menu msg-menu-overlay" role="menu" aria-label="メッセージ操作"
-            style={{
-              left: Math.max(8, Math.min(menuFor.x, window.innerWidth - 288)),
-              top: Math.max(8, Math.min(menuFor.y, window.innerHeight - 360)),
+          <div class="msg-menu msg-menu-overlay msg-menu-message" role="menu" aria-label="メッセージ操作"
+            style={clampMsgMenuPosition(
+              menuFor.x, menuFor.y, msgMenuWidth(window.innerWidth), 360,
+              window.innerWidth, window.innerHeight,
+            )}
+            ref={(el) => {
+              // Re-clamp with the measured size: the menu grows when the
+              // paid-reaction picker opens, and its real height (capped
+              // by CSS max-height) decides whether it fits below the
+              // click point. Runs on every render (inline ref), after
+              // the style prop above is applied.
+              if (!el) return;
+              const rect = el.getBoundingClientRect();
+              if (!rect.width || !rect.height) return;
+              const pos = clampMsgMenuPosition(
+                menuFor.x, menuFor.y, rect.width, rect.height,
+                window.innerWidth, window.innerHeight,
+              );
+              el.style.left = `${pos.left}px`;
+              el.style.top = `${pos.top}px`;
             }}
             onClick={(e: MouseEvent) => e.stopPropagation()}>
   <div class="msg-menu-reactions">
-    {REACTIONS.map((r) => (
-      <button key={r} type="button" aria-label={`リアクション ${r}`} onClick={() => void act(() => backend.react(chatMid, m.id, r), "リアクションできませんでした")}>{r}</button>
-    ))}
+    {STANDARD_REACTIONS.map((r) => {
+      const selected = (m.reactions ?? []).some(
+        (x) => x.mid === profile.mid && x.reaction === r.emoji);
+      return (
+        <button key={r.type} type="button"
+          class={selected ? "reaction-selected" : undefined}
+          aria-label={`リアクション ${r.type} ${r.emoji}`}
+          aria-pressed={selected}
+          title={`${r.type} ${r.emoji}`}
+          onClick={() => void act(() => backend.react(chatMid, m.id, r.emoji), "リアクションできませんでした")}>
+          <ReactionImage emoji={r.emoji} />
+        </button>
+      );
+    })}
     {kind === "talk" && (
       <button type="button" class="msg-menu-more-reactions"
         aria-label="LINE絵文字でリアクション"
@@ -1581,21 +2035,15 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     )}
   </div>
   {kind === "talk" && paidPickerFor === m.id && (
-    <div class="paid-reaction-picker" aria-label="LINE絵文字リアクション">
-      {emojiPackages.length === 0 && <span class="muted">保有LINE絵文字がありません</span>}
-      {emojiPackages.flatMap((pkg) => pkg.stickers.map((st) => (
-        <button key={`${pkg.packageId}:${st.stickerId}`} type="button"
-          aria-label={`絵文字リアクション ${st.stickerId}`}
-          onClick={() => {
-            setPaidPickerFor(null); setMenuFor(null);
-            void act(() => backend.react(chatMid, m.id, {
-              paid: { productId: pkg.packageId, emojiId: st.stickerId },
-            }), "リアクションできませんでした");
-          }}>
-          <img src={st.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
-        </button>
-      )))}
-    </div>
+    <PaidReactionPicker
+      packages={emojiPackages}
+      onPick={(packageId, stickerId) => {
+        setPaidPickerFor(null); setMenuFor(null);
+        void act(() => backend.react(chatMid, m.id, {
+          paid: { productId: packageId, emojiId: stickerId },
+        }), "リアクションできませんでした");
+      }}
+    />
   )}
   {(m.reactions ?? []).some((r) => r.mid === profile.mid) && (
     <button type="button"
@@ -1798,30 +2246,43 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
             onClick={() => setPicker(picker === "emoji" ? "none" : "emoji")}><Icon name="emoji" /></button>
         </div>
         <div class="textarea-wrap">
-          <textarea
-            ref={textareaRef}
+          <div
+            ref={editorRef}
             class="composer-input textarea"
-            rows={1}
-            value={text}
-            placeholder={tt("chat.input.placeholder", "メッセージを入力")}
+            contentEditable
+            role="textbox"
+            aria-multiline="true"
+            data-placeholder={tt("chat.input.placeholder", "メッセージを入力")}
+            data-empty={text === "" ? "true" : "false"}
             aria-label={tt("chat.input.placeholder", "メッセージを入力")}
-            onInput={(e) => {
-              const el = e.currentTarget as HTMLTextAreaElement;
-              updateText(el.value);
-              setCursorPos(el.selectionStart ?? el.value.length);
+            onInput={() => {
+              const el = editorRef.current;
+              // Deleting everything can leave a lone <br> behind;
+              // drop it so the placeholder shows again.
+              if (el && el.childNodes.length === 1
+                && (el.firstChild as HTMLElement | null)?.tagName === "BR") {
+                el.replaceChildren();
+              }
+              syncComposerFromDom();
             }}
-            onClick={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}
-            onKeyUp={(e) => setCursorPos((e.currentTarget as HTMLTextAreaElement).selectionStart ?? 0)}
             onKeyDown={onKeyDown}
             onPaste={(e) => {
               const files = e.clipboardData?.files;
               if (files?.length) {
                 e.preventDefault();
                 addFiles(files);
+                return;
+              }
+              // Plain-text paste only: rich HTML would smuggle in
+              // markup (and foreign imgs) the serializer must guess at.
+              const plain = e.clipboardData?.getData("text/plain");
+              if (plain) {
+                e.preventDefault();
+                insertComposerText(plain);
               }
             }}
             onFocus={(e) => {
-              const el = e.currentTarget as HTMLTextAreaElement;
+              const el = e.currentTarget as HTMLDivElement;
               setTimeout(() => el.scrollIntoView({ block: "nearest" }), 250);
             }}
           />

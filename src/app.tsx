@@ -172,9 +172,25 @@ export function App({ backend }: { backend: LineBackend }) {
     document.title = unreadTitle(talkUnreadTotal, squareUnreadTotal);
   }, [talkUnreadTotal, squareUnreadTotal]);
 
-  // Extension host: created once per backend. Panel iframes live in
-  // panelContainerRef (always mounted, hidden while closed).
+  // Extension host: created once per backend. Panel iframes live in a
+  // container appended to document.body, OUTSIDE the Preact tree: the
+  // boot (session restoring) / login / settings / main branches have
+  // different root elements, so a container inside the tree is
+  // unmounted and remounted on every branch change — destroying every
+  // guest iframe while the host still thinks they are running and
+  // ready. That was "リロード後、拡張機能が応答せず手動再起動が必要":
+  // when host.start() won the race against session restore, guests
+  // were created in the boot tree and killed by the ready transition.
   useEffect(() => {
+    const panelContainer = document.createElement("div");
+    panelContainer.className = "ext-panel-root";
+    document.body.append(panelContainer);
+    panelContainerRef.current = panelContainer;
+    const showToast = (text: string, extName: string) => {
+      const id = ++toastSeqRef.current;
+      setToasts((prev) => [...prev.slice(-4), { id, text, extName }]);
+      setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4500);
+    };
     const applyTheme = () => {
       const merged: Record<string, string> = {};
       for (const vars of themeByExtRef.current.values()) Object.assign(merged, vars);
@@ -221,11 +237,7 @@ export function App({ backend }: { backend: LineBackend }) {
         })(),
       }),
       ui: {
-        toast: (text, extName) => {
-          const id = ++toastSeqRef.current;
-          setToasts((prev) => [...prev.slice(-4), { id, text, extName }]);
-          setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4500);
-        },
+        toast: showToast,
         confirm: (input, extName) =>
           new Promise<boolean>((resolve) => setConfirmReq({ ...input, extName, resolve })),
         confirmLiff: (input) =>
@@ -297,16 +309,45 @@ export function App({ backend }: { backend: LineBackend }) {
     setExtHost(host);
     (window as unknown as { __lineextHost?: ExtensionHost }).__lineextHost = host;
     const unsubscribe = host.subscribe(() => setExtTick((v) => v + 1));
-    void host.start()
-      .then(() => host.updateBundled(BUNDLED_EXTENSIONS))
-      .then(() => host.restoreUiState())
-      .catch((e: unknown) => console.error("[lineext] host start failed", e));
+    // Each step is isolated: a bundled-update failure must not skip
+    // restoreUiState, and failures surface as toasts, not only console.
+    void (async () => {
+      try {
+        await host.start();
+      } catch (e) {
+        console.error("[lineext] host start failed", e);
+        logEvent("error", "ext", `host start failed: ${e instanceof Error ? e.message : String(e)}`);
+        showToast(`拡張機能を起動できませんでした: ${e instanceof Error ? e.message : String(e)}`, "拡張機能");
+        return;
+      }
+      try {
+        await host.updateBundled(BUNDLED_EXTENSIONS);
+      } catch (e) {
+        console.error("[lineext] updateBundled failed", e);
+        logEvent("error", "ext", `updateBundled failed: ${e instanceof Error ? e.message : String(e)}`);
+        showToast(`同梱拡張機能の更新に失敗しました: ${e instanceof Error ? e.message : String(e)}`, "拡張機能");
+      }
+      try {
+        await host.restoreUiState();
+      } catch (e) {
+        console.error("[lineext] restoreUiState failed", e);
+        logEvent("error", "ext", `restoreUiState failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    })();
     return () => {
       unsubscribe();
       host.dispose();
+      panelContainer.remove();
+      if (panelContainerRef.current === panelContainer) panelContainerRef.current = null;
       setExtHost(null);
     };
   }, [backend]);
+
+  // Session ready = UI tree settled: revive any enabled extension that
+  // failed to start during boot/login (disabled ones stay stopped).
+  useEffect(() => {
+    if (session?.status === "ready") extHost?.ensureRunning();
+  }, [extHost, session?.status]);
 
   // Software-keyboard tracking: shrink the shell to the visual viewport.
   useEffect(() => {
@@ -644,9 +685,10 @@ export function App({ backend }: { backend: LineBackend }) {
     }).catch(() => {});
   }, [talkUnreadTotal, squareUnreadTotal, session, syncStopped]);
 
+  // Panel iframes are NOT here: their container lives on document.body
+  // (see the host effect) so branch changes cannot destroy them.
   const extOverlay = (
     <>
-      <div class="ext-panel-root" ref={panelContainerRef} />
       <div class="ext-toasts" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} class="ext-toast">
@@ -943,6 +985,10 @@ export function App({ backend }: { backend: LineBackend }) {
               <ChatsList chats={chats} error={chatsError} activeMid={route.chatMid} onRetry={() => void loadChats()} onOpenChat={openChat("chats")}
                 onMarkReadChat={(c) => markChatReadFromList(c.mid, false)}
                 onOpenNotes={(c) => navigate(notesPath({ kind: "group", chatMid: c.mid }))}
+                squareUnreadCount={squareUnreadTotal}
+                squareChats={squareChats}
+                onOpenSquareChat={(c) => navigate(squareChatPath(c.squareMid, c.mid))}
+                onMarkReadSquareChat={(c) => markChatReadFromList(c.mid, true)}
                 extHost={extHost} />
             )}
             {route.tab === "squares" && (

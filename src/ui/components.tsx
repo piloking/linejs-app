@@ -305,7 +305,6 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
   extHost?: ExtensionHost | null;
 }) {
   const favorites = useFavoriteFriends();
-  const [copied, setCopied] = useState(false);
   const favorite = favorites.has(user.mid);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -375,17 +374,6 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost }: {
                   : tt("buddy.btn.chat", "トーク")}
               </button>
             )}
-            <button
-              type="button"
-              class="btn btn-outline profile-action button-action"
-              onClick={() => {
-                void navigator.clipboard?.writeText(user.mid)
-                  .then(() => setCopied(true))
-                  .catch(() => setCopied(false));
-              }}
-            >
-              {copied ? "midをコピーしました" : "midをコピー"}
-            </button>
             {(extHost?.buttonsFor("userMenu") ?? []).map((b) => (
               <button key={`${b.extId}:${b.buttonId}`} type="button"
                 class="btn btn-outline profile-action button-action ext-touch-btn"
