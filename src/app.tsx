@@ -39,6 +39,7 @@ import {
 } from "./ui/components";
 import { errText, tt } from "./ui/format";
 import { ExtensionHost, type LiffApprovalInput } from "./extensions/host";
+import type { ThemeIconSet, ThemeIconSlot } from "./extensions/types";
 import { LIFF_SCOPE_DESCRIPTIONS } from "./extensions/liff";
 import { isExtensionRuntime } from "./state/runtime";
 import { logEvent } from "./debug/log";
@@ -46,6 +47,14 @@ import { createExtensionStore } from "./extensions/store";
 import { createBrowserTransportFactory, setPanelVisible } from "./extensions/runtime";
 import { BUNDLED_EXTENSIONS } from "./extensions/bundled";
 import { badgeUnreadTotal, notificationTitle, unreadSourceOf, unreadTitle } from "./ui/unread";
+
+/** Nav icon: extension-supplied image (ui.setIcons) or the builtin SVG. */
+function NavIcon({ icon, custom, active }: { icon: IconName; custom?: { off: string; on?: string }; active: boolean }) {
+  const [broken, setBroken] = useState(false);
+  const src = custom ? (active && custom.on ? custom.on : custom.off) : undefined;
+  if (!src || broken) return <Icon name={icon} size={24} />;
+  return <img class="rail-icon-img" src={src} alt="" width={24} height={24} onError={() => setBroken(true)} />;
+}
 
 function CustomTabIcon({ iconUrl, label }: { iconUrl?: string; label: string }) {
   const [broken, setBroken] = useState(false);
@@ -88,6 +97,7 @@ export function App({ backend }: { backend: LineBackend }) {
   } | null>(null);
   const [liffRemember, setLiffRemember] = useState(false);
   const [hiddenTabs, setHiddenTabs] = useState<Set<string>>(new Set());
+  const [themeIcons, setThemeIcons] = useState<ThemeIconSet>({});
   const [ownProfileOpen, setOwnProfileOpen] = useState(false);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [liffLaunch, setLiffLaunch] = useState<{ launch: LiffLaunch; chatMid?: string; seq: number; autoIssue?: boolean } | null>(null);
@@ -96,6 +106,7 @@ export function App({ backend }: { backend: LineBackend }) {
   const panelContainerRef = useRef<HTMLDivElement>(null);
   const themeByExtRef = useRef(new Map<string, Record<string, string>>());
   const tabsByExtRef = useRef(new Map<string, Record<string, boolean>>());
+  const iconsByExtRef = useRef(new Map<string, ThemeIconSet>());
   const appliedThemeKeysRef = useRef(new Set<string>());
   const toastSeqRef = useRef(0);
   const seqRef = useRef(0);
@@ -287,6 +298,13 @@ export function App({ backend }: { backend: LineBackend }) {
           if (variables) themeByExtRef.current.set(extId, variables);
           else themeByExtRef.current.delete(extId);
           applyTheme();
+        },
+        applyIcons: (extId, icons) => {
+          if (icons) iconsByExtRef.current.set(extId, icons);
+          else iconsByExtRef.current.delete(extId);
+          const merged: ThemeIconSet = {};
+          for (const set of iconsByExtRef.current.values()) Object.assign(merged, set);
+          setThemeIcons(merged);
         },
         applyTabsVisibility: (extId, visibility) => {
           if (Object.keys(visibility).length) tabsByExtRef.current.set(extId, visibility);
@@ -940,7 +958,7 @@ export function App({ backend }: { backend: LineBackend }) {
                 aria-current={activeTab === t.id ? "page" : undefined}
                 onClick={() => navigate(`#/${t.id}`)}
               >
-                <span class="rail-icon icon" aria-hidden="true"><Icon name={t.icon} size={24} /></span>
+                <span class="rail-icon icon" aria-hidden="true"><NavIcon icon={t.icon} custom={themeIcons[t.id as ThemeIconSlot]} active={activeTab === t.id} /></span>
                 <span class="rail-label">{t.label}</span>
                 {t.badge ? <UnreadBadge count={t.badge} /> : null}
               </button>
@@ -980,7 +998,7 @@ export function App({ backend }: { backend: LineBackend }) {
                 aria-current={activeTab === t.id ? "page" : undefined}
                 onClick={() => navigate(`#/${t.id}`)}
               >
-                <span class="rail-icon icon" aria-hidden="true"><Icon name={t.icon} size={24} /></span>
+                <span class="rail-icon icon" aria-hidden="true"><NavIcon icon={t.icon} custom={themeIcons[t.id as ThemeIconSlot]} active={activeTab === t.id} /></span>
                 <span class="rail-label">{t.label}</span>
               </button>
             </li>

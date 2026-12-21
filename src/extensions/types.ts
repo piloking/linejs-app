@@ -56,7 +56,7 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "ui.panel": "独自パネルを表示する",
   "ui.toast": "トースト通知を表示する",
   "ui.confirm": "確認ダイアログを表示する",
-  "ui.theme": "テーマ（色）を変更する",
+  "ui.theme": "テーマ（色・アイコン画像）を変更する",
   "ui.tabs": "タブの表示/非表示を変更する",
   "ui.render": "メッセージ描画・表示名を装飾する",
   "clipboard.write": "クリップボードへ書き込む",
@@ -108,6 +108,13 @@ export const BUTTON_LOCATION_DESCRIPTIONS: Record<ButtonLocation, string> = {
   squareMenu: "オープンチャット一覧の右クリックメニュー",
   squareChatMenu: "オープンチャットのチャット一覧の右クリックメニュー／オープンチャットのトークのメニュー",
 };
+
+/** Nav icon slots an extension may replace via ui.setIcons (ui.theme). */
+export const THEME_ICON_SLOTS = ["friends", "chats", "squares", "addFriend", "settings"] as const;
+export type ThemeIconSlot = (typeof THEME_ICON_SLOTS)[number];
+/** data:image/...;base64 URLs. `on` = active tab; falls back to `off`. */
+export interface ThemeIcon { off: string; on?: string }
+export type ThemeIconSet = Partial<Record<ThemeIconSlot, ThemeIcon>>;
 
 export interface ExtButton {
   id: string;
