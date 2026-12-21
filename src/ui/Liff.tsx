@@ -45,7 +45,7 @@ import {
   type LineBackend,
 } from "../backend/types";
 import { isExtensionRuntime } from "../state/runtime";
-import { loadSettings } from "../state/settings";
+import { loadSettings, loadUi } from "../state/settings";
 import { resolveLink, type LiffLaunch } from "./links";
 import { PopupShell, Spinner } from "./components";
 import { errText, tt } from "./format";
@@ -71,6 +71,25 @@ const DNR_RULE_ID = 9101;
  */
 export function liffUaOsFile(device: DeviceKind): string {
   return `liff-ua-${device.toLowerCase()}.js`;
+}
+
+/**
+ * App-language hand-off file registered just before liff-bridge.js,
+ * aligned with the UI locale setting (default "ja"). The LIFF SDK's
+ * getAppLanguage() on iOS (Line >= 14.11) synchronously calls
+ * window.prompt("LIFF:GET_APP_LANGUAGE") and uses the return value
+ * as the app language, expecting the native WebView to intercept
+ * it; unintercepted, the browser shows a prompt dialog (observed
+ * on square-api.line.me/sf/main). The bridge answers that prompt
+ * with this locale, no dialog and no confirmation (read-only).
+ * Unknown locales fall back to the "ja" file.
+ */
+const LIFF_LANG_LOCALES = [
+  "ja", "en", "ko", "th", "ru", "id", "tr", "es", "es_419",
+  "es_ES", "zh_CN", "zh_TW",
+];
+export function liffLangFile(locale: string): string {
+  return `liff-lang-${LIFF_LANG_LOCALES.includes(locale) ? locale : "ja"}.js`;
 }
 
 interface ChromeLiffLike {
@@ -314,9 +333,14 @@ export function LiffOverlay({
       await chrome?.scripting?.registerContentScripts?.([{
         id: BRIDGE_SCRIPT_ID,
         matches: [pattern],
-        // OS-token file first (sets the global the bridge reads),
-        // then the bridge itself; both MAIN world document_start.
-        js: [liffUaOsFile(loadSettings().device), "liff-bridge.js"],
+        // OS-token and app-language files first (set the globals
+        // the bridge reads), then the bridge itself; all MAIN
+        // world document_start.
+        js: [
+          liffUaOsFile(loadSettings().device),
+          liffLangFile(loadUi().locale),
+          "liff-bridge.js",
+        ],
         runAt: "document_start",
         world: "MAIN",
         allFrames: true,

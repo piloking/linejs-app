@@ -148,6 +148,8 @@ describe("LiffOverlay", () => {
     expect(iframe.src).toContain("feature_token=mock-liff-feature-token");
     expect(registered).toHaveLength(1);
     expect(JSON.stringify(registered[0])).toContain("liff-bridge.js");
+    // App-language hand-off (default UI locale ja) before the bridge.
+    expect(JSON.stringify(registered[0])).toContain("liff-lang-ja.js");
     expect(JSON.stringify(dnrRules)).toContain("x-frame-options");
 
     // Bridge call from the LIFF frame: iap is explicitly unsupported.
