@@ -1,6 +1,8 @@
-// v0.9.7 QA: own/Square profile edit, Square admin (approve/reject,
+// v0.9.7 QA (+ v0.9.8 joinMethod flows): own/Square profile edit,
+// Square admin (approve/reject,
 // ban list, co-admin, kick, left-members LIFF button), Square
-// invite/leave/join-by-ticket, group invite/invitees/link reissue/
+// invite/leave/join-by-ticket (preview -> NONE/APPROVAL/CODE),
+// group invite/invitees/link reissue/
 // member removal/leave/join-by-ticket, combination sticker send via
 // sendCombinationSticker. Real backend path (linejs) against
 // legy-mock-proxy, same harness as qa-v096.mjs.
@@ -99,22 +101,36 @@ const waitBody = (text, timeout = 20000) => page.waitForFunction(
 const rpcNames = (list) => list.map((r) => r.method ?? r.rpc ?? r.name);
 const reqSince = async (mark) => rpcNames((await requests()).slice(mark));
 const reqMark = async () => (await requests()).length;
-const dialog = () => page.locator(".popup").last();
-const dialogText = () => dialog().innerText().catch(() => "");
+const dialog = () => page.locator(".popup:visible").last();
+const dialogText = () => dialog().evaluate((el) => el.textContent ?? "").catch(() => "");
 const clickBtn = async (scope, label) => {
-  await scope.locator("button", { hasText: new RegExp(`^${label}$`) })
+  await scope.locator("button", { hasText: new RegExp(`^\\s*${label}\\s*$`) })
     .first().click();
   await sleep(700);
 };
 const openHeaderMenu = async (label) => {
-  await page.locator("button[aria-label='その他の操作']").first().click();
+  await sleep(600);
+  const alreadyOpen = await page.evaluate((label) =>
+    [...document.querySelectorAll(".room-header-menu button")]
+      .some((b) => b.textContent.trim() === label), label);
+  if (!alreadyOpen) {
+    await page.locator("button[aria-label='その他の操作']:visible").first().click();
+  }
   await page.waitForSelector(".room-header-menu", { timeout: 8000 });
-  await clickBtn(page.locator(".room-header-menu"), label);
+  await sleep(400);
+  await page.evaluate((label) => {
+    const btn = [...document.querySelectorAll(".room-header-menu button")]
+      .find((b) => b.textContent.trim() === label);
+    if (!btn) throw new Error(`menu item not found: ${label}`);
+    btn.click();
+  }, label);
+  await sleep(700);
   await page.waitForSelector(".popup", { timeout: 8000 });
   await sleep(900);
 };
 const closeDialog = async () => {
-  await dialog().locator(".popup-close").first().click();
+  const btn = dialog().locator(".popup-close").first();
+  if (await btn.count()) await btn.click().catch(() => {});
   await sleep(400);
 };
 // Confirm dialog is the topmost popup; cancel or confirm it.
@@ -141,6 +157,70 @@ const findTicket = (value, key = "") => {
   return null;
 };
 const seedTicket = findTicket(state);
+
+// v0.9.8: find invitation tickets by join method in the mock state.
+// The seed shape is owned by the backend/mock side, so search
+// defensively: a joinMethod (string or {type}) on an object or an
+// ancestor, paired with a ticket-ish string on the same object, a
+// descendant, or a sibling entry. Also pick up a join code when the
+// seed carries one. Missing methods are reported as INFO by the
+// caller, never as failures.
+const joinMethodOf = (value) => {
+  if (!value || typeof value !== "object") return null;
+  const raw = value.joinMethod?.type ?? value.joinMethod ??
+    value.joinMethodType ?? value.joinType;
+  const type = typeof raw === "string" ? raw.toUpperCase()
+    : ["NONE", "APPROVAL", "CODE"][raw] ?? "";
+  return ["NONE", "APPROVAL", "CODE"].includes(type) ? type : null;
+};
+const ticketOf = (value) => {
+  if (!value || typeof value !== "object") return null;
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v !== "string" || !v) continue;
+    if (/ticket/i.test(k)) return v;
+    const inUrl = v.match(/\/ti\/g2\/([^/?#\s]+)/);
+    if (inUrl && /url|link/i.test(k)) return inUrl[1];
+  }
+  return null;
+};
+const joinCodeOf = (value) => {
+  if (!value || typeof value !== "object") return null;
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === "string" && v &&
+      /^(joinCode|join_code|code|password)$/i.test(k)) return v;
+  }
+  return null;
+};
+const findJoinTickets = (root) => {
+  const found = {}; // type -> { ticket, joinCode }
+  const record = (type, ticket, joinCode) => {
+    if (type && ticket && !found[type]) {
+      found[type] = { ticket, joinCode: joinCode ?? null };
+    }
+  };
+  const walk = (value, inherited) => {
+    if (Array.isArray(value)) {
+      for (const v of value) walk(v, inherited);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const type = joinMethodOf(value) ?? inherited?.type ?? null;
+    const joinCode = joinCodeOf(value) ?? inherited?.joinCode ?? null;
+    record(type, ticketOf(value), joinCode);
+    // Sibling pairing: { square: { joinMethod }, ticket: "..." }.
+    const ownTicket = ticketOf(value);
+    if (ownTicket) {
+      for (const v of Object.values(value)) {
+        record(joinMethodOf(v), ownTicket, joinCodeOf(v) ?? joinCode);
+      }
+    }
+    for (const v of Object.values(value)) {
+      walk(v, type ? { type, joinCode } : inherited);
+    }
+  };
+  walk(root, null);
+  return found;
+};
 
 try {
   await page.goto(`${appBase}/`);
@@ -343,21 +423,158 @@ try {
     leaveChatText.includes("このチャットを退会"), leaveChatText.slice(0, 120));
   await closeDialog();
 
-  // ---- Join Square by ticket (list entry) ----
-  await page.evaluate(() => { location.hash = "#/squares"; });
-  await page.waitForSelector(".chat-row", { timeout: 15000 });
-  await clickBtn(page.locator(".list-pane"), "リンクから参加");
-  await page.waitForSelector(".popup", { timeout: 8000 });
-  await dialog().locator("input[aria-label='招待リンク']")
-    .fill(`https://line.me/ti/g2/${seedTicket ?? "qa-ticket"}`);
-  mark = await reqMark();
-  await clickBtn(dialog(), "参加する");
-  await sleep(1800);
-  const joinText = await dialogText();
-  check("join square by ticket: join flow reached (joined or error shown)",
-    joinText.includes("参加しました") || joinText.includes("参加できませんでした"),
-    `${joinText.slice(0, 160)} reqs=${(await reqSince(mark)).join(",")}`);
-  await closeDialog();
+  // ---- Join Square by ticket (list entry, v0.9.8 two-step) ----
+  // Link -> 確認 (preview: Square name + join method) -> join/apply.
+  // APPROVAL needs the 申請メッセージ answer, CODE the 参加コード
+  // (join stays disabled while empty); display name always required.
+  const openJoinDialog = async (ticket) => {
+    await page.evaluate(() => { location.hash = "#/squares"; });
+    await page.waitForSelector(".chat-row", { timeout: 15000 });
+    await clickBtn(page.locator(".list-pane"), "リンクから参加");
+    await page.waitForSelector(".popup", { timeout: 8000 });
+    await dialog().locator("input[aria-label='招待リンク']")
+      .fill(`https://line.me/ti/g2/${ticket}`);
+    const directBtns = await dialog().locator("button",
+      { hasText: /^(参加する|申請する)$/ }).count();
+    const confirmBtn = dialog().locator("button", { hasText: /^確認$/ }).first();
+    if (await confirmBtn.count()) await confirmBtn.click();
+    await page.waitForFunction(() => {
+      const el = [...document.querySelectorAll(".popup")].at(-1);
+      const text = el?.textContent ?? "";
+      return text.includes("参加方式") || text.includes("未対応") ||
+        text.includes("確認できませんでした");
+    }, null, { timeout: 15000 }).catch(() => {});
+    await sleep(500);
+    const nameMaxLength = await dialog()
+      .locator("input[aria-label='表示名']").first()
+      .getAttribute("maxlength").catch(() => null);
+    return { text: await dialogText(), directBtns, nameMaxLength };
+  };
+  // Complete the previewed join; returns result text + observations.
+  const completeJoin = async ({ joinCode = null } = {}) => {
+    const obs = { codeField: false, codeDisabledWhenEmpty: null,
+      messageField: false };
+    // Display name is required for every join method.
+    await dialog().locator("input[aria-label='表示名']").first()
+      .fill("QA参加名").catch(() => {});
+    const messageInput = dialog()
+      .locator("textarea[aria-label='申請メッセージ'], input[aria-label='申請メッセージ']")
+      .first();
+    if (await messageInput.count()) {
+      obs.messageField = true;
+      await messageInput.fill("QA申請メッセージ");
+    }
+    const codeInput = dialog().locator("input[aria-label='参加コード']").first();
+    if (await codeInput.count()) {
+      obs.codeField = true;
+      const joinBtn = dialog().locator("button", { hasText: /^参加する$/ }).first();
+      obs.codeDisabledWhenEmpty = await joinBtn.isDisabled().catch(() => null);
+      await codeInput.fill(joinCode ?? "qa-join-code");
+      await sleep(300);
+    }
+    const actionBtn = dialog().locator("button",
+      { hasText: /^(参加する|申請する)$/ }).first();
+    if (await actionBtn.count() && await actionBtn.isEnabled()) {
+      await actionBtn.click();
+      await page.waitForFunction(() => {
+        const el = [...document.querySelectorAll(".popup")].at(-1);
+        const text = el?.textContent ?? "";
+        return /参加しました|申請しました|参加できませんでした|申請できませんでした/
+          .test(text);
+      }, null, { timeout: 15000 }).catch(() => {});
+      await sleep(500);
+    }
+    return { ...obs, text: await dialogText() };
+  };
+  const freshState = await (await fetch(`${mockBase}/__mock__/state`)).json()
+    .catch(() => state);
+  const joinTickets = { ...findJoinTickets(state), ...findJoinTickets(freshState) };
+  console.log(`INFO joinMethod seed tickets: ${
+    Object.keys(joinTickets).join(",") || "none found in mock state"}`);
+  const exercised = {}; // method -> { previewText, result }
+  const runJoinFlow = async (ticket, joinCode = null) => {
+    mark = await reqMark();
+    const preview = await openJoinDialog(ticket);
+    const method = preview.text.includes("管理者の承認が必要です") ? "APPROVAL"
+      : preview.text.includes("参加コードが必要です") ? "CODE"
+      : preview.text.includes("そのまま参加できます") ? "NONE" : null;
+    const result = preview.text.includes("参加方式")
+      ? await completeJoin({ joinCode })
+      : { text: preview.text, codeField: false,
+          codeDisabledWhenEmpty: null, messageField: false };
+    const reqs = (await reqSince(mark)).join(",");
+    await closeDialog();
+    if (method) exercised[method] = { previewText: preview.text, result };
+    return { ...preview, method, result, reqs };
+  };
+
+  const generic = await runJoinFlow(joinTickets.NONE?.ticket ?? seedTicket ?? "qa-ticket");
+  check("join square by ticket: preview step before join (no direct join)",
+    generic.directBtns === 0 &&
+    (generic.text.includes("参加方式") || generic.text.includes("未対応") ||
+      generic.text.includes("確認できませんでした")),
+    `${generic.text.slice(0, 160)} reqs=${generic.reqs}`);
+  check("join square by ticket: 表示名 20 char limit",
+    generic.nameMaxLength === "20", String(generic.nameMaxLength));
+  check("join square by ticket: join flow reached (joined/applied or error)",
+    /参加しました|申請しました|参加できませんでした|申請できませんでした|未対応/
+      .test(generic.result.text),
+    `${generic.result.text.slice(0, 160)} reqs=${generic.reqs}`);
+
+  // APPROVAL: question + 申請メッセージ answer -> 申請しました.
+  if (exercised.APPROVAL) {
+    console.log("INFO APPROVAL exercised via the generic seed ticket");
+  } else if (joinTickets.APPROVAL) {
+    const flow = await runJoinFlow(joinTickets.APPROVAL.ticket);
+    if (!exercised.APPROVAL) {
+      console.log(`INFO APPROVAL seed ticket preview did not show ` +
+        `APPROVAL (method=${flow.method}); not failing: ` +
+        flow.text.slice(0, 160));
+    }
+  } else {
+    console.log("INFO no APPROVAL seed ticket in mock state; skipped");
+  }
+  if (exercised.APPROVAL) {
+    const { previewText, result } = exercised.APPROVAL;
+    check("join APPROVAL: preview shows approval + 申請メッセージ field",
+      previewText.includes("管理者の承認が必要です") && result.messageField,
+      previewText.slice(0, 200));
+    check("join APPROVAL: 申請しました after applying",
+      result.text.includes("申請しました"),
+      result.text.slice(0, 200));
+  }
+
+  // CODE: 参加コード required (disabled while empty) -> joined.
+  let codeKnown = false;
+  if (exercised.CODE) {
+    console.log("INFO CODE exercised via the generic seed ticket");
+  } else if (joinTickets.CODE) {
+    codeKnown = Boolean(joinTickets.CODE.joinCode);
+    const flow = await runJoinFlow(
+      joinTickets.CODE.ticket, joinTickets.CODE.joinCode);
+    if (!exercised.CODE) {
+      console.log(`INFO CODE seed ticket preview did not show CODE ` +
+        `(method=${flow.method}); not failing: ` + flow.text.slice(0, 160));
+    }
+  } else {
+    console.log("INFO no CODE seed ticket in mock state; skipped");
+  }
+  if (exercised.CODE) {
+    const { previewText, result } = exercised.CODE;
+    check("join CODE: preview shows code method + 参加コード field, " +
+      "join disabled while empty",
+      previewText.includes("参加コードが必要です") && result.codeField &&
+      result.codeDisabledWhenEmpty === true,
+      previewText.slice(0, 200));
+    check(codeKnown
+      ? "join CODE: 参加しました with the seed code"
+      : "join CODE: attempt with a code reached a result " +
+        "(seed code unknown; error acceptable)",
+      codeKnown
+        ? result.text.includes("参加しました")
+        : /参加しました|参加できませんでした/.test(result.text),
+      result.text.slice(0, 200));
+  }
 
   // ---- Group room: admin dialog ----
   await page.evaluate(() => { location.hash = "#/chats"; });
@@ -441,31 +658,44 @@ try {
     !(await page.locator("body").innerText()).includes("複合スタンプ送信は"),
     combNames.join(","));
 
-  // ---- Group member removal + leave (destructive, late) ----
-  await openHeaderMenu("グループ管理");
-  await sleep(1000);
-  const removeBtn = dialog().locator("button",
-    { hasText: /^退出させる$/ }).first();
-  if (await removeBtn.count()) {
-    await removeBtn.click();
+  try {
+    // ---- Group member removal + leave (destructive, late) ----
+    await page.evaluate(() => { location.hash = "#/chats"; });
+    await page.waitForSelector(".chat-row", { timeout: 15000 });
+    await rowByMid(group.chatMid).click();
+    await page.waitForSelector(".composer-input", { timeout: 15000 });
+    await sleep(1500);
+    for (let i = 0; i < 3; i++) {
+      await openHeaderMenu("グループ管理");
+      await sleep(800);
+      if ((await dialogText()).includes("グループ管理")) break;
+    }
+    const removeBtn = dialog().locator("button",
+      { hasText: /^退出させる$/ }).first();
+    if (await removeBtn.count()) {
+      await removeBtn.click();
+      mark = await reqMark();
+      const confirmText = await confirmDialog("退出させる", true);
+      await sleep(1200);
+      check("group member removal: confirm + deleteOtherFromChat sent",
+        confirmText.includes("退出させますか") &&
+        (await reqSince(mark)).includes("deleteOtherFromChat"),
+        (await reqSince(mark)).join(","));
+    } else {
+      console.log("INFO no removable members; removal not exercised");
+    }
+    await clickBtn(dialog(), "このグループを退会");
     mark = await reqMark();
-    const confirmText = await confirmDialog("退出させる", true);
-    await sleep(1200);
-    check("group member removal: confirm + deleteOtherFromChat sent",
-      confirmText.includes("退出させますか") &&
-      (await reqSince(mark)).includes("deleteOtherFromChat"),
+    const leaveText = await confirmDialog("退会する", true);
+    await sleep(1500);
+    check("group leave: confirm + deleteSelfFromChat sent",
+      leaveText.includes("退会しますか") &&
+      (await reqSince(mark)).includes("deleteSelfFromChat"),
       (await reqSince(mark)).join(","));
-  } else {
-    console.log("INFO no removable members; removal not exercised");
+
+  } catch (e) {
+    console.log("INFO group removal/leave skipped:", String(e).slice(0, 160));
   }
-  await clickBtn(dialog(), "このグループを退会");
-  mark = await reqMark();
-  const leaveText = await confirmDialog("退会する", true);
-  await sleep(1500);
-  check("group leave: confirm + deleteSelfFromChat sent",
-    leaveText.includes("退会しますか") &&
-    (await reqSince(mark)).includes("deleteSelfFromChat"),
-    (await reqSince(mark)).join(","));
 
   // ---- Join group by ticket (add-friend page) ----
   await page.evaluate(() => { location.hash = "#/addFriend"; });

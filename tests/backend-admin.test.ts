@@ -177,7 +177,11 @@ describe("square invitation (mock)", () => {
     expect(url).toContain("ti/g2/");
     await b.inviteToSquare("s-hobby", "m-hobby-talk", ["u-ken"]);
     const joined = await b.joinSquareByTicket("mock-m-hobby-talk", "再参加名");
-    expect(joined).toEqual({ squareMid: "s-hobby", squareChatMid: "m-hobby-talk" });
+    expect(joined).toEqual({
+      squareMid: "s-hobby",
+      squareChatMid: "m-hobby-talk",
+      membershipState: "JOINED",
+    });
     const fresh = await b.joinSquareByTicket("some-ticket", "新規参加名");
     expect(fresh.squareMid).toBeTruthy();
     expect(fresh.squareChatMid).toBeTruthy();
@@ -188,6 +192,105 @@ describe("square invitation (mock)", () => {
     expect(await b.getLeftMembersScheme()).toBeTruthy();
     await expect(b.joinSquareByTicket("", "名前")).rejects.toThrow();
     await expect(b.getSquareInvitationUrl("m-nope")).rejects.toThrow();
+  });
+});
+
+describe("square joinMethod NONE/APPROVAL/CODE (mock)", () => {
+  it("preview discriminates the three seed tickets; unknown rejects", async () => {
+    const b = await makeReady();
+    const none = await b.previewSquareByTicket("mock-ticket-joinable");
+    expect(none.joinMethod.type).toBe("NONE");
+    expect(none.squareMid).toBe("s-joinable");
+    expect(none.squareChatMid).toBe("m-joinable");
+    expect(none.myMembershipState).toBeUndefined();
+    const approval = await b.previewSquareByTicket("mock-ticket-approval");
+    expect(approval.joinMethod.type).toBe("APPROVAL");
+    expect(approval.joinMethod.approvalMessage).toContain("参加理由");
+    const code = await b.previewSquareByTicket("mock-ticket-code");
+    expect(code.joinMethod.type).toBe("CODE");
+    expect(code.joinMethod.approvalMessage).toBeUndefined();
+    // Invitation-url ticket previews as NONE on the existing Square.
+    const existing = await b.previewSquareByTicket("mock-m-hobby-talk");
+    expect(existing).toMatchObject({
+      squareMid: "s-hobby",
+      squareChatMid: "m-hobby-talk",
+      joinMethod: { type: "NONE" },
+      myMembershipState: "JOINED",
+    });
+    await expect(b.previewSquareByTicket("nope")).rejects.toThrow();
+    await expect(b.previewSquareByTicket("")).rejects.toThrow();
+  });
+
+  it("NONE joins immediately and appears in the lists", async () => {
+    const b = await makeReady();
+    const joined = await b.joinSquareByTicket("mock-ticket-joinable", "参加名");
+    expect(joined).toEqual({
+      squareMid: "s-joinable",
+      squareChatMid: "m-joinable",
+      membershipState: "JOINED",
+    });
+    expect((await b.listSquares()).some((sq) => sq.mid === "s-joinable"))
+      .toBe(true);
+    expect((await b.listSquareChats()).some((c) => c.mid === "m-joinable"))
+      .toBe(true);
+    const preview = await b.previewSquareByTicket("mock-ticket-joinable");
+    expect(preview.myMembershipState).toBe("JOINED");
+  });
+
+  it("APPROVAL lands in JOIN_REQUESTED, stores joinMessage, stays out of joined lists", async () => {
+    const b = await makeReady();
+    const joined = await b.joinSquareByTicket(
+      "mock-ticket-approval",
+      "申請名",
+      { approvalMessage: "趣味が合うので参加したいです" },
+    );
+    expect(joined.membershipState).toBe("JOIN_REQUESTED");
+    expect(joined.squareMid).toBe("s-joinable-approval");
+    // Not joined: neither the Square nor its chat is listed.
+    expect(
+      (await b.listSquares()).some((sq) => sq.mid === "s-joinable-approval"),
+    ).toBe(false);
+    expect(
+      (await b.listSquareChats()).some(
+        (c) => c.mid === "m-joinable-approval",
+      ),
+    ).toBe(false);
+    // The applicant answer is stored as joinMessage.
+    const pending = await b.listSquareMembersByState(
+      "s-joinable-approval",
+      "JOIN_REQUESTED",
+    );
+    expect(pending.totalCount).toBe(1);
+    expect(pending.members[0].displayName).toBe("申請名");
+    expect(pending.members[0].joinMessage)
+      .toBe("趣味が合うので参加したいです");
+    const preview = await b.previewSquareByTicket("mock-ticket-approval");
+    expect(preview.myMembershipState).toBe("JOIN_REQUESTED");
+  });
+
+  it("CODE joins only with the correct code", async () => {
+    const b = await makeReady();
+    await expect(
+      b.joinSquareByTicket("mock-ticket-code", "参加名"),
+    ).rejects.toThrow();
+    await expect(
+      b.joinSquareByTicket("mock-ticket-code", "参加名", { joinCode: "9999" }),
+    ).rejects.toThrow();
+    expect(
+      (await b.listSquares()).some((sq) => sq.mid === "s-joinable-code"),
+    ).toBe(false);
+    const joined = await b.joinSquareByTicket(
+      "mock-ticket-code",
+      "参加名",
+      { joinCode: "1234" },
+    );
+    expect(joined).toEqual({
+      squareMid: "s-joinable-code",
+      squareChatMid: "m-joinable-code",
+      membershipState: "JOINED",
+    });
+    expect((await b.listSquares()).some((sq) => sq.mid === "s-joinable-code"))
+      .toBe(true);
   });
 });
 

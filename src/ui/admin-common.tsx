@@ -37,6 +37,35 @@ export type SquareMemberStateName =
   | "JOIN_REQUESTED" | "JOINED" | "REJECTED" | "LEFT"
   | "KICK_OUT" | "BANNED" | "DELETED";
 
+/** How a Square admits new members via an invitation ticket. */
+export type SquareJoinMethodType = "NONE" | "APPROVAL" | "CODE";
+
+/**
+ * Preview of a Square behind an invitation ticket (v0.9.8 join
+ * flow). For APPROVAL, joinMethod.approvalMessage is the question
+ * set by the admins that the applicant answers; for CODE the
+ * applicant must supply the join code. Re-declared here (see the
+ * file header) so the UI compiles before the backend types land.
+ */
+export interface SquareJoinPreview {
+  squareMid: string;
+  squareName?: string;
+  squareChatMid?: string;
+  joinMethod: {
+    type: SquareJoinMethodType;
+    approvalMessage?: string;
+  };
+  adultOnly?: boolean;
+  myMembershipState?: string;
+}
+
+/** Result of joinSquareByTicket; JOIN_REQUESTED means 申請済み. */
+export interface SquareJoinResult {
+  squareMid: string;
+  squareChatMid?: string;
+  membershipState?: string;
+}
+
 export interface V097Backend {
   updateProfile?(update: {
     displayName?: string;
@@ -84,7 +113,12 @@ export interface V097Backend {
     squareChatMid: string,
     mids: string[],
   ): Promise<unknown>;
-  joinSquareByTicket?(ticket: string, displayName: string): Promise<unknown>;
+  previewSquareByTicket?(ticket: string): Promise<SquareJoinPreview>;
+  joinSquareByTicket?(
+    ticket: string,
+    displayName: string,
+    options?: { approvalMessage?: string; joinCode?: string },
+  ): Promise<SquareJoinResult>;
   /**
    * Scheme (LIFF) for the 最近退会したメンバー page, or empty/null
    * when the server config does not provide one. The squareMid is

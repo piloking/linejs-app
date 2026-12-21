@@ -34,6 +34,7 @@ import {
   type SessionState,
   type SquareChatDto,
   type SquareDto,
+  type SquareJoinPreview,
   type StickerPackageDto,
   type StorageImportMode,
   type UserDto,
@@ -1254,7 +1255,10 @@ export class MockBackend implements LineBackend {
   }
 
   private registryOf(squareMid: string): UserDto[] {
-    this.requireSquare(squareMid);
+    // A JOIN_REQUESTED Square has a registry but is not in the
+    // joined squares list; only a Square with neither is unknown
+    // (e.g. after leaveSquare dropped both).
+    if (!this.squareRegistry.has(squareMid)) this.requireSquare(squareMid);
     let registry = this.squareRegistry.get(squareMid);
     if (!registry) {
       registry = [];
@@ -1469,13 +1473,195 @@ export class MockBackend implements LineBackend {
     this.emit({ type: "chat-updated", chatMid: squareChatMid });
   }
 
+  /**
+   * Join-method seeds (previewSquareByTicket / joinSquareByTicket):
+   * mock-ticket-joinable = NONE, mock-ticket-approval = APPROVAL
+   * (admin question below), mock-ticket-code = CODE (the only
+   * accepted join code is "1234"). Tickets from
+   * getSquareInvitationUrl (mock-<squareChatMid>) preview as NONE
+   * against the existing Square.
+   */
+  private squareJoinSeed(ticket: string): {
+    squareMid: string;
+    squareChatMid: string;
+    squareName: string;
+    type: SquareJoinPreview["joinMethod"]["type"];
+    approvalMessage?: string;
+    joinCode?: string;
+  } | null {
+    switch (ticket) {
+      case "mock-ticket-joinable":
+        return {
+          squareMid: "s-joinable",
+          squareChatMid: "m-joinable",
+          squareName: "招待オープンチャット（モック）",
+          type: "NONE",
+        };
+      case "mock-ticket-approval":
+        return {
+          squareMid: "s-joinable-approval",
+          squareChatMid: "m-joinable-approval",
+          squareName: "承認制オープンチャット（モック）",
+          type: "APPROVAL",
+          approvalMessage: "参加理由を教えてください（モック）",
+        };
+      case "mock-ticket-code":
+        return {
+          squareMid: "s-joinable-code",
+          squareChatMid: "m-joinable-code",
+          squareName: "コード制オープンチャット（モック）",
+          type: "CODE",
+          joinCode: "1234",
+        };
+      default:
+        return null;
+    }
+  }
+
+  private selfRegistryEntry(squareMid: string): UserDto | undefined {
+    return this.squareRegistry
+      .get(squareMid)
+      ?.find((m) => m.isSelf || m.mid === SELF.mid);
+  }
+
+  async previewSquareByTicket(
+    ticket: string,
+  ): Promise<SquareJoinPreview> {
+    this.requireReady();
+    if (!ticket) throw new Error("招待チケットが空です (mock)");
+    const seed = this.squareJoinSeed(ticket);
+    if (seed) {
+      return {
+        squareMid: seed.squareMid,
+        squareName: seed.squareName,
+        squareChatMid: seed.squareChatMid,
+        joinMethod: {
+          type: seed.type,
+          ...(seed.approvalMessage
+            ? { approvalMessage: seed.approvalMessage }
+            : {}),
+        },
+        myMembershipState: this.selfRegistryEntry(seed.squareMid)
+          ?.membershipState,
+      };
+    }
+    // Ticket from getSquareInvitationUrl: mock-<squareChatMid>.
+    const chatMid = ticket.startsWith("mock-") ? ticket.slice("mock-".length) : "";
+    const existingChat = this.squareChats.find((c) => c.mid === chatMid);
+    if (existingChat) {
+      return {
+        squareMid: existingChat.squareMid,
+        squareName: this.squares.find((sq) => sq.mid === existingChat.squareMid)
+          ?.name,
+        squareChatMid: existingChat.mid,
+        joinMethod: { type: "NONE" },
+        myMembershipState: this.selfRegistryEntry(existingChat.squareMid)
+          ?.membershipState,
+      };
+    }
+    throw new Error("招待リンクが無効です (mock)");
+  }
+
+  /** Materialize a joined seed Square + chat + registry (once). */
+  private materializeJoinedSquare(
+    squareMid: string,
+    squareChatMid: string,
+    squareName: string,
+    displayName: string,
+  ): void {
+    if (!this.squares.some((sq) => sq.mid === squareMid)) {
+      this.squares.push({ mid: squareMid, name: squareName, memberCount: 1 });
+    }
+    if (!this.squareChats.some((c) => c.mid === squareChatMid)) {
+      this.squareChats.push({
+        mid: squareChatMid,
+        squareMid,
+        name: "雑談",
+        unreadCount: 0,
+        memberCount: 1,
+      });
+      this.squareMembers.set(squareChatMid, [
+        { mid: SELF.mid, displayName, isFriend: false },
+      ]);
+      this.squareMessages.set(squareChatMid, []);
+    }
+    const registry = this.squareRegistry.get(squareMid) ?? [];
+    const self = registry.find((m) => m.isSelf || m.mid === SELF.mid);
+    if (self) {
+      self.displayName = displayName;
+      self.membershipState = "JOINED";
+    } else {
+      registry.push({
+        mid: SELF.mid,
+        displayName,
+        isFriend: false,
+        isSelf: true,
+        role: "MEMBER",
+        membershipState: "JOINED",
+      });
+    }
+    this.squareRegistry.set(squareMid, registry);
+  }
+
   async joinSquareByTicket(
     ticket: string,
     displayName: string,
-  ): Promise<{ squareMid: string; squareChatMid?: string }> {
+    options?: { approvalMessage?: string; joinCode?: string },
+  ): Promise<{
+    squareMid: string;
+    squareChatMid?: string;
+    membershipState?: string;
+  }> {
     this.requireReady();
     if (!ticket) throw new Error("招待チケットが空です (mock)");
     if (!displayName.trim()) throw new Error("表示名を入力してください (mock)");
+    const seed = this.squareJoinSeed(ticket);
+    if (seed) {
+      if (seed.type === "CODE" && options?.joinCode?.trim() !== seed.joinCode) {
+        throw new Error("参加コードが正しくありません (mock)");
+      }
+      if (seed.type === "APPROVAL") {
+        // Join request only: registry entry with the applicant's
+        // answer as joinMessage (readable via
+        // listSquareMembersByState JOIN_REQUESTED), but the Square
+        // does not enter the joined squares/chats lists.
+        const registry = this.squareRegistry.get(seed.squareMid) ?? [];
+        const self = registry.find((m) => m.isSelf || m.mid === SELF.mid);
+        if (self) {
+          self.displayName = displayName;
+          self.membershipState = "JOIN_REQUESTED";
+          self.joinMessage = options?.approvalMessage;
+        } else {
+          registry.push({
+            mid: SELF.mid,
+            displayName,
+            isFriend: false,
+            isSelf: true,
+            role: "MEMBER",
+            membershipState: "JOIN_REQUESTED",
+            joinMessage: options?.approvalMessage,
+          });
+        }
+        this.squareRegistry.set(seed.squareMid, registry);
+        return {
+          squareMid: seed.squareMid,
+          squareChatMid: seed.squareChatMid,
+          membershipState: "JOIN_REQUESTED",
+        };
+      }
+      this.materializeJoinedSquare(
+        seed.squareMid,
+        seed.squareChatMid,
+        seed.squareName,
+        displayName,
+      );
+      this.emit({ type: "chat-updated", chatMid: seed.squareChatMid });
+      return {
+        squareMid: seed.squareMid,
+        squareChatMid: seed.squareChatMid,
+        membershipState: "JOINED",
+      };
+    }
     // Ticket from getSquareInvitationUrl: mock-<squareChatMid>.
     const chatMid = ticket.startsWith("mock-") ? ticket.slice("mock-".length) : "";
     const existingChat = this.squareChats.find((c) => c.mid === chatMid);
@@ -1487,42 +1673,32 @@ export class MockBackend implements LineBackend {
         self.membershipState = "JOINED";
       }
       this.emitSquareUpdated(existingChat.squareMid);
-      return { squareMid: existingChat.squareMid, squareChatMid: existingChat.mid };
+      return {
+        squareMid: existingChat.squareMid,
+        squareChatMid: existingChat.mid,
+        membershipState: "JOINED",
+      };
     }
     // Unknown ticket: join a fresh mock Square so the flow is
     // exercisable end to end.
     const n = ++this.seq;
     const squareMid = `s-joined-${n}`;
     const squareChatMid = `m-joined-${n}`;
-    this.squares.push({ mid: squareMid, name: "招待オープンチャット（モック）", memberCount: 1 });
-    this.squareChats.push({
-      mid: squareChatMid,
+    this.materializeJoinedSquare(
       squareMid,
-      name: "雑談",
-      unreadCount: 0,
-      memberCount: 1,
-    });
-    this.squareMembers.set(squareChatMid, [
-      { mid: SELF.mid, displayName, isFriend: false },
-    ]);
-    this.squareMessages.set(squareChatMid, []);
-    this.squareRegistry.set(squareMid, [
-      {
-        mid: SELF.mid,
-        displayName,
-        isFriend: false,
-        isSelf: true,
-        role: "MEMBER",
-        membershipState: "JOINED",
-      },
-    ]);
+      squareChatMid,
+      "招待オープンチャット（モック）",
+      displayName,
+    );
     this.emit({ type: "chat-updated", chatMid: squareChatMid });
-    return { squareMid, squareChatMid };
+    return { squareMid, squareChatMid, membershipState: "JOINED" };
   }
 
-  async getLeftMembersScheme(): Promise<string | null> {
+  async getLeftMembersScheme(squareMid?: string): Promise<string | null> {
     this.requireReady();
-    return "line://app/mock-left-members";
+    return squareMid
+      ? `line://app/mock-left-members?to=leftSquareMember&squareEmid=mock-emid-${squareMid.slice(-8)}`
+      : "line://app/mock-left-members";
   }
 
   async listSquareMessages(squareChatMid: string, cursor?: string): Promise<MessagePage> {

@@ -80,6 +80,11 @@ export interface UserDto {
    * KICK_OUT / LEFT / REJECTED / ...), Square lists only.
    */
   membershipState?: string;
+  /**
+   * Square join-request message (SquareMember.joinMessage): the
+   * applicant's answer to the approval question, Square lists only.
+   */
+  joinMessage?: string;
 }
 
 /** Display name for the chat with oneself (i18n Keep.info.from.keepmemo). */
@@ -332,6 +337,29 @@ export function applyChatSort(chats: ChatDto[], mode: ChatSortMode): ChatDto[] {
 }
 
 export interface SquareDto { mid: string; name: string; pictureUrl?: string; memberCount?: number }
+
+/**
+ * Pre-join preview of a Square invitation ticket
+ * (findSquareByInvitationTicketV2; PROFILE-SQUARE-ADMIN.md §8).
+ * joinMethod.type: NONE = join immediately, APPROVAL = join request
+ * (approvalMessage is the admin's question; the applicant's answer
+ * is sent as joinSquareByTicket's options.approvalMessage and stored
+ * server-side as SquareMember.joinMessage), CODE = join code
+ * required (options.joinCode, verified via checkJoinCode).
+ * myMembershipState is the caller's current state when known
+ * (JOINED / JOIN_REQUESTED / ...).
+ */
+export interface SquareJoinPreview {
+  squareMid: string;
+  squareName?: string;
+  squareChatMid?: string;
+  joinMethod: {
+    type: "NONE" | "APPROVAL" | "CODE";
+    approvalMessage?: string;
+  };
+  adultOnly?: boolean;
+  myMembershipState?: string;
+}
 export interface SquareChatDto {
   mid: string;
   squareMid: string;
@@ -696,17 +724,26 @@ export interface LineBackend {
   getSquareInvitationUrl?(squareChatMid: string): Promise<string>;
   /** Invite friends (user mids) into a Square + SquareChat. */
   inviteToSquare?(squareMid: string, squareChatMid: string, mids: string[]): Promise<void>;
-  /** Join a Square via invitation ticket with the given display name. */
+  /** Resolve an invitation ticket to its Square + join method (pre-join preview). */
+  previewSquareByTicket?(ticket: string): Promise<SquareJoinPreview>;
+  /**
+   * Join a Square via invitation ticket with the given display
+   * name. APPROVAL Squares take options.approvalMessage (answer to
+   * the admin question) and land in JOIN_REQUESTED; CODE Squares
+   * take options.joinCode. membershipState is the resulting state
+   * (JOINED / JOIN_REQUESTED) when the server reports it.
+   */
   joinSquareByTicket?(
     ticket: string,
     displayName: string,
-  ): Promise<{ squareMid: string; squareChatMid?: string }>;
+    options?: { approvalMessage?: string; joinCode?: string },
+  ): Promise<{ squareMid: string; squareChatMid?: string; membershipState?: string }>;
   /**
    * LIFF scheme for the "recently left members" webview
    * (config function.square.left_square_members_webview.scheme),
    * or null when the server config does not carry it.
    */
-  getLeftMembersScheme?(): Promise<string | null>;
+  getLeftMembersScheme?(squareMid?: string): Promise<string | null>;
   /** Owned sticker/emoji packages (best effort; may be empty). */
   listStickerPackages(): Promise<StickerPackageDto[]>;
   /** Create a combination sticker; returns its id (send via sendCombinationSticker). Talk only. */

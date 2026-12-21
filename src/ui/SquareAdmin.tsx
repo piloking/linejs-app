@@ -27,6 +27,7 @@ import {
   v097,
   type AdminUser,
   type MemberPage,
+  type SquareJoinPreview,
   type SquareMemberStateName,
 } from "./admin-common";
 
@@ -648,6 +649,22 @@ export function SquareInviteDialog({ backend, squareMid, squareChatMid, squareNa
 
 /* ---- join by ticket ---- */
 
+const joinMethodLabel = (preview: SquareJoinPreview): string =>
+  preview.joinMethod.type === "APPROVAL"
+    ? "管理者の承認が必要です"
+    : preview.joinMethod.type === "CODE"
+      ? "参加コードが必要です"
+      : "そのまま参加できます";
+
+/**
+ * Join a Square from an invitation link (v0.9.8): enter the link,
+ * press 確認 to preview the Square and its join method, then join
+ * with a display name (always required, 20 chars). APPROVAL adds an
+ * answer to the admins' question and ends as 申請しました when the
+ * membership state comes back JOIN_REQUESTED; CODE requires the
+ * join code. A backend without previewSquareByTicket shows 未対応
+ * instead of falling back to the old direct-join form.
+ */
 export function JoinSquareByTicketDialog({ backend, profile, onClose, onJoined }: {
   backend: LineBackend;
   profile: ProfileDto;
@@ -655,20 +672,68 @@ export function JoinSquareByTicketDialog({ backend, profile, onClose, onJoined }
   onJoined?: () => void;
 }) {
   const api = v097(backend);
-  const { busy, error, notice, run } = useAdminAction();
+  const { busy, error, notice, setNotice, run } = useAdminAction();
   const [link, setLink] = useState("");
   const [name, setName] = useState(profile.displayName.slice(0, 20));
-  const [joined, setJoined] = useState(false);
+  const [preview, setPreview] = useState<SquareJoinPreview | null>(null);
+  const [previewTicket, setPreviewTicket] = useState("");
+  const [approvalMessage, setApprovalMessage] = useState("");
+  const [joinCode, setJoinCode] = useState("");
+  const [done, setDone] = useState<"joined" | "requested" | null>(null);
+
+  const supported = Boolean(api.previewSquareByTicket && api.joinSquareByTicket);
+  const method = preview?.joinMethod.type;
+  const trimmedName = name.trim();
+  const canJoin = Boolean(
+    preview && trimmedName &&
+    (method !== "CODE" || joinCode.trim()),
+  );
+
+  const changeLink = (value: string) => {
+    setLink(value);
+    // A preview belongs to the ticket it was fetched for; editing
+    // the link invalidates it (and the method-specific inputs).
+    if (preview) {
+      setPreview(null);
+      setPreviewTicket("");
+      setApprovalMessage("");
+      setJoinCode("");
+    }
+  };
+
+  const confirm = () => {
+    void run(async () => {
+      if (!api.previewSquareByTicket) throw unsupported("リンクからの参加");
+      const ticket = extractTicket(link);
+      if (!ticket) throw new Error("招待リンクを入力してください");
+      const result = await api.previewSquareByTicket(ticket);
+      setPreview(result);
+      setPreviewTicket(ticket);
+      setApprovalMessage("");
+      setJoinCode("");
+    }, "確認できませんでした");
+  };
 
   const join = () => {
     void run(async () => {
-      if (!api.joinSquareByTicket) throw unsupported("リンクからの参加");
-      const ticket = extractTicket(link);
-      if (!ticket) throw new Error("招待リンクを入力してください");
-      await api.joinSquareByTicket(ticket, name.trim());
-      setJoined(true);
-      onJoined?.();
-    }, "参加できませんでした", "参加しました");
+      if (!api.joinSquareByTicket || !preview) {
+        throw unsupported("リンクからの参加");
+      }
+      const result = await api.joinSquareByTicket(
+        previewTicket,
+        trimmedName,
+        method === "APPROVAL"
+          ? { approvalMessage: approvalMessage.trim() }
+          : method === "CODE"
+            ? { joinCode: joinCode.trim() }
+            : undefined,
+      );
+      const requested = result?.membershipState === "JOIN_REQUESTED" ||
+        (method === "APPROVAL" && !result?.membershipState);
+      setDone(requested ? "requested" : "joined");
+      setNotice(requested ? "申請しました" : "参加しました");
+      if (!requested) onJoined?.();
+    }, method === "APPROVAL" ? "申請できませんでした" : "参加できませんでした");
   };
 
   return (
@@ -678,23 +743,35 @@ export function JoinSquareByTicketDialog({ backend, profile, onClose, onJoined }
       footer={(
         <>
           <button type="button" class="btn btn-outline button-cancel" disabled={busy} onClick={onClose}>
-            {joined ? "閉じる" : "キャンセル"}
+            {done ? "閉じる" : "キャンセル"}
           </button>
-          {!joined && (
+          {supported && !done && !preview && (
             <button
               type="button"
               class="btn btn-primary button-confirm"
-              disabled={busy || !link.trim() || !name.trim() || !api.joinSquareByTicket}
+              disabled={busy || !link.trim()}
+              onClick={confirm}
+            >
+              {busy ? "確認中..." : "確認"}
+            </button>
+          )}
+          {supported && !done && preview && (
+            <button
+              type="button"
+              class="btn btn-primary button-confirm"
+              disabled={busy || !canJoin}
               onClick={join}
             >
-              {busy ? "参加中..." : "参加する"}
+              {busy
+                ? method === "APPROVAL" ? "申請中..." : "参加中..."
+                : method === "APPROVAL" ? "申請する" : "参加する"}
             </button>
           )}
         </>
       )}
     >
       <ActionMessages error={error} notice={notice} />
-      {!api.joinSquareByTicket && (
+      {!supported && (
         <p class="muted">リンクからの参加はこのバックエンドで未対応です。</p>
       )}
       <label class="field">
@@ -703,20 +780,63 @@ export function JoinSquareByTicketDialog({ backend, profile, onClose, onJoined }
           value={link}
           aria-label="招待リンク"
           placeholder="https://line.me/ti/g2/..."
-          disabled={busy || joined}
-          onInput={(e) => setLink((e.currentTarget as HTMLInputElement).value)}
+          disabled={busy || Boolean(done) || !supported}
+          onInput={(e) => changeLink((e.currentTarget as HTMLInputElement).value)}
         />
       </label>
+      {preview && (
+        <div class="admin-join-preview">
+          <p>
+            <strong>{preview.squareName || preview.squareMid}</strong>
+          </p>
+          <p class="muted">参加方式: {joinMethodLabel(preview)}</p>
+          {preview.adultOnly && (
+            <p class="muted">18歳以上のみ参加できます。</p>
+          )}
+          {preview.myMembershipState && (
+            <p class="muted">現在の状態: {preview.myMembershipState}</p>
+          )}
+        </div>
+      )}
       <label class="field">
         <span>表示名（20文字まで）</span>
         <input
           value={name}
           maxLength={20}
           aria-label="表示名"
-          disabled={busy || joined}
+          disabled={busy || Boolean(done) || !supported}
           onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)}
         />
       </label>
+      {method === "APPROVAL" && (
+        <>
+          {preview?.joinMethod.approvalMessage && (
+            <p>{preview.joinMethod.approvalMessage}</p>
+          )}
+          <label class="field">
+            <span>申請メッセージ</span>
+            <textarea
+              rows={3}
+              value={approvalMessage}
+              aria-label="申請メッセージ"
+              disabled={busy || Boolean(done)}
+              onInput={(e) =>
+                setApprovalMessage((e.currentTarget as HTMLTextAreaElement).value)}
+            />
+          </label>
+        </>
+      )}
+      {method === "CODE" && (
+        <label class="field">
+          <span>参加コード</span>
+          <input
+            value={joinCode}
+            aria-label="参加コード"
+            disabled={busy || Boolean(done)}
+            onInput={(e) => setJoinCode((e.currentTarget as HTMLInputElement).value)}
+          />
+        </label>
+      )}
     </PopupShell>
   );
 }

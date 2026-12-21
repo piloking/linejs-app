@@ -46,6 +46,7 @@ import type {
   SessionState,
   SquareChatDto,
   SquareDto,
+  SquareJoinPreview,
   StickerPackageDto,
   StorageImportMode,
   UserDto,
@@ -63,6 +64,7 @@ import {
   pictureUrl,
   profileToDto,
   squareMemberToUserDto,
+  squareMembershipStateName,
   stickerImageUrl,
   toNumber,
 } from "./dto";
@@ -131,6 +133,26 @@ export const CHAT_DETAIL_BATCH_SIZE = 100;
 const CONTACT_TTL_MS = 24 * 60 * 60 * 1000;
 
 const isSquareChatMid = (mid: string): boolean => mid.startsWith("m") || mid.startsWith("t");
+
+/**
+ * SquareJoinMethodType (NONE=0 / APPROVAL=1 / CODE=2, §8.1).
+ * Thrift enums arrive as the string name or the number depending on
+ * the reader path, so both forms are accepted; anything unknown
+ * reads as NONE (the pre-joinMethod default).
+ */
+function squareJoinMethodType(
+  value: unknown,
+): SquareJoinPreview["joinMethod"]["type"] {
+  if (value === 1 || value === "APPROVAL") return "APPROVAL";
+  if (value === 2 || value === "CODE") return "CODE";
+  return "NONE";
+}
+
+/** BooleanState (NONE=0 / OFF=1 / ON=2) -> boolean, absent stays absent. */
+function booleanStateValue(value: unknown): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  return value === 2 || value === "ON" || value === true;
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -3220,54 +3242,154 @@ export class LinejsBackend implements LineBackend {
     this.#emit({ type: "chat-updated", chatMid: squareChatMid });
   }
 
-  async joinSquareByTicket(
-    ticket: string,
-    displayName: string,
-  ): Promise<{ squareMid: string; squareChatMid?: string }> {
+  /**
+   * Ticket -> Square + Chat + joinMethod (§8.2/§8.4):
+   * findSquareByInvitationTicketV2, the current app's resolver.
+   * Square.joinMethod.value.approvalValue.message is the admin's
+   * approval question (not the applicant's answer).
+   */
+  async #findSquareByTicket(ticket: string) {
     const base = this.#requireReady();
     if (!ticket) throw new Error("招待チケットが空です");
-    if (!displayName.trim()) throw new Error("表示名を入力してください");
     const found = await base.square.findSquareByInvitationTicketV2({
       request: { invitationTicket: ticket },
     });
-    const squareMid = found.square?.mid;
-    if (!squareMid) throw new Error("招待リンクが無効です");
-    const squareChatMid = found.chat?.squareChatMid;
-    // linejs' joinSquare options have no squareChatMid yet (§8.6);
-    // it is passed through so a wrapper that forwards it joins
-    // the ticket's chat, and dropped harmlessly until then (the
-    // join then lands in the Square's default chat, unverified).
+    if (!found.square?.mid) throw new Error("招待リンクが無効です");
+    return found;
+  }
+
+  #squareJoinPreview(
+    found: Awaited<
+      ReturnType<BaseClient["square"]["findSquareByInvitationTicketV2"]>
+    >,
+  ): SquareJoinPreview {
+    const square = found.square;
+    const type = squareJoinMethodType(square.joinMethod?.type);
+    const question =
+      square.joinMethod?.value?.approvalValue?.message || undefined;
+    return {
+      squareMid: square.mid,
+      squareName: square.name || undefined,
+      squareChatMid: found.chat?.squareChatMid || undefined,
+      joinMethod: {
+        type,
+        ...(type === "APPROVAL" && question
+          ? { approvalMessage: question }
+          : {}),
+      },
+      adultOnly: booleanStateValue(square.adultOnly),
+      myMembershipState: squareMembershipStateName(
+        found.myMembership?.membershipState,
+      ),
+    };
+  }
+
+  async previewSquareByTicket(
+    ticket: string,
+  ): Promise<SquareJoinPreview> {
+    return this.#squareJoinPreview(await this.#findSquareByTicket(ticket));
+  }
+
+  /**
+   * Join via ticket, dispatching on the Square's joinMethod (§8.4).
+   * The preview lookup is re-run here so the method actually in
+   * force at join time decides, not a stale UI preview:
+   * - NONE: plain joinSquare.
+   * - APPROVAL: options.approvalMessage (the applicant's answer)
+   *   goes to joinValue.approvalValue.message via linejs'
+   *   joinMessage; the member lands in JOIN_REQUESTED.
+   * - CODE: checkJoinCode(squareMid, joinCode) first, and the
+   *   returned joinToken is passed as codeValue.code (linejs
+   *   passCode) -- the inferred official form, unverified live.
+   * member is {squareMid, displayName} only, as in the app.
+   */
+  async joinSquareByTicket(
+    ticket: string,
+    displayName: string,
+    options?: { approvalMessage?: string; joinCode?: string },
+  ): Promise<{
+    squareMid: string;
+    squareChatMid?: string;
+    membershipState?: string;
+  }> {
+    const base = this.#requireReady();
+    if (!displayName.trim()) throw new Error("表示名を入力してください");
+    const found = await this.#findSquareByTicket(ticket);
+    const preview = this.#squareJoinPreview(found);
+    const squareMid = preview.squareMid;
+    const squareChatMid = preview.squareChatMid;
+    let joinMessage: string | undefined;
+    let passCode: string | undefined;
+    if (preview.joinMethod.type === "APPROVAL") {
+      joinMessage = options?.approvalMessage;
+    } else if (preview.joinMethod.type === "CODE") {
+      const joinCode = options?.joinCode?.trim();
+      if (!joinCode) throw new Error("参加コードを入力してください");
+      const checked = await base.square.checkJoinCode({
+        request: { squareMid, joinCode },
+      });
+      if (!checked.joinToken) {
+        throw new Error("参加コードが正しくありません");
+      }
+      passCode = checked.joinToken;
+    }
+    // squareChatMid rides through the cast until the vendored
+    // linejs carries the option (added in linejs square/mod.ts;
+    // vendor refresh is separate). Until then it is dropped
+    // harmlessly and the join lands in the default chat.
     const joined = await base.square.joinSquare({
       squareMid,
       displayName,
       squareChatMid,
-    } as { squareMid: string; displayName: string });
+      joinMessage,
+      passCode,
+    } as {
+      squareMid: string;
+      displayName: string;
+      joinMessage?: string;
+      passCode?: string;
+    });
     const joinedChatMid = joined.squareChat?.squareChatMid ?? squareChatMid;
+    const membershipState = squareMembershipStateName(
+      joined.squareMember?.membershipState,
+    );
     if (joined.squareMember?.squareMemberMid) {
-      this.#squareSync.selfMember.set(
-        squareMid,
-        joined.squareMember.squareMemberMid,
-      );
+      // State-accurate contact record either way (JOIN_REQUESTED
+      // included); it does not make the Square appear joined.
       await this.#persistSquareMember(joined.squareMember);
     }
-    // Fold the joined Square/chat into sync state + DB so the
-    // lists show it without waiting for fetchMyEvents.
-    if (joined.square ?? found.square) {
-      applyFetchedSquare(
-        this.#squareSync,
-        (joined.square ?? found.square)!,
-        joined.squareStatus?.memberCount ?? found.squareStatus?.memberCount,
-      );
+    // A reported non-JOINED state (APPROVAL's JOIN_REQUESTED above
+    // all) must not be folded into the joined sync state: no
+    // selfMember mapping, no Square/chat upsert, no list update.
+    // Approval arrives later via events / fetchMyEvents and joins
+    // the lists then. An unreported state keeps the legacy
+    // joined treatment (NONE/CODE responses may omit it).
+    if (!membershipState || membershipState === "JOINED") {
+      if (joined.squareMember?.squareMemberMid) {
+        this.#squareSync.selfMember.set(
+          squareMid,
+          joined.squareMember.squareMemberMid,
+        );
+      }
+      // Fold the joined Square/chat into sync state + DB so the
+      // lists show it without waiting for fetchMyEvents.
+      if (joined.square ?? found.square) {
+        applyFetchedSquare(
+          this.#squareSync,
+          (joined.square ?? found.square)!,
+          joined.squareStatus?.memberCount ?? found.squareStatus?.memberCount,
+        );
+      }
+      if (joined.squareChat) {
+        applyFetchedSquareChat(this.#squareSync, joined.squareChat);
+      }
+      await this.#persistSquareSync().catch(() => {});
+      if (joinedChatMid) {
+        this.#emit({ type: "chat-updated", chatMid: joinedChatMid });
+      }
+      this.#emitSquareUpdated(squareMid);
     }
-    if (joined.squareChat) {
-      applyFetchedSquareChat(this.#squareSync, joined.squareChat);
-    }
-    await this.#persistSquareSync().catch(() => {});
-    if (joinedChatMid) {
-      this.#emit({ type: "chat-updated", chatMid: joinedChatMid });
-    }
-    this.#emitSquareUpdated(squareMid);
-    return { squareMid, squareChatMid: joinedChatMid };
+    return { squareMid, squareChatMid: joinedChatMid, membershipState };
   }
 
   /**
@@ -3275,7 +3397,7 @@ export class LinejsBackend implements LineBackend {
    * config, not in the APK. Null when the config has no value
    * (official app then does nothing on tap).
    */
-  async getLeftMembersScheme(): Promise<string | null> {
+  async getLeftMembersScheme(squareMid?: string): Promise<string | null> {
     const base = this.#requireReady();
     const res = await base.talk.getConfigurations({
       revision: 0,
@@ -3283,7 +3405,15 @@ export class LinejsBackend implements LineBackend {
     });
     const scheme =
       res.configMap?.["function.square.left_square_members_webview.scheme"];
-    return scheme ? scheme : null;
+    if (!scheme) return null;
+    if (!squareMid) return scheme;
+    // Official launch form: <scheme>?to=leftSquareMember&squareEmid=
+    const emid = await base.square.getSquareEmid({
+      request: { squareMid },
+    });
+    const sep = scheme.includes("?") ? "&" : "?";
+    const to = scheme.includes("to=") ? "" : "to=leftSquareMember&";
+    return `${scheme}${sep}${to}squareEmid=${encodeURIComponent(emid.squareEmid)}`;
   }
 
   /** Register bot senders seen in a history page (membership + profile). */
