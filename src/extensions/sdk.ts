@@ -170,6 +170,9 @@ export const SDK_SOURCE = `
       closePanel: () => call("ui.closePanel"),
       setTheme: (variables) => call("ui.setTheme", { variables }),
       clearTheme: () => call("ui.clearTheme"),
+      // Nav icon replacement (ui.theme): {friends|chats|squares|addFriend|settings: {off, on?}} data URLs.
+      setIcons: (icons) => call("ui.setIcons", { icons }),
+      clearIcons: () => call("ui.clearIcons"),
       setTabsVisibility: (visibility) => call("ui.setTabsVisibility", { visibility }),
       // Custom tab (ui.customTab scope): {id, label, iconUrl?(https)}.
       // Clicks arrive as "tab.clicked" events; a declared panel opens too.

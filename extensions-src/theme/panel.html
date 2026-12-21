@@ -6,6 +6,11 @@
   <p class="muted">ローカルテーマのみ（LINEショップの着せ替えダウンロードには対応していません）。</p>
   <button id="random">ランダム適用</button>
   <button id="clear">デフォルトに戻す</button>
+  <h2>着せ替えZIPのアイコン</h2>
+  <p class="muted">LINE着せ替え形式ZIP（i_03/i_04=トーク、i_29/i_30=友だち）や、friends/chats/squares/addFriend/settings(.png等、_on付き可)を含むZIPを選ぶとナビアイコンに適用します。</p>
+  <input type="file" id="zip-file" accept=".zip,application/zip">
+  <button id="zip-clear">アイコンを戻す</button>
+  <p id="zip-status" class="muted"></p>
   <div id="list"></div>
   <script src="panel.js"></script>
 </body>

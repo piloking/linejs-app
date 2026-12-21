@@ -6,6 +6,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { LineBackend, ProfileDto, UserDto } from "../backend/types";
 import { PopupShell, Spinner } from "./components";
+import { VirtualRows } from "./virtual-rows";
 import {
   ActionMessages,
   AdminSection,
@@ -199,11 +200,16 @@ export function GroupAdminDialog({ backend, chat, friends, profile, members, onC
         {inviteeMids.length === 0
           ? <p class="muted">招待中のメンバーはいません。</p>
           : (
-            <ul class="member-list admin-scroll-list">
-              {inviteeMids.map((mid) => {
+            <VirtualRows
+              items={inviteeMids}
+              keyOf={(mid) => mid}
+              className="admin-scroll-list"
+              listClassName="member-list"
+              ariaLabel="招待中メンバー一覧"
+              renderItem={(mid) => {
                 const user = nameOf(mid);
                 return (
-                  <MemberActionRow key={mid} user={user}>
+                  <MemberActionRow user={user}>
                     <button
                       type="button"
                       class="btn btn-danger-outline btn-small"
@@ -214,8 +220,8 @@ export function GroupAdminDialog({ backend, chat, friends, profile, members, onC
                     </button>
                   </MemberActionRow>
                 );
-              })}
-            </ul>
+              }}
+            />
           )}
       </AdminSection>
 
@@ -246,10 +252,14 @@ export function GroupAdminDialog({ backend, chat, friends, profile, members, onC
           : memberList.length === 0
             ? <p class="muted">メンバーを取得できませんでした。</p>
             : (
-              <ul class="member-list admin-scroll-list">
-                {memberList.map((member) => (
+              <VirtualRows
+                items={memberList}
+                keyOf={(member) => member.mid}
+                className="admin-scroll-list"
+                listClassName="member-list"
+                ariaLabel="メンバー一覧"
+                renderItem={(member) => (
                   <MemberActionRow
-                    key={member.mid}
                     user={{ ...member, isSelf: member.mid === profile.mid }}
                   >
                     {member.mid !== profile.mid && (
@@ -263,8 +273,8 @@ export function GroupAdminDialog({ backend, chat, friends, profile, members, onC
                       </button>
                     )}
                   </MemberActionRow>
-                ))}
-              </ul>
+                )}
+              />
             )}
       </AdminSection>
 

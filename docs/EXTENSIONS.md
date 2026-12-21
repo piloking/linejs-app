@@ -170,7 +170,7 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 | `ui.button` | 独自ボタン追加（manifest宣言） |
 | `ui.panel` | panel 表示 |
 | `ui.toast` / `ui.confirm` | トースト・確認ダイアログ表示 |
-| `ui.theme` | テーマ（CSS変数）適用 |
+| `ui.theme` | テーマ（CSS変数・ナビアイコン画像）適用 |
 | `ui.tabs` | タブ表示/非表示の変更（設定タブは隠せない） |
 | `ui.render` | メッセージ描画への装飾（バッジ・Markdown・表示名上書き） |
 | `clipboard.write` | クリップボード書き込み（テキスト/画像） |
@@ -262,6 +262,11 @@ lineext.ui.toast(text)
 lineext.ui.confirm({ title, body })        // -> boolean
 lineext.ui.openPanel() / closePanel()
 lineext.ui.setTheme(cssVariables) / clearTheme()      // ui.theme
+lineext.ui.setIcons({ chats: { off, on } }) / clearIcons()  // ui.theme
+  // ナビアイコン差し替え。slot: friends|chats|squares|addFriend|settings
+  // off/on は data:image/(png|jpeg|gif|webp);base64 URL（各512KB・合計2MBまで）
+  // on は選択中タブ用（省略時 off）。永続化され、無効化/削除で解除。
+  // 着せ替えZIPの読み込み・対応付けは拡張側で行う（同梱 theme 拡張が実装例）
 lineext.ui.setTabsVisibility({ squares: false })      // ui.tabs
 
 // clipboard / network / notifications / assets
@@ -429,7 +434,7 @@ const res = await lineext.liff.fetch({
 | 既読ユーザーの表示 | `read-users`（panel） | talk.events, talk.read, square.events, square.read, friends.read, storage, ui.button, ui.panel | グループ・オープンチャット両対応。既読イベントを記録。インストール前の既読は人数（readCount）のみで誰かは分からない |
 | 既読を隠す（返信時に送信・特定ユーザー例外） | `hide-read`（Worker） | talk.hook.read, talk.write, talk.events, talk.read, profile.read, storage | 例外midは設定。自分の送信を検知して flush |
 | 送信取り消し無効化（[取消済]表示） | `unsend-keep`（Worker） | ui.render | 本体DBが取消済み本文を保持し renderMessage に渡す。拡張未稼働中の受信・取消分もDBに残っていれば表示可 |
-| 着せ替え管理 | `theme`（panel） | ui.theme, storage, ui.panel, ui.toast | ローカルテーマのみ。ショップDLはAPI不明のため対象外。ランダム適用あり |
+| 着せ替え管理 | `theme`（panel） | ui.theme, storage, ui.panel, ui.toast | ローカルテーマ＋着せ替えZIPのアイコン適用（i_03/i_04=トーク、i_29/i_30=友だち、汎用名可）。ショップDLはAPI不明のため対象外。ランダム適用あり |
 | 広告等削除 | 対象外 | - | 本体に広告・おすすめ欄・音声入力ボタンが存在しない（2026-12-20 ユーザー指示） |
 | 表示名変更 | `display-name`（panel） | ui.render, storage, friends.read, ui.button, ui.panel, ui.toast | ローカルのみ |
 | タブ管理 | `tab-manager`（Worker） | ui.tabs | 設定タブは隠せない |

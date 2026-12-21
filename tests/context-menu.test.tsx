@@ -218,6 +218,7 @@ function fakeUi(): HostUi & { toasts: string[] } {
     openPanel: vi.fn(),
     closePanel: vi.fn(),
     applyTheme: vi.fn(),
+    applyIcons: vi.fn(),
     applyTabsVisibility: vi.fn(),
     clipboardWriteText: vi.fn(async () => {}),
     clipboardWriteImage: vi.fn(async () => {}),

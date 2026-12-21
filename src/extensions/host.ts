@@ -46,6 +46,8 @@ import {
   type InstalledExtension,
   type RenderMessageResult,
   type Scope,
+  THEME_ICON_SLOTS,
+  type ThemeIconSet,
 } from "./types";
 import { parseWebExtensionUrl } from "./web";
 import { readZip } from "./zip";
@@ -77,6 +79,7 @@ export interface HostUi {
   openPanel(extId: string): void;
   closePanel(extId: string): void;
   applyTheme(extId: string, variables: Record<string, string> | null): void;
+  applyIcons(extId: string, icons: ThemeIconSet | null): void;
   applyTabsVisibility(extId: string, visibility: Record<string, boolean>): void;
   clipboardWriteText(text: string): Promise<void>;
   clipboardWriteImage(mime: string, dataBase64: string): Promise<void>;
@@ -169,6 +172,8 @@ const METHOD_SCOPES: Record<string, Scope | null> = {
   "ui.closePanel": "ui.panel",
   "ui.setTheme": "ui.theme",
   "ui.clearTheme": "ui.theme",
+  "ui.setIcons": "ui.theme",
+  "ui.clearIcons": "ui.theme",
   "ui.setTabsVisibility": "ui.tabs",
   "clipboard.writeText": "clipboard.write",
   "clipboard.writeImage": "clipboard.write",
@@ -464,6 +469,7 @@ export class ExtensionHost {
       }
       this.#stopOne(id);
       this.#ui.applyTheme(id, null);
+    this.#ui.applyIcons(id, null);
       this.#ui.applyTabsVisibility(id, {});
       if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
     }
@@ -483,6 +489,7 @@ export class ExtensionHost {
     this.#stopOne(id);
     this.#resetFailures(id);
     this.#ui.applyTheme(id, null);
+    this.#ui.applyIcons(id, null);
     this.#ui.applyTabsVisibility(id, {});
     if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
     this.#records.delete(id);
@@ -897,6 +904,16 @@ export class ExtensionHost {
       case "ui.clearTheme":
         await this.#store.kvDelete(extId, "__theme");
         this.#ui.applyTheme(extId, null);
+        return null;
+      case "ui.setIcons": {
+        const icons = validateThemeIcons(p.icons);
+        await this.#store.kvSet(extId, "__icons", icons);
+        this.#ui.applyIcons(extId, icons);
+        return null;
+      }
+      case "ui.clearIcons":
+        await this.#store.kvDelete(extId, "__icons");
+        this.#ui.applyIcons(extId, null);
         return null;
       case "ui.setTabsVisibility": {
         const visibility = validateTabsVisibility(p.visibility);
@@ -1705,6 +1722,10 @@ export class ExtensionHost {
       try {
         const theme = await this.#store.kvGet(record.id, "__theme");
         if (theme && typeof theme === "object") this.#ui.applyTheme(record.id, theme as Record<string, string>);
+        const icons = await this.#store.kvGet(record.id, "__icons");
+        if (icons && typeof icons === "object") {
+          try { this.#ui.applyIcons(record.id, validateThemeIcons(icons)); } catch { /* stale */ }
+        }
         const tabs = await this.#store.kvGet(record.id, "__tabs");
         if (tabs && typeof tabs === "object") this.#ui.applyTabsVisibility(record.id, tabs as Record<string, boolean>);
       } catch (e) {
@@ -1764,6 +1785,36 @@ export function validateThemeVariables(value: unknown): Record<string, string> {
     out[key] = raw;
   }
   if (Object.keys(out).length > 64) throw new Error("too many theme variables");
+  return out;
+}
+
+const ICON_DATA_URL_RE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+export function validateThemeIcons(value: unknown): ThemeIconSet {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("icons must be an object");
+  }
+  const out: ThemeIconSet = {};
+  let total = 0;
+  for (const [slot, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!(THEME_ICON_SLOTS as readonly string[]).includes(slot)) {
+      throw new Error(`unknown icon slot: ${slot}`);
+    }
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw new Error(`icon ${slot} must be {off, on?}`);
+    }
+    const { off, on } = raw as Record<string, unknown>;
+    for (const [k, v] of [["off", off], ["on", on]] as const) {
+      if (v === undefined && k === "on") continue;
+      if (typeof v !== "string" || !ICON_DATA_URL_RE.test(v)) {
+        throw new Error(`icon ${slot}.${k} must be a data:image/(png|jpeg|gif|webp);base64 URL`);
+      }
+      if (v.length > 512 * 1024) throw new Error(`icon ${slot}.${k} too large (>512KB)`);
+      total += v.length;
+    }
+    out[slot as keyof ThemeIconSet] = on ? { off: off as string, on: on as string } : { off: off as string };
+  }
+  if (!Object.keys(out).length) throw new Error("icons is empty");
+  if (total > 2 * 1024 * 1024) throw new Error("icons total too large (>2MB)");
   return out;
 }
 

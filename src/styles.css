@@ -473,6 +473,8 @@ a.note-link-preview:hover { border-color: var(--green); }
 .empty-state .ui-icon, .error-box .ui-icon { width: 40px; height: 40px; color: var(--muted); display: block; margin: 0 auto 8px; }
 
 /* Virtual list spacers */
+.virtual-rows { overflow-y: auto; }
+.member-virtual-list { max-height: min(60dvh, 520px); }
 .virtual-spacer { position: relative; width: 100%; }
 .virtual-window { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
 .virtual-item { overflow: hidden; }
@@ -956,6 +958,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 /* Mobile only: extension tabs live behind the … button. */
 .nav-more-list, .nav-custom-menu, .nav-custom-backdrop { display: none; }
 .custom-tab-icon { width: 24px; height: 24px; border-radius: 6px; object-fit: cover; }
+.rail-icon-img { width: 24px; height: 24px; object-fit: contain; }
 .custom-tab-icon-fallback {
   width: 24px; height: 24px; border-radius: 6px; display: inline-flex;
   align-items: center; justify-content: center; background: var(--active-bg);
