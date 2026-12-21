@@ -25,6 +25,7 @@ import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
 import { Icon } from "./icons";
 import { ReactionIcons, ReactionImage, ReactionListPopup, STANDARD_REACTIONS } from "./reactions";
 import { logScrollDebug, useVirtualList } from "./virtual";
+import { VirtualRows } from "./virtual-rows";
 import { clearDraft, loadDraft, saveDraft } from "./ui-cache";
 import { ConfirmDialog, v097, type AdminChat } from "./admin-common";
 import {
@@ -36,6 +37,23 @@ import { GroupAdminDialog } from "./GroupAdmin";
 import { openPollLiff } from "./poll-liff";
 
 export interface IncomingEvent { seq: number; event: BackendEvent }
+
+type ExtMenuButton = { extId: string; extName: string; buttonId: string; label: string };
+
+/**
+ * Drop buttons already shown in this menu under another location.
+ * The header … menu merges chatMenu with groupMenu (group) or
+ * squareChatMenu (open chat); an extension declaring the same
+ * label in both (raw-thrift 生データ in chatMenu + squareChatMenu)
+ * would otherwise appear twice.
+ */
+export function dedupeExtMenuButtons(
+  shown: readonly ExtMenuButton[],
+  extra: readonly ExtMenuButton[],
+): ExtMenuButton[] {
+  const seen = new Set(shown.map((b) => `${b.extId}\0${b.label}`));
+  return extra.filter((b) => !seen.has(`${b.extId}\0${b.label}`));
+}
 
 /* ---- Announcements (アナウンス) --------------------------------------
  * Contract in src/backend/types.ts (AnnouncementDto, the
@@ -1973,7 +1991,10 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                 }}>{b.label}</button>
             ))}
             {kind === "talk" && chat?.type === "group" &&
-              (extHost?.buttonsFor("groupMenu") ?? []).map((b) => (
+              dedupeExtMenuButtons(
+                extHost?.buttonsFor("chatMenu") ?? [],
+                extHost?.buttonsFor("groupMenu") ?? [],
+              ).map((b) => (
               <button key={`${b.extId}:${b.buttonId}`} type="button" role="menuitem" title={b.extName}
                 onClick={() => {
                   setHeaderMenu(false);
@@ -1985,7 +2006,10 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                 }}>{b.label}</button>
             ))}
             {kind === "square" &&
-              (extHost?.buttonsFor("squareChatMenu") ?? []).map((b) => (
+              dedupeExtMenuButtons(
+                extHost?.buttonsFor("chatMenu") ?? [],
+                extHost?.buttonsFor("squareChatMenu") ?? [],
+              ).map((b) => (
               <button key={`${b.extId}:${b.buttonId}`} type="button" role="menuitem" title={b.extName}
                 onClick={() => {
                   setHeaderMenu(false);
@@ -2831,9 +2855,14 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           {memberList !== null && memberList.length === 0 && (
             <p class="muted">メンバー一覧を取得できませんでした。</p>
           )}
-          <ul class="member-list">
-            {(memberList ?? []).map((member) => (
-              <li key={member.mid} data-mid={member.mid}>
+          <VirtualRows
+            items={memberList ?? []}
+            keyOf={(member) => member.mid}
+            className="member-virtual-list"
+            listClassName="member-list"
+            ariaLabel="メンバー一覧"
+            renderItem={(member) => (
+              <li data-mid={member.mid}>
                 <button
                   type="button"
                   class="member-row"
@@ -2849,8 +2878,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                   {member.isBot && <span class="profile-self-badge">Bot</span>}
                 </button>
               </li>
-            ))}
-          </ul>
+            )}
+          />
         </PopupShell>
       )}
 

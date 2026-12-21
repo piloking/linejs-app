@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { LineBackend, ProfileDto, UserDto } from "../backend/types";
 import { Avatar, PopupShell, Spinner } from "./components";
+import { VirtualRows } from "./virtual-rows";
 import { OPEN_LIFF_EVENT, type LiffLaunch } from "./links";
 import {
   ActionMessages,
@@ -355,13 +356,18 @@ export function SquareAdminDialog({ backend, squareMid, squareName, members, onC
     if (!state.page.members.length) return <p class="muted">{emptyText}</p>;
     return (
       <>
-        <ul class="member-list admin-scroll-list">
-          {state.page.members.map((user) => (
-            <MemberActionRow key={user.mid} user={user}>
+        <VirtualRows
+          items={state.page.members}
+          keyOf={(user) => user.mid}
+          className="admin-scroll-list"
+          listClassName="member-list"
+          ariaLabel="メンバー一覧"
+          renderItem={(user) => (
+            <MemberActionRow user={user}>
               {render(user)}
             </MemberActionRow>
-          ))}
-        </ul>
+          )}
+        />
         {state.page.continuationToken && more && (
           <button type="button" class="btn btn-outline btn-small" disabled={busy} onClick={more}>
             もっと見る
@@ -414,16 +420,21 @@ export function SquareAdminDialog({ backend, squareMid, squareName, members, onC
           : coAdminList.length === 0
             ? <p class="muted">共同管理者はいません。</p>
             : (
-              <ul class="member-list admin-scroll-list">
-                {coAdminList.map((user) => (
-                  <MemberActionRow key={user.mid} user={user}>
+              <VirtualRows
+                items={coAdminList}
+                keyOf={(user) => user.mid}
+                className="admin-scroll-list"
+                listClassName="member-list"
+                ariaLabel="共同管理者一覧"
+                renderItem={(user) => (
+                  <MemberActionRow user={user}>
                     <button type="button" class="btn btn-danger-outline btn-small" disabled={busy}
                       onClick={() => setConfirm({ kind: "removeCoAdmin", user })}>
                       解除
                     </button>
                   </MemberActionRow>
-                ))}
-              </ul>
+                )}
+              />
             )}
         <p class="muted">指定は下のメンバー一覧から行えます。</p>
       </AdminSection>
@@ -447,9 +458,14 @@ export function SquareAdminDialog({ backend, squareMid, squareName, members, onC
             ? <p class="muted">メンバーを取得できませんでした。</p>
             : (
               <>
-                <ul class="member-list admin-scroll-list">
-                  {joinedMembers.map((user) => (
-                    <MemberActionRow key={user.mid} user={user}>
+                <VirtualRows
+                  items={joinedMembers}
+                  keyOf={(user) => user.mid}
+                  className="admin-scroll-list"
+                  listClassName="member-list"
+                  ariaLabel="メンバー一覧"
+                  renderItem={(user) => (
+                    <MemberActionRow user={user}>
                       {!user.isSelf && roleName(user.role) !== "ADMIN"
                         && !coAdminMids.has(user.mid) && (
                         <button type="button" class="btn btn-outline btn-small" disabled={busy}
@@ -464,8 +480,8 @@ export function SquareAdminDialog({ backend, squareMid, squareName, members, onC
                         </button>
                       )}
                     </MemberActionRow>
-                  ))}
-                </ul>
+                  )}
+                />
                 {joined.page?.continuationToken && (
                   <button type="button" class="btn btn-outline btn-small" disabled={busy}
                     onClick={() => loadMore("JOINED", joined, setJoined)}>
