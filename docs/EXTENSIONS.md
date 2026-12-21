@@ -277,7 +277,9 @@ lineext.ui.setTabsVisibility({ squares: false })      // ui.tabs
 lineext.clipboard.writeText(text)
 lineext.clipboard.writeImage(mime, dataBase64)  // png/gif/jpeg/webp（gif以外はhostがcanvasでPNG化して書く）
 lineext.network.fetch(url, { method, headers, body })
-  // -> { status, ok, headers, bodyText }
+  // -> { status, ok, headers, bodyText }（2MB上限）
+lineext.network.fetch(url, { responseType: "base64" })
+  // -> { status, ok, headers, bodyBase64 }（バイナリ用、8MB上限）
 lineext.notifications.show(title, body)
 lineext.assets.getDataUrl(path)             // 自パッケージ内ファイル（スコープ不要）
 

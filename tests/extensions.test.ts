@@ -600,6 +600,35 @@ describe("extension host", () => {
       .rejects.toThrow(/https/);
   });
 
+  it("network.fetch returns binary bodies as base64 with responseType base64", async () => {
+    const backend = fakeBackend();
+    const guests = new Map<string, FakeGuest>();
+    // JPEG magic bytes: not valid UTF-8 text.
+    const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    const fetchFn = vi.fn(async () => new Response(bytes, {
+      status: 200, headers: { "content-type": "image/jpeg" },
+    }));
+    const host = new ExtensionHost({
+      backend, store: new MemoryExtensionStore(), ui: fakeUi(),
+      createTransport: fakeTransportFactory(guests), fetchFn: fetchFn as unknown as typeof fetch,
+    });
+    await host.start();
+    const manifest = { ...baseManifest, scopes: ["network"], networkHosts: ["api.example.com"] };
+    const { files } = await host.inspectZip(extZip(manifest));
+    await host.install(files);
+    const res = await host.callApi("test-ext", "network.fetch", {
+      url: "https://api.example.com/img.jpg", init: { responseType: "base64" },
+    }) as { status: number; ok: boolean; headers: Record<string, string>; bodyBase64?: string; bodyText?: string };
+    expect(res.status).toBe(200);
+    expect(res.ok).toBe(true);
+    expect(res.headers["content-type"]).toBe("image/jpeg");
+    expect(res.bodyBase64).toBe("/9j/4A==");
+    expect(res.bodyText).toBeUndefined();
+    await expect(host.callApi("test-ext", "network.fetch", {
+      url: "https://api.example.com/img.jpg", init: { responseType: "blob" },
+    })).rejects.toThrow(/responseType/);
+  });
+
   it("clickTab retries a failed guest start and opens the panel", async () => {
     const backend = fakeBackend();
     const ui = fakeUi();
