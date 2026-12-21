@@ -1,5 +1,7 @@
 body { font-family: sans-serif; margin: 0; padding: 14px; font-size: 14px; }
 h1 { font-size: 16px; margin: 0 0 8px; }
+h2 { font-size: 14px; margin: 16px 0 4px; }
+input[type="file"] { display: block; margin: 8px 0; max-width: 100%; }
 .muted { color: #767b82; }
 button { min-height: 44px; padding: 8px 14px; margin: 4px 4px 4px 0; }
 .theme-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #e3e6e8; }

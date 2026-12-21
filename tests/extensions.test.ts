@@ -51,10 +51,11 @@ function fakeBackend() {
   return backend as unknown as LineBackend & typeof backend;
 }
 
-function fakeUi(): HostUi & { toasts: string[]; themes: unknown[]; tabs: unknown[]; confirms: boolean } {
+function fakeUi(): HostUi & { toasts: string[]; themes: unknown[]; icons: unknown[]; tabs: unknown[]; confirms: boolean } {
   const ui = {
     toasts: [] as string[],
     themes: [] as unknown[],
+    icons: [] as unknown[],
     tabs: [] as unknown[],
     confirms: true,
     toast: (text: string) => { ui.toasts.push(text); },
@@ -62,6 +63,7 @@ function fakeUi(): HostUi & { toasts: string[]; themes: unknown[]; tabs: unknown
     openPanel: vi.fn(),
     closePanel: vi.fn(),
     applyTheme: (_id: string, vars: unknown) => { ui.themes.push(vars); },
+    applyIcons: (_id: string, icons: unknown) => { ui.icons.push(icons); },
     applyTabsVisibility: (_id: string, vis: unknown) => { ui.tabs.push(vis); },
     clipboardWriteText: vi.fn(async () => {}),
     clipboardWriteImage: vi.fn(async () => {}),
@@ -544,6 +546,17 @@ describe("extension host", () => {
     expect(ui.tabs.at(-1)).toEqual({ squares: false });
     await expect(host.callApi("test-ext", "ui.setTabsVisibility", { visibility: { settings: false } }))
       .rejects.toThrow(/protected tab/);
+    const png = "data:image/png;base64,iVBORw0KGgo=";
+    await host.callApi("test-ext", "ui.setIcons", { icons: { chats: { off: png, on: png } } });
+    expect(ui.icons.at(-1)).toEqual({ chats: { off: png, on: png } });
+    await expect(host.callApi("test-ext", "ui.setIcons", { icons: { nope: { off: png } } }))
+      .rejects.toThrow(/unknown icon slot/);
+    await expect(host.callApi("test-ext", "ui.setIcons", { icons: { chats: { off: "https://x/y.png" } } }))
+      .rejects.toThrow(/data:image/);
+    await expect(host.callApi("test-ext", "ui.setIcons", { icons: { chats: { off: "data:image/svg+xml;base64,PHN2Zz4=" } } }))
+      .rejects.toThrow(/data:image/);
+    await host.callApi("test-ext", "ui.clearIcons", {});
+    expect(ui.icons.at(-1)).toBeNull();
   });
 
   it("network scope enforces host allowlist", async () => {
