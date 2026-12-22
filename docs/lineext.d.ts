@@ -624,8 +624,9 @@ declare namespace LineExt {
        * error) allows compat icon reuse: when the theme lacks
        * the semantically matching nav image, the VOOM image
        * fills the open-chat tab, the wallet image fills the
-       * settings tab, and the invite/contacts image fills the
-       * add-friend tab. Compat candidates only fill missing
+       * settings tab, and the newsrow (preferred) or
+       * invite/contacts image fills the add-friend tab.
+       * Compat candidates only fill missing
        * slots (a semantic match always wins). The setting is
        * stored with the extension theme data and reused when
        * the ZIP is reconverted at startup; clearThemeImages
