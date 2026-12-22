@@ -90,7 +90,7 @@ export interface HostUi {
   /**
    * 拡張着せ替えデータ（本体保持の単一データ）の現在値。
    * 表示に使うかどうかは設定（拡張着せ替え表示中のみ）で決まる。
-   * null = 未設定（標準着せ替えへフォールバック）。
+   * null = 未設定（ライト（標準）へフォールバック）。
    */
   applyExtensionTheme(data: ExtensionThemeData | null): void;
   applyTabsVisibility(extId: string, visibility: Record<string, boolean>): void;
@@ -2123,7 +2123,7 @@ export function validateThemeVariables(value: unknown): Record<string, string> {
 
 /**
  * 着せ替え操作の対象は拡張着せ替えデータのみ。旧APIの
- * {mode:"light"|"dark"} は書き換え不能な標準/ブラックを指すため
+ * {mode:"light"|"dark"} は書き換え不能なライト（標準）/ダーク（ブラック）を指すため
  * エラーにする（黙って無視しない）。省略と "extension" は受理。
  */
 export function assertExtensionThemeTarget(p: Record<string, unknown>): void {

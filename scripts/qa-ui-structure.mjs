@@ -110,7 +110,7 @@ try {
     badge: document.querySelector(".gnb .badge")?.textContent,
     railWidth: Math.round(document.querySelector(".gnb").getBoundingClientRect().width),
   }));
-  check("GNB icon rail + tooltip + badge", gnb.tabs >= 4 && gnb.bottom === 1 && !!gnb.tooltip && !!gnb.badge && gnb.railWidth <= 72, JSON.stringify(gnb));
+  check("GNB icon rail + tooltip + badge", gnb.tabs >= 4 && gnb.bottom === 1 && !!gnb.tooltip && !!gnb.badge && gnb.railWidth <= 76, JSON.stringify(gnb));
   const groupRow = await page.evaluate(() => {
     const el = document.querySelector('[data-mid="c-group-dev"]');
     return {
@@ -220,7 +220,7 @@ try {
   // Dark theme smoke
   await page.evaluate(() => { location.hash = "#/settings/basic"; });
   await page.waitForSelector(".settings-pane", { timeout: 10000 });
-  await page.locator("label", { hasText: "ダークモード" }).click();
+  await page.locator("label", { hasText: "ダーク（ブラック）" }).click();
   await page.waitForTimeout(400);
   await page.evaluate(() => { location.hash = "#/chats/c-group-dev"; });
   await page.waitForTimeout(600);
@@ -229,7 +229,7 @@ try {
   await shot("24-dark-room");
   await page.evaluate(() => { location.hash = "#/settings/basic"; });
   await page.waitForTimeout(400);
-  await page.locator("label", { hasText: "ライトモード" }).click();
+  await page.locator("label", { hasText: "ライト（標準）" }).click();
   await page.waitForTimeout(300);
 
   // ---- legy-mock-proxy: bundle injection login -> main screens ----

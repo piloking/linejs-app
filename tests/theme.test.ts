@@ -1,6 +1,7 @@
 // 着せ替え変換層（src/theme/convert.ts）と拡張API
 // ui.applyThemeZip / ui.setThemeImages / ui.clearThemeImages のテスト。
 // フィクスチャは実テーマZIPの theme.json 抜粋（色・画像名のみ）。
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { LineBackend } from "../src/backend/types";
 import {
@@ -17,12 +18,17 @@ import {
   IMAGE_MAP,
   MAX_THEME_IMAGE_BYTES,
   THEME_IMAGE_SLOTS,
+  alphaBBox,
+  badgeTrimRect,
+  bubblePaddingCss,
   convertThemeColor,
   convertThemeJson,
   convertThemeZip,
   flattenThemeJson,
+  navIconCanvasPlan,
   parseThemeJson,
   slotCssVars,
+  unionAlphaBBox,
   validateThemeImagesInput,
 } from "../src/theme/convert";
 
@@ -50,8 +56,11 @@ const THEME_JSON = {
   "tabBar.bottom.icon": {
     home: { normal: { image: "gnb_bottom_ic_friends_normal.png" }, selected: { image: "gnb_bottom_ic_friends_selected.png" } },
     chat: { normal: { image: "gnb_bottom_ic_chats_normal.png" }, selected: { image: "gnb_bottom_ic_chats_selected.png" } },
-    voom: { normal: { image: "gnb_bottom_ic_timeline_normal.png" }, selected: { image: "gnb_bottom_ic_timeline_selected.png" } },
-    wallet: { normal: { image: "gnb_bottom_ic_more_normal.png" }, selected: { image: "gnb_bottom_ic_more_selected.png" } },
+    openchats: { normal: { image: "gnb_bottom_ic_openchat_normal.png" }, selected: { image: "gnb_bottom_ic_openchat_selected.png" } },
+    more: { normal: { image: "gnb_bottom_ic_more_normal.png" }, selected: { image: "gnb_bottom_ic_more_selected.png" } },
+    // 意味が違うアイコンは流用されないことの確認用（§1）。
+    voom: { normal: { image: "gnb_bottom_ic_voom_normal.png" }, selected: { image: "gnb_bottom_ic_voom_selected.png" } },
+    wallet: { normal: { image: "gnb_bottom_ic_wallet_normal.png" }, selected: { image: "gnb_bottom_ic_wallet_selected.png" } },
   },
   "navigationBar": {
     status: { background: { color: "#f6cf8b" } },
@@ -113,8 +122,10 @@ function themeFiles(): Record<string, Uint8Array> {
     "chatroom_bg_pattern.png", "chatroom_bg_spacer.png", "gnb_bottom_bg_pattern.png",
     "gnb_bottom_num_bg.9.png", "gnb_bottom_ic_friends_normal.png",
     "gnb_bottom_ic_friends_selected.png", "gnb_bottom_ic_chats_normal.png",
-    "gnb_bottom_ic_chats_selected.png", "gnb_bottom_ic_timeline_normal.png",
-    "gnb_bottom_ic_timeline_selected.png", "gnb_bottom_ic_more_normal.png",
+    "gnb_bottom_ic_chats_selected.png", "gnb_bottom_ic_openchat_normal.png",
+    "gnb_bottom_ic_openchat_selected.png", "gnb_bottom_ic_more_normal.png",
+    "gnb_bottom_ic_voom_normal.png", "gnb_bottom_ic_voom_selected.png",
+    "gnb_bottom_ic_wallet_normal.png", "gnb_bottom_ic_wallet_selected.png",
     "gnb_bottom_ic_more_selected.png", "header_bg_pattern.png",
     "list_category_chat_new.png", "chatroom_balloon_send_normal.9.png",
     "chatroom_balloon_notail_send_normal.9.png", "chatroom_balloon_rec_normal.9.png",
@@ -145,7 +156,7 @@ describe("theme convert", () => {
     expect(flat["manifest.name"]).toBe("FixtureTheme");
   });
 
-  it("maps variables and image slots (nav home/chat/voom/more)", () => {
+  it("maps variables and image slots (nav home/chat/openchats/more)", () => {
     const converted = convertThemeJson(THEME_JSON, themeFiles());
     expect(converted.name).toBe("FixtureTheme");
     const v = converted.variables;
@@ -157,7 +168,12 @@ describe("theme convert", () => {
     expect(v["--gnb-text-selected"]).toBe("#473721");
     expect(v["--badge-bg"]).toBe("#ed4d32");
     expect(v["--badge-text"]).toBe("#ffffff");
-    expect(v["--header-bg"]).toBe("#f6cf8b");
+    // ステータスバー色（#f6cf8b）はヘッダ地にしない（§8）。
+    expect(v["--header-bg"]).toBe("#fff8d6");
+    // semantic が無いので muted は本文色からの導出（§8）。
+    expect(v["--muted"]).toBe("#47372199");
+    expect(v["--muted-strong"]).toBe("#473721cc");
+    expect(v["--date-bg"]).toBeUndefined();
     expect(v["--header-text"]).toBe("#473721");
     expect(v["--header-btn-pressed"]).toBe("#473721b2");
     expect(v["--list-name"]).toBe("#473721");
@@ -171,10 +187,12 @@ describe("theme convert", () => {
     expect(v["--send-btn-bg"]).toBe("#ed4d32");
     expect(v["--send-btn-bg-pressed"]).toBe("#ed4d327f");
     expect(v["--btn-bg"]).toBe("#66c7a3");
-    // 9-patch slice/width（画像があるスロットのみ）
-    expect(v["--bubble-own-slice"]).toBe("28 30 28 22");
-    expect(v["--bubble-other-slice"]).toBe("28 22 28 30");
-    expect(v["--composer-bg-slice"]).toBe("8 8 8 8");
+    // 9-patch slice は寸法比例（%）、width は slice 比例（§8）。
+    expect(v["--bubble-own-slice"]).toBe("38.9% 37% 38.9% 27.2%");
+    expect(v["--bubble-other-slice"]).toBe("38.9% 27.2% 38.9% 37%");
+    expect(v["--bubble-own-width"]).toBe("8px 9px 8px 6px");
+    expect(v["--composer-bg-slice"]).toBe("40%");
+    expect(v["--badge-bg-slice"]).toBe("45%");
     const slots = Object.keys(converted.images).sort();
     expect(slots).toEqual([
       "badge-bg", "bubble-other", "bubble-other-notail", "bubble-own",
@@ -234,6 +252,170 @@ describe("theme convert", () => {
       .toEqual(["--img-nav-addFriend", "--img-nav-add-friend"]);
   });
 
+  it("does not reuse voom/wallet/invite/contacts icons for nav slots (§1)", () => {
+    const converted = convertThemeJson(
+      {
+        "tabBar.bottom.icon": {
+          voom: { normal: { image: "voom.png" }, selected: { image: "voom_s.png" } },
+          wallet: { normal: { image: "wallet.png" }, selected: { image: "wallet_s.png" } },
+          apps: { normal: { image: "apps.png" } },
+        },
+        "addFriend.tab.icon": {
+          invite: { image: { normal: "invite.png", pressed: "invite_p.png" } },
+        },
+      },
+      Object.fromEntries(
+        ["voom.png", "voom_s.png", "wallet.png", "wallet_s.png", "apps.png",
+          "invite.png", "invite_p.png"]
+          .map((name) => [`images/${name}`, PNG_1PX]),
+      ),
+    );
+    expect(Object.keys(converted.images)).toEqual([]);
+  });
+
+  it("maps old tabBar.item icons (normal only) and moreMenu setting (§1/§2)", () => {
+    const converted = convertThemeJson(
+      {
+        "tabBar.item.friend": {
+          "normal.image": "ic_gnb_friends_off.png",
+          "selected.image": "ic_gnb_friends_on.png",
+        },
+        "tabBar.item.talk": { "normal.image": "ic_gnb_chat_off.png" },
+        "tabBar.item.addfriends": {
+          "normal.image": "ic_gnb_addfriends_off.png",
+          "selected.image": "ic_gnb_addfriends_on.png",
+        },
+        "tabBar.item.more": { "normal.image": "ic_gnb_etc_off.png" },
+        "moreMenu.icon": { setting: { image: "more_setting.png" } },
+      },
+      Object.fromEntries(
+        ["ic_gnb_friends_off.png", "ic_gnb_friends_on.png", "ic_gnb_chat_off.png",
+          "ic_gnb_addfriends_off.png", "ic_gnb_addfriends_on.png",
+          "ic_gnb_etc_off.png", "more_setting.png"]
+          .map((name) => [`images/${name}`, PNG_1PX]),
+      ),
+    );
+    expect(Object.keys(converted.images).sort()).toEqual([
+      "nav-addFriend", "nav-chats", "nav-friends", "nav-settings",
+    ]);
+  });
+
+  it("color assignment: no floatingBtn/status/date/muted-time reuse (§5/§6/§8)", () => {
+    const converted = convertThemeJson(
+      {
+        "list.common": {
+          floatingBtn: { background: { color: { pressed: "#191919" } } },
+        },
+        "bottom.button.common": {
+          positiveButton: {
+            background: { tintcolor: { pressed: "#38934a" } },
+          },
+        },
+        "navigationBar": { status: { background: { color: "#123456" } } },
+        "theme.variable": { list_background: "#111111", list_timeText: "#616161" },
+        "chathistory.common": {
+          floating: { button: { background: { tintcolor: { normal: "#2a2a2a" } } } },
+          datebar: { text: { color: "#ffffff" } },
+        },
+        "chathistory.text": {
+          send: { msg: { prominent: { text: { color: { normal: "#457ed7" } } } } },
+          recv: { msg: { prominent: { text: { color: { normal: "#4e73cc" } } } } },
+        },
+        "chathistory.balloon": {
+          recv: { inside: { background: { color: { normal: "#2a2a2a" } } } },
+        },
+      },
+      {},
+    );
+    const v = converted.variables;
+    expect(v["--green-dark"]).toBe("#38934a");
+    expect(v["--btn-hover-bg"]).toBe("#38934a");
+    expect(v["--btn-bg-pressed"]).toBe("#38934a");
+    expect(v["--header-bg"]).toBe("#111111");
+    expect(v["--date-bg"]).toBeUndefined();
+    expect(v["--date-text"]).toBe("#ffffff");
+    // 時刻色は list-time のみ。muted は本文色も無いので出ない。
+    expect(v["--list-time"]).toBe("#616161");
+    expect(v["--muted"]).toBeUndefined();
+    // recv 吹き出し面があるので msg-link は出る。send 面が無い
+    // （ブラック型）ので mention-own / msg-link-own は出ない。
+    expect(v["--msg-link"]).toBe("#4e73cc");
+    expect(v["--mention-own"]).toBeUndefined();
+    // send 面が無いので吹き出し文字色（黒）も出さない。
+    expect(v["--bubble-own-text"]).toBeUndefined();
+    expect(v["--msg-link-own"]).toBeUndefined();
+  });
+
+  it("mention/msg-link use prominent colors when the bubble surface exists", () => {
+    const converted = convertThemeJson(
+      {
+        "chathistory.balloon": {
+          send: {
+            background: { image: { normal: "send.9.png" } },
+            inside: { background: { color: { normal: "#9de693" } } },
+          },
+          recv: { inside: { background: { color: { normal: "#ffffff" } } } },
+        },
+        "chathistory.text": {
+          send: { msg: { prominent: { text: { color: { normal: "#457ed7" } } } } },
+          recv: { msg: { prominent: { text: { color: { normal: "#4d73ff" } } } } },
+        },
+      },
+      { "images/send.9.png": PNG_1PX },
+    );
+    expect(converted.variables["--mention-own"]).toBe("#457ed7");
+    expect(converted.variables["--msg-link-own"]).toBe("#457ed7");
+    expect(converted.variables["--msg-link"]).toBe("#4d73ff");
+  });
+
+  it("bubble padding from theme.json (left top right bottom) minus width (§8)", () => {
+    expect(bubblePaddingCss("13.5 7.5 16 8", "8px 9px 8px 6px"))
+      .toBe("0px 7px 0px 7.5px");
+    expect(bubblePaddingCss("16 7.5 13.5 8", "8px 6px 8px 9px"))
+      .toBe("0px 7.5px 0px 7px");
+    expect(bubblePaddingCss("12 6 12 8", "8px 6px 8px 9px"))
+      .toBe("0px 6px 0px 3px");
+    expect(bubblePaddingCss("url(evil)", "8px")).toBeNull();
+    expect(bubblePaddingCss("1 2 3", "8px")).toBeNull();
+    const converted = convertThemeJson(
+      {
+        "chathistory.balloon": {
+          text: {
+            send: {
+              background: {
+                image: { normal: "send.9.png", padding: "13.5 7.5 16 8" },
+              },
+            },
+          },
+        },
+      },
+      { "images/send.9.png": PNG_1PX },
+    );
+    expect(converted.variables["--bubble-own-padding"]).toBe("0px 7px 0px 7.5px");
+    expect(converted.variables["--bubble-own-notail-padding"]).toBeUndefined();
+  });
+
+  it("alpha bbox / nav canvas plan / badge trim rect (§3/§4)", () => {
+    // 4x3、alpha 画素は (1,0) と (2,2) のみ。
+    const data = new Uint8ClampedArray(4 * 3 * 4);
+    data[(0 * 4 + 1) * 4 + 3] = 255;
+    data[(2 * 4 + 2) * 4 + 3] = 128;
+    expect(alphaBBox(data, 4, 3)).toEqual({ x: 1, y: 0, width: 2, height: 3 });
+    expect(alphaBBox(new Uint8ClampedArray(16), 2, 2)).toBeNull();
+    expect(unionAlphaBBox(
+      { x: 45, y: 62, width: 38, height: 37 },
+      { x: 43, y: 59, width: 42, height: 42 },
+    )).toEqual({ x: 43, y: 59, width: 42, height: 42 });
+    // ブラック bottom アイコン実測: 128x150 内グリフ約38x37。
+    const plan = navIconCanvasPlan({ x: 45, y: 62, width: 38, height: 37 });
+    expect(plan.canvasSize).toBe(45);
+    expect(plan.dx).toBeCloseTo(-41.5);
+    expect(plan.dy).toBeCloseTo(-58);
+    // ブラック/ライト共通バッジ実測: 112x102 右上に38x38円盤。
+    expect(badgeTrimRect({ x: 72, y: 2, width: 38, height: 38 }, 112, 102))
+      .toEqual({ x: 71, y: 1, width: 40, height: 40 });
+  });
+
   it("validates setThemeImages input", async () => {
     const ok = await validateThemeImagesInput({
       "bubble-own": pngBlob(),
@@ -250,6 +432,82 @@ describe("theme convert", () => {
     await expect(validateThemeImagesInput({ "room-bg": big }))
       .rejects.toThrow(/too large/);
     await expect(validateThemeImagesInput({})).rejects.toThrow(/empty/);
+    // 廃止スロット button-bg は黙って落ち、他スロットは残る（§5）。
+    const retired = await validateThemeImagesInput({
+      "button-bg": pngBlob(),
+      "room-bg": pngBlob(),
+    } as Record<string, Blob>);
+    expect(Object.keys(retired)).toEqual(["room-bg"]);
+    expect(await validateThemeImagesInput({
+      "button-bg": pngBlob(),
+    } as Record<string, Blob>)).toEqual({});
+    expect(THEME_IMAGE_SLOTS).not.toContain("button-bg");
+  });
+});
+
+// 内蔵テーマパッケージ（themes/theme-*.js の base64 ZIP）を実変換する。
+function builtinThemeZip(id: string): Uint8Array {
+  const text = readFileSync(
+    new URL(`../themes/theme-${id}.js`, import.meta.url), "utf8");
+  const match = /"zipBase64":"([A-Za-z0-9+/=]+)"/.exec(text);
+  if (!match) throw new Error(`zipBase64 not found for ${id}`);
+  return Uint8Array.from(atob(match[1]), (c) => c.charCodeAt(0));
+}
+
+describe("builtin theme packages", () => {
+  it("light standard is the APK-derived package (§0)", async () => {
+    const converted = await convertThemeZip(builtinThemeZip("basic"));
+    expect(converted.name).toBe("ライト（標準）");
+    const v = converted.variables;
+    expect(v["--bg"]).toBe("#ffffff");
+    expect(v["--header-bg"]).toBe("#ffffff");
+    expect(v["--header-text"]).toBe("#000000");
+    expect(v["--room-bg"]).toBe("#8cabd8");
+    expect(v["--bubble-own"]).toBe("#9de693");
+    expect(v["--bubble-other"]).toBe("#ffffff");
+    expect(v["--gnb-text"]).toBe("#777777");
+    expect(v["--gnb-text-selected"]).toBe("#000000");
+    expect(v["--badge-bg"]).toBe("#ed4d32");
+    expect(v["--green-dark"]).toBe("#39944a");
+    // 汎用 muted は quinary（#b7b7b7）でなく tertiary/secondary。
+    expect(v["--muted"]).toBe("#777777");
+    expect(v["--muted-strong"]).toBe("#555555");
+    const slots = Object.keys(converted.images);
+    for (const slot of [
+      "nav-friends", "nav-friends-selected", "nav-chats", "nav-chats-selected",
+      "nav-squares", "nav-squares-selected", "nav-settings",
+      "nav-settings-selected", "badge-bg", "bubble-own", "bubble-other",
+      "gnb-bg", "header-bg", "room-bg", "date-bg", "composer-bg",
+    ]) {
+      expect(slots).toContain(slot);
+    }
+    // 友だち追加のテーマ画像は無い（内蔵SVG）。button-bg は廃止。
+    expect(slots).not.toContain("nav-addFriend");
+    expect(slots).not.toContain("button-bg");
+  });
+
+  it("black package: no voom/wallet/invite reuse, no #191919 foreground", async () => {
+    const converted = await convertThemeZip(builtinThemeZip("black"));
+    const v = converted.variables;
+    expect(v["--green-dark"]).toBe("#38934a");
+    expect(v["--muted"]).toBe("#777777");
+    expect(v["--muted-strong"]).toBe("#777777");
+    expect(v["--btn-hover-bg"]).toBe("#38934a");
+    expect(v["--header-bg"]).toBe("#111111");
+    expect(v["--date-bg"]).toBeUndefined();
+    expect(v["--msg-link"]).toBe("#4e73cc");
+    expect(v["--mention-own"]).toBeUndefined();
+    // send 面が無いので吹き出し文字色（黒）も出さない。
+    expect(v["--bubble-own-text"]).toBeUndefined();
+    expect(v["--msg-link-own"]).toBeUndefined();
+    const slots = Object.keys(converted.images);
+    expect(slots).toContain("nav-friends");
+    expect(slots).toContain("nav-chats");
+    expect(slots).toContain("nav-squares");
+    // ブラックに設定/友だち追加のテーマ画像は無い（内蔵SVGへ）。
+    expect(slots).not.toContain("nav-settings");
+    expect(slots).not.toContain("nav-addFriend");
+    expect(slots).not.toContain("button-bg");
   });
 });
 

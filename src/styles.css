@@ -6,8 +6,13 @@
    tail, 690px). Values only — no CSS copied wholesale. Dark
    theme / custom themes override the vars. */
 :root {
+  color-scheme: light;
   --green: #4cc764;
-  --green-dark: #3fa653;
+  --green-dark: #2f9248;
+  /* Foreground accent, split from --green-dark (a pressed-button
+     background color in themes; THEME-BUGS §6A). Dark mode mixes
+     it toward white so a dark pressed color stays readable. */
+  --green-dark-text: var(--green-dark);
   --bg: #ffffff;
   --bg-sub: #f7f7f7;
   /* --room-bg is the theme-facing name; --bg-room (existing
@@ -45,7 +50,7 @@
   /* GNB */
   --gnb-bg: var(--bg);
   --gnb-text: var(--muted);
-  --gnb-text-selected: var(--green-dark);
+  --gnb-text-selected: var(--green-dark-text);
   --gnb-hover-bg: var(--bg-sub);
   --gnb-active-bg: var(--active-bg);
   --badge-bg: var(--green);
@@ -55,7 +60,7 @@
   --header-text: var(--text);
   --header-sub: var(--muted);
   --header-btn: var(--muted-strong);
-  --header-btn-active: var(--green-dark);
+  --header-btn-active: var(--green-dark-text);
   --header-border: var(--border-soft);
   /* Lists / search */
   --list-bg: var(--bg);
@@ -86,19 +91,18 @@
   --composer-text: var(--text);
   --composer-hint: var(--muted);
   --composer-btn: var(--muted-strong);
-  --composer-btn-active: var(--green-dark);
+  --composer-btn-active: var(--green-dark-text);
   --composer-border: var(--border-soft);
   --composer-input-bg: var(--bg-sub);
   --send-btn-bg: var(--green);
   --send-btn-text: #fff;
-  --send-btn-disabled-bg: var(--border-strong);
   /* Common */
   --accent: var(--green);
   --btn-bg: var(--accent);
   --btn-text: #fff;
   --btn-hover-bg: var(--green-dark);
   --avatar-fallback-bg: #b9c4cc;
-  --avatar-fallback-text: #fff;
+  --avatar-fallback-text: #33404a;
   --tooltip-bg: rgba(31, 31, 31, 0.92);
   --tooltip-text: #fff;
   --popup-bg: var(--bg);
@@ -115,7 +119,13 @@
   --bubble-img-border-width: 12px;
   --bubble-img-padding: 0 4px;
 }
-[data-theme="dark"] {
+/* Dark defaults live on :root, not on the [data-theme="dark"]
+   shell: theme variables are inline on <html>, so they win over
+   these defaults and only the gaps fall back to built-in dark
+   (THEME-BUGS §6, 二重管理の整理). color-scheme makes native
+   controls (select, scrollbar, inputs) follow dark too. */
+:root:has([data-theme="dark"]) {
+  color-scheme: dark;
   --bg: #1b1e22;
   --bg-sub: #23272c;
   --room-bg: #1a1a1a;
@@ -130,7 +140,12 @@
   --border-strong: #454d54;
   --link: #7aa2ff;
   --bubble-other: #2a2a2a;
-  --bubble-own: #2f7d3b;
+  --bubble-own: #27632f;
+  --green-dark-text: color-mix(in srgb, var(--green-dark) 55%, #fff);
+  --mention: #7aa2ff;
+  --mention-own: #8be3a8;
+  --msg-link: #7ab8ff;
+  --msg-link-own: #a8d8ff;
   --warning-bg: #3d2f10;
   --error-bg: #402020;
   --active-bg: #243528;
@@ -158,7 +173,7 @@ input, select, textarea { font: inherit; color: var(--text); }
 .btn-primary:disabled { opacity: 0.45; cursor: default; }
 .btn-outline { border-color: var(--border); background: var(--bg); }
 .btn-ghost { color: var(--muted); }
-.btn-ghost:hover, .btn-ghost.active { color: var(--green-dark); background: var(--active-bg); }
+.btn-ghost:hover, .btn-ghost.active { color: var(--green-dark-text); background: var(--active-bg); }
 .btn-danger-outline { border-color: var(--danger); color: var(--danger); background: var(--bg); }
 .btn-block { width: 100%; }
 .btn-small { padding: 5px 12px; font-size: 13px; border-radius: 16px; }
@@ -203,12 +218,12 @@ fieldset.field { margin: 0 0 14px; min-inline-size: 0; }
 .login-sub { text-align: center; color: var(--muted); margin: 4px 0 24px; }
 .login-tabs { display: flex; border-bottom: 2px solid var(--border); margin-bottom: 20px; }
 .login-tabs button { flex: 1; padding: 10px 4px; color: var(--muted); font-weight: 600; border-bottom: 2px solid transparent; margin-bottom: -2px; }
-.login-tabs button.active { color: var(--green-dark); border-bottom-color: var(--green); }
+.login-tabs button.active { color: var(--green-dark-text); border-bottom-color: var(--green); }
 .login-pane { display: flex; flex-direction: column; }
 .qr-image { align-self: center; border: 1px solid var(--border); border-radius: 12px; }
 .qr-placeholder { align-self: center; width: 264px; height: 264px; border: 1px dashed var(--border); border-radius: 12px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
 .login-note { color: var(--muted); line-height: 1.6; text-align: center; }
-.login-notice { color: var(--green-dark); line-height: 1.6; text-align: center; margin: 12px 0 0; }
+.login-notice { color: var(--green-dark-text); line-height: 1.6; text-align: center; margin: 12px 0 0; }
 .login-pane .btn-block { margin-top: 12px; }
 .pin-block { text-align: center; background: var(--bg-sub); border-radius: 12px; padding: 16px; margin: 12px 0; }
 .pin-label { color: var(--muted); font-size: 13px; }
@@ -219,7 +234,7 @@ fieldset.field { margin: 0 0 14px; min-inline-size: 0; }
 .rail { width: 76px; flex: none; display: flex; flex-direction: column; align-items: stretch; padding: 12px 6px; gap: 4px; background: var(--bg-sub); border-right: 1px solid var(--border); }
 .rail-tab { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 10px 2px; border-radius: 12px; color: var(--muted); }
 .rail-tab:hover { background: var(--active-bg); }
-.rail-tab.active { color: var(--green-dark); background: var(--active-bg); font-weight: 700; }
+.rail-tab.active { color: var(--green-dark-text); background: var(--active-bg); font-weight: 700; }
 .rail-icon { font-size: 22px; line-height: 1; }
 .rail-label { font-size: 11px; }
 .rail-tab .badge { position: absolute; top: 4px; right: 8px; }
@@ -354,7 +369,7 @@ div.list-row .list-row-button { display: flex; align-items: center; gap: 12px; p
 .settings-nav h1 { font-size: 20px; margin: 0 8px 14px; }
 .settings-nav button { text-align: left; padding: 11px 12px; border-radius: 10px; color: var(--muted); font-weight: 600; }
 .settings-nav button:hover { background: var(--bg-sub); }
-.settings-nav button.active { background: var(--active-bg); color: var(--green-dark); }
+.settings-nav button.active { background: var(--active-bg); color: var(--green-dark-text); }
 .settings-nav-connection { margin-top: 14px; border-top: 1px solid var(--border); border-radius: 0 0 10px 10px; }
 .settings-body { flex: 1; overflow-y: auto; min-width: 0; }
 .settings-pane { max-width: 560px; padding: 24px 28px 48px; }
@@ -403,7 +418,7 @@ a.linkbox:hover { border-color: var(--green); }
 .note-author-name { padding: 0; font-weight: 600; }
 .note-body-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; margin: 16px 0; }
 .note-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 14px; }
-.note-liked { border-color: var(--green); color: var(--green-dark); font-weight: 700; }
+.note-liked { border-color: var(--green); color: var(--green-dark-text); font-weight: 700; }
 .note-delete { color: var(--danger); }
 .note-comments { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 16px; }
 .note-comments h3 { margin: 0 0 12px; font-size: 15px; }
@@ -445,7 +460,7 @@ a.linkbox:hover { border-color: var(--green); }
 .ext-row-main { flex: 1; min-width: 200px; }
 .ext-row-name { font-weight: 700; }
 .ext-scopes { font-size: 12px; word-break: break-word; }
-.ext-badge { background: var(--active-bg); color: var(--green-dark); border-radius: 8px; padding: 1px 7px; font-size: 11px; margin-left: 6px; }
+.ext-badge { background: var(--active-bg); color: var(--green-dark-text); border-radius: 8px; padding: 1px 7px; font-size: 11px; margin-left: 6px; }
 .ext-badge-off { background: var(--bg-sub); color: var(--muted); }
 .ext-switch { display: flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; }
 .ext-switch input { width: 20px; height: 20px; }
@@ -467,11 +482,16 @@ a.linkbox:hover { border-color: var(--green); }
 .ext-scope-danger { color: var(--danger); }
 .ext-confirm-body { white-space: pre-wrap; word-break: break-word; background: var(--bg-sub); border-radius: 8px; padding: 10px 12px; }
 .ext-panel-root { position: fixed; right: 16px; bottom: 16px; z-index: 90; }
-.ext-panel { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow); overflow: hidden; max-width: calc(100vw - 32px); display: flex; flex-direction: column; }
+/* Extension panel is fixed white in every theme (THEME-BUGS §9):
+   guest pages assume a light surface, and the header/close
+   button must not inherit theme text colors onto it. */
+.ext-panel { background: #fff; color: #1f1f1f; border: 1px solid #dfdfdf; border-radius: 16px; box-shadow: var(--shadow); overflow: hidden; max-width: calc(100vw - 32px); display: flex; flex-direction: column; }
 .ext-panel[hidden] { display: none; }
-.ext-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--border); font-weight: 700; }
+.ext-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 8px 8px 16px; border-bottom: 1px solid #dfdfdf; font-weight: 700; }
+.ext-panel .btn-ghost { color: #777; }
+.ext-panel .btn-ghost:hover, .ext-panel .btn-ghost.active { color: #1f1f1f; background: #f0f0f0; }
 .ext-panel-header .btn { min-height: 44px; }
-.ext-panel-frame { border: none; width: 100%; background: var(--bg); }
+.ext-panel-frame { border: none; width: 100%; background: #fff; }
 .ext-toasts { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(24px + env(safe-area-inset-bottom, 0px)); z-index: 110; display: flex; flex-direction: column; gap: 8px; align-items: center; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; }
 .ext-toast { background: rgba(28, 30, 33, 0.92); color: #fff; border-radius: 12px; padding: 10px 16px; box-shadow: var(--shadow); word-break: break-word; }
 .ext-toast-name { color: #8fe3ae; font-weight: 700; }
@@ -484,7 +504,7 @@ a.linkbox:hover { border-color: var(--green); }
 .md-body pre { background: rgba(0, 0, 0, 0.08); border-radius: 8px; padding: 8px 10px; overflow-x: auto; white-space: pre; }
 .md-body code { background: rgba(0, 0, 0, 0.08); border-radius: 4px; padding: 0 4px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .md-body h4, .md-body h5, .md-body h6 { margin: 6px 0 4px; }
-.md-body a { color: var(--green-dark); }
+.md-body a { color: var(--green-dark-text); }
 
 /* Mobile / folded layout.
    - Bottom tab bar; opening a room folds the list + tab bar away and the
@@ -595,7 +615,7 @@ a.linkbox:hover { border-color: var(--green); }
 
 /* History loading */
 .load-older { text-align: center; padding: 6px 0; }
-.history-end { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0; }
+.history-end { text-align: center; color: var(--room-time, var(--msg-meta-text)); font-size: 12px; padding: 8px 0; }
 .history-error { text-align: center; padding: 6px 0; color: var(--danger); font-size: 13px; }
 
 /* Mention completion */
@@ -705,7 +725,7 @@ a { color: var(--link); }
   align-items: center; justify-content: center; gap: 0;
 }
 .rail-tab:hover { background: var(--bg-sub); }
-.rail-tab.active { background: var(--active-bg); color: var(--green-dark); }
+.rail-tab.active { background: var(--active-bg); color: var(--green-dark-text); }
 .rail-label {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap;
@@ -789,7 +809,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   width: 38px; height: 38px; padding: 0; border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center; color: var(--muted-strong);
 }
-.room-icon-btn:hover, .room-icon-btn.active { background: var(--active-bg); color: var(--green-dark); }
+.room-icon-btn:hover, .room-icon-btn.active { background: var(--active-bg); color: var(--green-dark-text); }
 .room-header-menu {
   position: absolute; right: 10px; top: calc(100% + 4px); margin: 0; z-index: 30;
 }
@@ -815,11 +835,11 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   border: 1px solid var(--border-soft); box-shadow: var(--shadow);
   font-size: 13px; font-weight: 600;
 }
-.scroll-down-btn:hover { background: var(--active-bg); color: var(--green-dark); }
+.scroll-down-btn:hover { background: var(--active-bg); color: var(--green-dark-text); }
 .composer { align-items: center; gap: 4px; padding: 8px 10px 4px; border-top: 1px solid var(--border-soft); }
 .composer-actions { display: flex; align-items: center; flex: none; }
 .composer-btn { width: 40px; height: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--muted-strong); }
-.composer-btn:hover, .composer-btn.active { background: var(--active-bg); color: var(--green-dark); }
+.composer-btn:hover, .composer-btn.active { background: var(--active-bg); color: var(--green-dark-text); }
 .textarea-wrap {
   flex: 1; min-width: 0; background: var(--bg-sub);
   border: 1px solid var(--border-soft); border-radius: var(--radius-bubble);
@@ -883,7 +903,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .profile-name { font-size: 19px; }
 .profile-self-badge {
   font-size: 11px; font-weight: 700; border-radius: var(--radius-pill);
-  padding: 2px 8px; background: var(--active-bg); color: var(--green-dark);
+  padding: 2px 8px; background: var(--active-bg); color: var(--green-dark-text);
 }
 .profile-status { margin: 6px 0 0; line-height: 1.55; word-break: break-word; }
 .profile-actions { display: flex; gap: 8px; margin-top: 18px; }
@@ -1053,7 +1073,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .custom-tab-icon-fallback {
   width: 24px; height: 24px; border-radius: 6px; display: inline-flex;
   align-items: center; justify-content: center; background: var(--active-bg);
-  color: var(--green-dark); font-weight: 700; font-size: 13px;
+  color: var(--green-dark-text); font-weight: 700; font-size: 13px;
 }
 .chat-row-wrap { display: flex; align-items: center; }
 .chat-row-wrap > .list-row-button { flex: 1; min-width: 0; }
@@ -1075,7 +1095,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .level-warn .debug-log-level { color: #b8860b; }
 .level-error .debug-log-level { color: var(--danger); }
 .level-debug .debug-log-level { color: var(--muted); }
-.level-info .debug-log-level { color: var(--green-dark); }
+.level-info .debug-log-level { color: var(--green-dark-text); }
 .debug-log-source { flex: none; color: var(--muted-strong); }
 .debug-log-detail { color: var(--muted); }
 .paid-reaction-img { width: 20px; height: 20px; vertical-align: middle; object-fit: contain; }
@@ -1506,7 +1526,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
   --reply-bar-bg: #efefef99;
   --reply-target-border: #00000014;
 }
-[data-theme="dark"] {
+:root:has([data-theme="dark"]) {
   --reply-bg: var(--bubble-other);
   --reply-bg-own: var(--bubble-own);
   --reply-preview: color-mix(in srgb, var(--text) 50%, transparent);
@@ -1744,7 +1764,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .picker-grid-virtual { flex: 1 1 auto; }
 
 /* Long-message truncation + full-text popup (v0.9.5). */
-.long-text-more { display: block; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--green-dark, #06a446); font: inherit; font-weight: 700; cursor: pointer; }
+.long-text-more { display: block; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--green-dark-text, #06a446); font: inherit; font-weight: 700; cursor: pointer; }
 .long-text-more:hover { text-decoration: underline; }
 .long-text-full { white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; line-height: 1.6; }
 
@@ -1915,14 +1935,47 @@ button.announce-item-tap .announce-item-text { display: block; }
 .rail-tab { color: var(--gnb-text); }
 .rail-tab:hover { background: var(--gnb-hover-bg); }
 .rail-tab.active { color: var(--gnb-text-selected); background: var(--gnb-active-bg); }
+html[data-theme-images~="gnb-bg"] .rail-tab:hover,
+html[data-theme-images~="gnb-bg"] .rail-tab.active,
+html[data-theme-images~="gnb-bg"] .rail-profile:hover { background: transparent; }
+@media (min-width: 761px) {
+  /* Desktop rail is solid-color (image hidden above), so the
+     image-premised theme text colors do not apply (THEME-BUGS §8):
+     derive readable colors from the solid ground instead. */
+  html[data-theme-images~="gnb-bg"] .rail-tab {
+    color: color-mix(in srgb, var(--text) 62%, var(--gnb-bg));
+  }
+  html[data-theme-images~="gnb-bg"] .rail-tab.active { color: var(--text); }
+  html[data-theme-images~="gnb-bg"] .rail-tab:hover,
+  html[data-theme-images~="gnb-bg"] .rail-tab.active,
+  html[data-theme-images~="gnb-bg"] .rail-profile:hover {
+    background: color-mix(in srgb, var(--text) 12%, transparent);
+  }
+}
 .rail-profile:hover { background: var(--gnb-hover-bg); }
 .rail-tab[data-tooltip]::after, .rail-profile[data-tooltip]::after {
   background: var(--tooltip-bg); color: var(--tooltip-text);
 }
 .badge {
   background-color: var(--badge-bg); color: var(--badge-text);
-  background-image: var(--img-badge-bg, none);
-  background-size: 100% 100%; background-repeat: no-repeat;
+}
+/* The badge image is the tab-bar badge only (THEME-BUGS §4): list
+   unread counts keep the color pill. border-image with fixed
+   corners stretches just the center, so 3 digits stay a pill
+   instead of an ellipse; the color ground goes transparent so it
+   cannot show through the image's transparent corners. The image
+   is alpha-trimmed by the conversion layer; --badge-bg-slice is
+   in trimmed-image px or %. */
+html[data-theme-images~="badge-bg"] .rail-tab .badge {
+  background-color: transparent;
+  border: 0 solid transparent;
+  border-image-source: var(--img-badge-bg);
+  border-image-slice: var(--badge-bg-slice, 45%) fill;
+  border-image-width: 9px;
+  border-image-repeat: stretch;
+}
+@media (max-width: 760px) {
+  html[data-theme-images~="badge-bg"] .rail-tab .badge { border-image-width: 8px; }
 }
 /* No current rendering site; slot + class ready for a NEW marker. */
 .new-badge {
@@ -1991,9 +2044,13 @@ button.announce-item-tap .announce-item-text { display: block; }
 .date-separator span, .system-msg > span {
   background-color: var(--date-bg); color: var(--date-text);
 }
-.date-separator span {
-  background-image: var(--img-date-bg, none);
-  background-size: 100% 100%; background-repeat: no-repeat;
+html[data-theme-images~="date-bg"] .date-separator span {
+  background-color: transparent;
+  border: 0 solid transparent;
+  border-image-source: var(--img-date-bg);
+  border-image-slice: var(--date-bg-slice, 40%) fill;
+  border-image-width: var(--date-bg-width, 10px);
+  border-image-repeat: stretch;
 }
 .msg-meta { color: var(--room-time, var(--msg-meta-text)); }
 .msg-sender { color: var(--room-name, var(--msg-meta-text)); }
@@ -2013,6 +2070,10 @@ button.announce-item-tap .announce-item-text { display: block; }
   background: transparent;
   border-radius: 0;
   box-shadow: none;
+  /* border-width = border-image-width per slot below, so slice
+     proportions survive (THEME-BUGS §8); padding is the theme.json
+     text inset minus that width, supplied per slot by the
+     conversion layer (--bubble-<slot>-padding). */
   border: var(--bubble-img-border-width) solid transparent;
   padding: var(--bubble-img-padding);
   border-image-repeat: stretch;
@@ -2023,28 +2084,71 @@ button.announce-item-tap .announce-item-text { display: block; }
 .bubble.bubble-img.bubble-own:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-source: var(--img-bubble-own, var(--img-bubble-own-notail));
   border-image-slice: var(--bubble-own-slice) fill;
+  border-image-width: var(--bubble-own-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-own-width, var(--bubble-img-border-width));
+  padding: var(--bubble-own-padding, var(--bubble-img-padding));
 }
 .bubble.bubble-img.bubble-own.bubble-notail:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-source: var(--img-bubble-own-notail, var(--img-bubble-own));
   border-image-slice: var(--bubble-own-notail-slice) fill;
+  border-image-width: var(--bubble-own-notail-width, var(--bubble-own-width, var(--bubble-img-border-width)));
+  border-width: var(--bubble-own-notail-width, var(--bubble-own-width, var(--bubble-img-border-width)));
+  padding: var(--bubble-own-notail-padding, var(--bubble-own-padding, var(--bubble-img-padding)));
 }
 .bubble.bubble-img.bubble-other:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-source: var(--img-bubble-other, var(--img-bubble-other-notail));
   border-image-slice: var(--bubble-other-slice) fill;
+  border-image-width: var(--bubble-other-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-other-width, var(--bubble-img-border-width));
+  padding: var(--bubble-other-padding, var(--bubble-img-padding));
 }
 .bubble.bubble-img.bubble-other.bubble-notail:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-source: var(--img-bubble-other-notail, var(--img-bubble-other));
   border-image-slice: var(--bubble-other-notail-slice) fill;
+  border-image-width: var(--bubble-other-notail-width, var(--bubble-other-width, var(--bubble-img-border-width)));
+  border-width: var(--bubble-other-notail-width, var(--bubble-other-width, var(--bubble-img-border-width)));
+  padding: var(--bubble-other-notail-padding, var(--bubble-other-padding, var(--bubble-img-padding)));
+}
+/* Missing-variant fallbacks keep the present image's own slice:
+   no notail image -> tail slice on consecutive messages too;
+   no tail image -> notail slice on the first message. */
+html:not([data-theme-images~="bubble-own-notail"]) .bubble.bubble-img.bubble-own.bubble-notail:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
+  border-image-slice: var(--bubble-own-slice) fill;
+  border-image-width: var(--bubble-own-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-own-width, var(--bubble-img-border-width));
+  padding: var(--bubble-own-padding, var(--bubble-img-padding));
+}
+html:not([data-theme-images~="bubble-other-notail"]) .bubble.bubble-img.bubble-other.bubble-notail:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
+  border-image-slice: var(--bubble-other-slice) fill;
+  border-image-width: var(--bubble-other-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-other-width, var(--bubble-img-border-width));
+  padding: var(--bubble-other-padding, var(--bubble-img-padding));
+}
+html:not([data-theme-images~="bubble-own"]) .bubble.bubble-img.bubble-own:not(.bubble-notail):not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
+  border-image-slice: var(--bubble-own-notail-slice) fill;
+  border-image-width: var(--bubble-own-notail-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-own-notail-width, var(--bubble-img-border-width));
+  padding: var(--bubble-own-notail-padding, var(--bubble-img-padding));
+}
+html:not([data-theme-images~="bubble-other"]) .bubble.bubble-img.bubble-other:not(.bubble-notail):not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
+  border-image-slice: var(--bubble-other-notail-slice) fill;
+  border-image-width: var(--bubble-other-notail-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-other-notail-width, var(--bubble-img-border-width));
+  padding: var(--bubble-other-notail-padding, var(--bubble-img-padding));
 }
 .bubble.bubble-img .reply-origin { border-radius: 0; }
 
 /* Composer */
 .composer {
   background-color: var(--composer-bar-bg, var(--composer-bg));
-  background-image: var(--img-composer-bg, none);
-  background-repeat: repeat-x; background-size: auto 100%;
-  background-position: center;
   border-top-color: var(--composer-border);
+}
+html[data-theme-images~="composer-bg"] .composer {
+  background-color: transparent;
+  border-image-source: var(--img-composer-bg);
+  border-image-slice: var(--composer-bg-slice, 40%) fill;
+  border-image-width: var(--composer-bg-width, 8px);
+  border-image-repeat: stretch;
 }
 .composer-btn { color: var(--composer-btn); }
 .composer-btn:hover, .composer-btn.active { color: var(--composer-btn-active); }
@@ -2053,17 +2157,21 @@ button.announce-item-tap .announce-item-text { display: block; }
 .composer-input[contenteditable][data-empty="true"]::before { color: var(--composer-hint); }
 .composer-send { background: var(--send-btn-bg); color: var(--send-btn-text); }
 .composer-send:hover:not(:disabled) { background: var(--btn-hover-bg); }
-.composer-send:disabled { background: var(--send-btn-disabled-bg); color: var(--send-btn-text); }
+/* Disabled send: derive a mid gray from text/bg so the label stays
+   readable in every theme (the theme --border-strong can be near
+   white, which made white text invisible in the light standard). */
+.composer-send:disabled {
+  background: var(--send-btn-disabled-bg, color-mix(in srgb, var(--text) 55%, var(--bg)));
+  color: var(--bg);
+}
 .composer-send:active:not(:disabled) { background: var(--send-btn-bg-pressed, var(--btn-hover-bg)); }
 
 /* Common */
+/* No background image on primary buttons (THEME-BUGS §5): themes
+   have no primary-button image; the old button-bg slot picked up
+   empty-state/invite artwork. Color only. */
 .btn-primary {
   background-color: var(--btn-bg); color: var(--btn-text);
-  background-image: var(--img-button-bg, none);
-  background-size: 100% 100%; background-repeat: no-repeat;
-}
-.btn-primary:hover:not(:disabled), .btn-primary:active:not(:disabled) {
-  background-image: var(--img-button-bg, none);
 }
 .btn-primary:hover:not(:disabled) { background-color: var(--btn-hover-bg); }
 .btn-primary:active:not(:disabled) { background-color: var(--btn-bg-pressed, var(--btn-hover-bg)); }

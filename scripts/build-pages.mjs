@@ -25,8 +25,9 @@
 //     Chrome extension downloads (copied from releases/, built by
 //     `npm run build:crx` first; old versions stay like bundles)
 //   docs/theme-basic.js / docs/theme-black.js
-//                            基本/ブラック着せ替えzipのbase64キャッシュ
-//                            (themes/ からコピー、ブックマークレット用)
+//                            ライト（標準）/ブラック着せ替えzipの
+//                            base64キャッシュ (themes/ からコピー、
+//                            ブックマークレット用)
 //   docs/lineextweb.js       web extension client (web/lineextweb.js);
 //                            extension pages load it and are installed
 //                            into linejs-app from their URL
@@ -69,7 +70,8 @@ copyFileSync(bundleSrc, join(outDir, bundleName));
 copyFileSync(bundleSrc, join(outDir, "linejs-app.js"));
 // Extension API type definitions (types/lineext.d.ts).
 copyFileSync(join(repoRoot, "types", "lineext.d.ts"), join(outDir, "lineext.d.ts"));
-// 基本/ブラック着せ替えのbase64キャッシュJS（themes/、生成は
+// ライト（標準）/ブラック着せ替えのbase64キャッシュJS（themes/、
+// 生成は scripts/build-light-theme.py と
 // scripts/fetch-theme-cache.mjs）。ブックマークレット形態が
 // mixed contentなしで https://piloking.github.io/linejs-app/
 // theme-basic.js / theme-black.js から読む。

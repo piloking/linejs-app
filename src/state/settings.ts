@@ -21,9 +21,9 @@ export interface UiSettings {
   notifications: boolean;
   /**
    * 表示モード3状態。表示は設定切替でのみ変わる:
-   * light=標準（基本）着せ替え / dark=ブラック着せ替え（どちらも
+   * light=ライト（標準） / dark=ダーク（ブラック）（どちらも
    * 本体所有・書き換え不能）/ extension=拡張着せ替えデータ
-   * （本体保持、未設定部分は標準で埋まる）。
+   * （本体保持、未設定部分はライト（標準）で埋まる）。
    */
   theme: "light" | "dark" | "extension";
   /** URL preview cards in text messages (official isPreviewUrl). */

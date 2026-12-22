@@ -9,8 +9,14 @@
 // - 画像は PNG のみ（マジックバイト＋IHDR寸法で検証）。SVGは受けない。
 // - 画像スロットは CSS変数 --img-<slot> に host が生成した blob: URL が
 //   入る（app.tsx）。ここでは Blob までを返す。
-// - .9.png には伸縮マーカーが無いため、slice/width は固定値
-//   （NINE_PATCH_SLICES）を --<slot>-slice / --<slot>-width 変数で出す。
+// - .9.png には伸縮マーカーが無いため、slice は画像寸法に対する
+//   割合（%）で --<slot>-slice、width は slice 比例の固定 px を
+//   --<slot>-width 変数で出す（NINE_PATCH_SLICES、THEME-BUGS §8）。
+//   吹き出しの文字インセットは theme.json の padding から
+//   --<slot>-padding（インセット − border-image-width）で出す。
+// - nav アイコンは alpha bbox でクロップし正方形・占有率約85%へ
+//   正規化、バッジ画像は alpha bbox で切り出す（§3/§4、
+//   normalizeThemeImages。canvas が無い環境では原画像のまま）。
 
 import { readZip } from "../extensions/zip";
 
@@ -50,7 +56,8 @@ export const THEME_IMAGE_SLOTS = [
   "avatar-group",
   "empty",
   "error",
-  "button-bg",
+  // "button-bg" は廃止（§5: primary ボタン用背景画像キーは公式
+  // テーマに無く、空状態/招待ボタン画像を拾っていた）。
 ] as const;
 
 export type ThemeImageSlot = (typeof THEME_IMAGE_SLOTS)[number];
@@ -94,21 +101,71 @@ const MAX_IMAGE_DIMENSION = 4096;
 const MAX_IMAGE_PIXELS = 16 * 1024 * 1024;
 
 /**
- * 9-patch 近似の固定 slice / width（border-image-slice / -width の値、
- * 上 右 下 左）。吹き出しは尻尾側（own=右、other=左）を厚くする。
- * 実テーマ（吹き出し81x72、date45x40、input/button20x20、badge128x150）
- * の寸法からの初期値で、目視QAで調整する前提。
+ * 9-patch 近似の slice / width（border-image-slice / -width の値、
+ * 上 右 下 左）。slice は画像寸法に対する割合（%）で出すため、
+ * 吹き出し寸法がテーマごとに違っても（81x72 / 70x66 / 56x51 等）
+ * 角・尻尾の圧縮率が辺ごとにばらつかない（§8）。
+ * 割合の基準は実テーマ吹き出し81x72の slice 28/30/22px:
+ * 上下 28/72=38.9%、尻尾側 30/81=37%、非尻尾側 22/81=27.2%。
+ * width は slice px に比例させた表示幅（28px→8px の率）で、
+ * 辺ごとの圧縮率を揃える。date/composer/badge は角を固定して
+ * 中央だけ伸ばすピル型前提の割合（badge は切り出し後寸法前提、§4）。
  */
 export const NINE_PATCH_SLICES: Partial<Record<ThemeImageSlot, { slice: string; width: string }>> = {
-  "bubble-own": { slice: "28 30 28 22", width: "28px 30px 28px 22px" },
-  "bubble-other": { slice: "28 22 28 30", width: "28px 22px 28px 30px" },
-  "bubble-own-notail": { slice: "28 22 28 22", width: "28px 22px 28px 22px" },
-  "bubble-other-notail": { slice: "28 22 28 22", width: "28px 22px 28px 22px" },
-  "date-bg": { slice: "14 16 14 16", width: "14px 16px 14px 16px" },
-  "composer-bg": { slice: "8 8 8 8", width: "8px 8px 8px 8px" },
-  "badge-bg": { slice: "48 40 48 40", width: "48px 40px 48px 40px" },
-  "button-bg": { slice: "8 8 8 8", width: "8px 8px 8px 8px" },
+  "bubble-own": { slice: "38.9% 37% 38.9% 27.2%", width: "8px 9px 8px 6px" },
+  "bubble-other": { slice: "38.9% 27.2% 38.9% 37%", width: "8px 6px 8px 9px" },
+  "bubble-own-notail": { slice: "38.9% 27.2% 38.9% 27.2%", width: "8px 6px 8px 6px" },
+  "bubble-other-notail": { slice: "38.9% 27.2% 38.9% 27.2%", width: "8px 6px 8px 6px" },
+  "date-bg": { slice: "40%", width: "10px" },
+  "composer-bg": { slice: "40%", width: "8px" },
+  "badge-bg": { slice: "45%", width: "9px" },
 };
+
+/** 吹き出しスロット -> theme.json padding キー候補（優先順）。 */
+const BUBBLE_PADDING_KEYS: Partial<Record<ThemeImageSlot, readonly string[]>> = {
+  "bubble-own": [
+    "chathistory.balloon.text.send.background.image.padding",
+    "chathistory.balloon.send.background.image.padding",
+  ],
+  "bubble-other": [
+    "chathistory.balloon.text.recv.background.image.padding",
+    "chathistory.balloon.recv.background.image.padding",
+  ],
+  "bubble-own-notail": [
+    "chathistory.balloon.text.send.notail.background.image.padding",
+    "chathistory.balloon.send.notail.background.image.padding",
+  ],
+  "bubble-other-notail": [
+    "chathistory.balloon.text.recv.notail.background.image.padding",
+    "chathistory.balloon.recv.notail.background.image.padding",
+  ],
+};
+
+/**
+ * theme.json の吹き出し padding（"左 上 右 下" の4数値文字列。
+ * send/recv で左/右が鏡像になる実テーマ値から並びを特定）を、
+ * CSS padding 値へ変換する。padding は文字インセット総量なので、
+ * border-image-width 分を差し引く（負は0）。解釈できない値は null。
+ */
+export function bubblePaddingCss(
+  value: unknown,
+  width: string,
+): string | null {
+  if (typeof value !== "string") return null;
+  const parts = value.trim().split(/\s+/).map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 64)) {
+    return null;
+  }
+  const [left, top, right, bottom] = parts;
+  const widths = width.split(/\s+/).map((w) => Number.parseFloat(w) || 0);
+  const [wTop, wRight, wBottom, wLeft] = [
+    widths[0] ?? 0, widths[1] ?? widths[0] ?? 0,
+    widths[2] ?? widths[0] ?? 0, widths[3] ?? widths[1] ?? widths[0] ?? 0,
+  ];
+  const px = (inset: number, w: number) =>
+    `${Math.round(Math.max(0, inset - w) * 10) / 10}px`;
+  return `${px(top, wTop)} ${px(right, wRight)} ${px(bottom, wBottom)} ${px(left, wLeft)}`;
+}
 
 /** 画像が存在するスロット分の slice/width 変数。 */
 export function sliceVariablesForSlots(
@@ -131,15 +188,21 @@ export function sliceVariablesForSlots(
 export const COLOR_MAP: ReadonlyArray<readonly [string, readonly string[]]> = [
   // ---- 基本 ----
   ["--green", ["theme.semantic.primaryFill.background.color", "theme.variable.primaryButton_background", "list.common.positiveButton.background.color.normal"]],
-  ["--green-dark", ["list.common.positiveButton.background.color.pressed", "list.common.floatingBtn.background.color.pressed"]],
+  // floatingBtn pressed は拾わない（ブラックでは #191919 になり
+  // 前景色として黒地に沈む、§6A）。positiveButton pressed の緑へ。
+  ["--green-dark", ["list.common.positiveButton.background.color.pressed", "bottom.button.common.positiveButton.background.tintcolor.pressed"]],
   ["--accent", ["theme.semantic.primaryFill.background.color", "theme.variable.primaryButton_background", "list.common.positiveButton.background.color.normal"]],
   ["--bg", ["theme.variable.list_background", "list.common.background.color.normal", "theme.semantic.primaryBackground.background.color"]],
   ["--bg-sub", ["friendlist.category.background.color", "searchBar.common.background.color", "theme.semantic.defaultNeutralFill.background.color"]],
   ["--bg-room", ["chathistory.view.common.background.color", "theme.semantic.chatBackground.background.color"]],
   ["--room-bg", ["chathistory.view.common.background.color", "theme.semantic.chatBackground.background.color"]],
   ["--text", ["theme.variable.list_mainText", "list.common.name.text.color.normal", "theme.semantic.defaultText.background.color"]],
-  ["--muted", ["theme.variable.list_timeText", "chatlist.item.timeText.color", "theme.semantic.quinaryText.background.color"]],
-  ["--muted-strong", ["theme.semantic.quinaryAltText.background.color", "list.common.sort.text.color.normal", "friendlist.category.textSeeAll.color.normal"]],
+  // 時刻専用の淡色（list_timeText / quinaryText 等）を汎用 muted に
+  // しない（§8。quinary はライト #b7b7b7 で設定ナビ・ログイン注記が
+  // 読めない）。汎用は tertiary、strong は secondary。
+  // semantic が無いテーマは --text からの導出色で埋める（後段）。
+  ["--muted", ["theme.semantic.tertiaryText.background.color"]],
+  ["--muted-strong", ["theme.semantic.secondaryText.background.color", "list.common.sort.text.color.normal", "friendlist.category.textSeeAll.color.normal"]],
   ["--border", ["list.common.divider.background.color", "list.common.separator.background.color.normal", "theme.semantic.primarySeparator.background.color"]],
   ["--border-soft", ["list.common.contents.outline.tintcolor.normal", "friendlist.item.contents.outline.tintcolor.normal"]],
   ["--border-strong", ["list.common.simpleButton.outline.tintcolor.normal", "chatlist.item.muteIcon.tintcolor"]],
@@ -157,7 +220,9 @@ export const COLOR_MAP: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["--badge-bg", ["theme.variable.list_badge_background", "chatlist.item.messageCountText.background.tintcolor", "navigationBar.badge.background.tintcolor"]],
   ["--badge-text", ["tabBar.bottom.badge.text.color", "chatlist.item.messageCountText.color"]],
   // ---- ヘッダ ----
-  ["--header-bg", ["navigationBar.status.background.color", "navigationBar.statusBar.background.color.normal", "theme.variable.list_background"]],
+  // ステータスバー色をヘッダ地にしない（§8）。画像スロットが
+  // 無い場合の地は一覧背景に揃える。
+  ["--header-bg", ["theme.variable.list_background"]],
   ["--header-text", ["navigationBar.title.text.color", "navigationBar.button.text.color.normal"]],
   ["--header-btn", ["navigationBar.button.tintcolor.normal", "navigationBar.title.button.tintcolor"]],
   ["--header-btn-pressed", ["navigationBar.button.tintcolor.pressed", "navigationBar.button.text.color.pressed"]],
@@ -195,8 +260,14 @@ export const COLOR_MAP: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["--room-name", ["chathistory.common.name.color.normal"]],
   ["--room-time", ["chathistory.common.time.color"]],
   ["--msg-meta-text", ["chathistory.common.time.color"]],
-  ["--mention-own", ["theme.variable.list_highlightText", "chatlist.item.mentionText.color"]],
-  ["--date-bg", ["chathistory.common.floating.button.background.tintcolor.normal", "chathistory.common.recentButton.background.tintcolor"]],
+  // mention / リンク色は吹き出し面（send/recv）前提の prominent 色。
+  // テーマがその吹き出し面を定義していない場合（ブラックの send 等）
+  // は内蔵CSSのフォールバック面と合わないため出さない（後段で判定）。
+  ["--mention-own", ["chathistory.text.send.msg.prominent.text.color.normal", "chatlist.item.mentionText.color", "theme.variable.list_highlightText"]],
+  ["--msg-link", ["chathistory.text.recv.msg.prominent.text.color.normal", "theme.semantic.primaryLink.background.color"]],
+  ["--msg-link-own", ["chathistory.text.send.msg.prominent.text.color.normal", "theme.semantic.primaryLink.background.color"]],
+  // --date-bg は割り当てない（フローティングボタン色の流用を廃止、§8）。
+  // 日付ピルは画像スロットか内蔵CSSの半透明地で出す。
   ["--date-text", ["chathistory.common.datebar.text.color"]],
   ["--reply-bg", ["chathistory.input.reply.background.color"]],
   ["--reply-divider", ["chathistory.input.reply.top.divider.background.color"]],
@@ -215,8 +286,10 @@ export const COLOR_MAP: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["--send-btn-text", ["list.common.positiveButton.text.color.normal", "theme.variable.primaryButton_text"]],
   // ---- ボタン ----
   ["--btn-bg", ["theme.variable.primaryButton_background", "list.common.positiveButton.background.color.normal", "theme.semantic.primaryFill.background.color"]],
-  ["--btn-bg-pressed", ["list.common.positiveButton.background.color.pressed", "list.common.floatingBtn.background.color.pressed"]],
-  ["--btn-hover-bg", ["list.common.positiveButton.background.color.pressed", "list.common.floatingBtn.background.color.pressed"]],
+  // hover/pressed が floatingBtn の濃灰（#191919）へ跳ばないよう
+  // bottom positiveButton pressed を先頭に置く（§5）。
+  ["--btn-bg-pressed", ["bottom.button.common.positiveButton.background.tintcolor.pressed", "list.common.positiveButton.background.color.pressed"]],
+  ["--btn-hover-bg", ["bottom.button.common.positiveButton.background.tintcolor.pressed", "list.common.positiveButton.background.color.pressed"]],
   ["--btn-text", ["theme.variable.primaryButton_text", "list.common.positiveButton.text.color.normal"]],
   ["--btn-danger-bg", ["theme.variable.destructiveButton_background", "bottom.button.common.button1.background.color.normal"]],
   ["--btn-danger-text", ["theme.variable.destructiveButton_text", "bottom.button.common.button1.text.color.normal"]],
@@ -238,10 +311,12 @@ export const COLOR_MAP: ReadonlyArray<readonly [string, readonly string[]]> = [
 
 /**
  * 画像の対応表: スロット -> theme.json キー候補（優先順）。
- * nav写像: home->friends, chat->chats, voom->squares, more->settings。
- * 実テーマに icon.more が無い場合（walletアイコンが more画像）に備え
- * wallet/apps をフォールバックにする。addFriend は公式GNBに対応が
- * 無いため友だち追加タブの招待アイコン（gnb_ic_contacts）を使う。
+ * nav は意味一致のみ（§1）: voom をオープンチャット、wallet/apps を
+ * 設定、招待/連絡先アイコンを友だち追加に流用しない。対応する
+ * テーマ画像が無いスロットは生成せず内蔵SVGに落とす。
+ * friends=home（家）と settings=more（…）は許可決定により残す。
+ * 旧スキーマ（基本着せ替え等 tabBar.item.*）は normal のみ割当てる
+ * （selected は暗色GNB前提の白グリフで明色レールでは不可視、§2）。
  */
 export const IMAGE_MAP: ReadonlyArray<readonly [ThemeImageSlot, readonly string[]]> = [
   ["gnb-bg", ["tabBar.bottom.background.image"]],
@@ -256,16 +331,19 @@ export const IMAGE_MAP: ReadonlyArray<readonly [ThemeImageSlot, readonly string[
   ["composer-bg", ["chathistory.input.background.image", "chathistory.input2.background.image"]],
   ["badge-bg", ["tabBar.bottom.badge.background.image"]],
   ["badge-new", ["tabBar.bottom.badge.new.image"]],
-  ["nav-friends", ["tabBar.bottom.icon.home.normal.image", "tabBar.bottom.icon.portal.normal.image"]],
+  ["nav-friends", ["tabBar.bottom.icon.home.normal.image", "tabBar.bottom.icon.portal.normal.image", "tabBar.item.friend.normal.image"]],
   ["nav-friends-selected", ["tabBar.bottom.icon.home.selected.image", "tabBar.bottom.icon.portal.selected.image"]],
-  ["nav-chats", ["tabBar.bottom.icon.chat.normal.image"]],
+  ["nav-chats", ["tabBar.bottom.icon.chat.normal.image", "tabBar.item.talk.normal.image"]],
   ["nav-chats-selected", ["tabBar.bottom.icon.chat.selected.image"]],
-  ["nav-squares", ["tabBar.bottom.icon.voom.normal.image", "tabBar.bottom.icon.openchats.normal.image"]],
-  ["nav-squares-selected", ["tabBar.bottom.icon.voom.selected.image", "tabBar.bottom.icon.openchats.selected.image"]],
-  ["nav-addFriend", ["addFriend.tab.icon.invite.image.normal"]],
-  ["nav-addFriend-selected", ["addFriend.tab.icon.invite.image.pressed"]],
-  ["nav-settings", ["tabBar.bottom.icon.more.normal.image", "tabBar.bottom.icon.wallet.normal.image", "tabBar.bottom.icon.apps.normal.image"]],
-  ["nav-settings-selected", ["tabBar.bottom.icon.more.selected.image", "tabBar.bottom.icon.wallet.selected.image", "tabBar.bottom.icon.apps.selected.image"]],
+  ["nav-squares", ["tabBar.bottom.icon.openchats.normal.image"]],
+  ["nav-squares-selected", ["tabBar.bottom.icon.openchats.selected.image"]],
+  ["nav-addFriend", ["tabBar.item.addfriends.normal.image"]],
+  // 旧 selected は白グリフのため割当てない（選択表示は active ピル）。
+  ["nav-addFriend-selected", []],
+  // navigationBar.icon.setting.image は白グリフで明色レール不可視の
+  // ため入れない。moreMenu の設定アイコンは通常色なので可。
+  ["nav-settings", ["tabBar.bottom.icon.more.normal.image", "moreMenu.icon.setting.image", "tabBar.item.more.normal.image"]],
+  ["nav-settings-selected", ["tabBar.bottom.icon.more.selected.image"]],
   ["composer-camera", ["chathistory.input2.cameraButton.image.normal", "chathistory.input2.cameraButton3.image.normal"]],
   ["composer-photo", ["chathistory.input.photoButton.icon.image.normal", "chathistory.input2.photoButton.image.normal", "chathistory.input2.photoButton3.image.normal"]],
   ["composer-sticker", ["chathistory.input.eskButton.icon.image.normal", "chathistory.input2.stickersButton.image.normal", "chathistory.input2.stickersButton3.image.normal"]],
@@ -278,7 +356,6 @@ export const IMAGE_MAP: ReadonlyArray<readonly [ThemeImageSlot, readonly string[
   ["avatar-group", ["profile.thumbnail.group.small.image", "profile.thumbnail.group.big.image"]],
   ["empty", ["common.empty.page.zero.image"]],
   ["error", ["common.empty.page.error.image"]],
-  ["button-bg", ["common.empty.page.zerobutton.background.image.normal", "friendlist.item.addInviteButton.background.image.normal"]],
 ];
 
 export interface ConvertedTheme {
@@ -385,6 +462,36 @@ export function convertThemeJson(
       }
     }
   }
+  // --muted / --muted-strong の導出（§8）: semantic が無いテーマでは
+  // 時刻色ではなく本文色の半透明で埋める。
+  const textColor = variables["--text"];
+  if (textColor && /^#[0-9a-f]{6}$/.test(textColor)) {
+    if (!variables["--muted"]) variables["--muted"] = `${textColor}99`;
+    if (!variables["--muted-strong"]) variables["--muted-strong"] = `${textColor}cc`;
+  }
+  // mention / リンク色は対応する吹き出し面をテーマが定義している
+  // 場合のみ出す（面が内蔵フォールバックだと色が同化する、§6）。
+  const hasBubbleSurface = (side: "send" | "recv"): boolean =>
+    typeof flat[`chathistory.balloon.${side}.background.image.normal`] === "string"
+    || typeof flat[`chathistory.balloon.text.${side}.background.image.normal`] === "string"
+    || convertThemeColor(flat[`chathistory.balloon.${side}.inside.background.color.normal`]) !== null;
+  if (!hasBubbleSurface("send")) {
+    delete variables["--mention-own"];
+    delete variables["--msg-link-own"];
+    // 吹き出し文字色も面前提（ブラックは send 面が無く内蔵darkの
+    // 濃緑に黒文字が乗っていた）。面が無い側は内蔵CSSに任せる。
+    delete variables["--bubble-own-text"];
+    delete variables["--bubble-own-divider"];
+    delete variables["--bubble-own-outline"];
+    delete variables["--bubble-own-pressed"];
+  }
+  if (!hasBubbleSurface("recv")) {
+    delete variables["--msg-link"];
+    delete variables["--bubble-other-text"];
+    delete variables["--bubble-other-divider"];
+    delete variables["--bubble-other-outline"];
+    delete variables["--bubble-other-pressed"];
+  }
   const images: Partial<Record<ThemeImageSlot, Blob>> = {};
   let total = 0;
   for (const [slot, candidates] of IMAGE_MAP) {
@@ -402,6 +509,21 @@ export function convertThemeJson(
     }
   }
   Object.assign(variables, sliceVariablesForSlots(Object.keys(images) as ThemeImageSlot[]));
+  // 吹き出し文字インセット（theme.json padding、§8）。画像がある
+  // スロットのみ。notail 画像が無い場合は CSS 側が尻尾付きの
+  // slice/width/padding を使い回す。
+  for (const slot of Object.keys(images) as ThemeImageSlot[]) {
+    const keys = BUBBLE_PADDING_KEYS[slot];
+    const entry = NINE_PATCH_SLICES[slot];
+    if (!keys || !entry) continue;
+    for (const key of keys) {
+      const padding = bubblePaddingCss(flat[key], entry.width);
+      if (padding) {
+        variables[`--${slot}-padding`] = padding;
+        break;
+      }
+    }
+  }
   const name = flat["manifest.name"];
   return {
     variables,
@@ -453,7 +575,9 @@ export async function convertThemeZip(zipBytes: Uint8Array): Promise<ConvertedTh
     if (prefix && path.startsWith(prefix)) scoped[path.slice(prefix.length)] = bytes;
     else if (!prefix) scoped[path] = bytes;
   }
-  return convertThemeJson(json, scoped);
+  const converted = convertThemeJson(json, scoped);
+  converted.images = await normalizeThemeImages(converted.images);
+  return converted;
 }
 
 /**
@@ -468,12 +592,17 @@ export async function validateThemeImagesInput(
   }
   const entries = Object.entries(value as Record<string, unknown>);
   if (!entries.length) throw new Error("theme images is empty");
-  if (entries.length > THEME_IMAGE_SLOTS.length) {
+  // 廃止スロット（button-bg）は上限判定からも外す（下で黙って落とす）。
+  if (entries.filter(([slot]) => slot !== "button-bg").length
+    > THEME_IMAGE_SLOTS.length) {
     throw new Error("too many theme images");
   }
   const out: Partial<Record<ThemeImageSlot, Blob>> = {};
   let total = 0;
   for (const [rawSlot, raw] of entries) {
+    // 廃止スロット（button-bg、§5）は保存済みデータ互換のため
+    // エラーにせず黙って落とす。他スロットの復元を巻き込まない。
+    if (rawSlot === "button-bg") continue;
     const slot = normalizeThemeImageSlot(rawSlot);
     if (!slot) throw new Error(`unknown theme image slot: ${rawSlot}`);
     if (out[slot]) throw new Error(`duplicate theme image slot: ${rawSlot}`);
@@ -494,7 +623,9 @@ export async function validateThemeImagesInput(
     }
     out[slot] = new Blob([bytes as BlobPart], { type: "image/png" });
   }
-  return out;
+  // 全て廃止スロットだった場合も黙って空を返す（保存済みデータ互換）。
+  if (!Object.keys(out).length) return out;
+  return normalizeThemeImages(out);
 }
 
 /** 合計サイズ上限の確認（マージ後の再検証用）。 */
@@ -504,4 +635,244 @@ export function themeImagesTotalBytes(
   let total = 0;
   for (const blob of Object.values(images)) if (blob) total += blob.size;
   return total;
+}
+
+// ------------------------------------------------- 画像正規化（§3/§4） --
+
+/** alpha>0 の画素の外接矩形。 */
+export interface AlphaBBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** RGBA 画素列から alpha bbox を求める。全透明なら null。 */
+export function alphaBBox(
+  data: ArrayLike<number>,
+  width: number,
+  height: number,
+): AlphaBBox | null {
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    const row = y * width * 4;
+    for (let x = 0; x < width; x++) {
+      if (data[row + x * 4 + 3] > 0) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return null;
+  return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+}
+
+/** 2つの bbox の和集合（normal/selected ペアの同一クロップ用）。 */
+export function unionAlphaBBox(a: AlphaBBox, b: AlphaBBox): AlphaBBox {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return {
+    x,
+    y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  };
+}
+
+/**
+ * nav アイコンの正規化プラン: グリフ（bbox）が正方形キャンバスの
+ * 約85%を占めるよう中央配置する（§3）。内蔵SVG（枠の85〜95%）と
+ * 並んでも大きさが揃う。キャンバスは最大256pxへ縮小する。
+ */
+export function navIconCanvasPlan(bbox: AlphaBBox): {
+  canvasSize: number;
+  scale: number;
+  dx: number;
+  dy: number;
+} {
+  const size = Math.ceil(Math.max(bbox.width, bbox.height) / 0.85);
+  const scale = Math.min(1, 256 / size);
+  const canvasSize = Math.max(1, Math.round(size * scale));
+  return {
+    canvasSize,
+    scale,
+    dx: (canvasSize - bbox.width * scale) / 2 - bbox.x * scale,
+    dy: (canvasSize - bbox.height * scale) / 2 - bbox.y * scale,
+  };
+}
+
+/** バッジ切り出し矩形: bbox に1px余白を付け画像範囲で止める（§4）。 */
+export function badgeTrimRect(
+  bbox: AlphaBBox,
+  imageWidth: number,
+  imageHeight: number,
+): AlphaBBox {
+  const x = Math.max(0, bbox.x - 1);
+  const y = Math.max(0, bbox.y - 1);
+  return {
+    x,
+    y,
+    width: Math.min(imageWidth, bbox.x + bbox.width + 1) - x,
+    height: Math.min(imageHeight, bbox.y + bbox.height + 1) - y,
+  };
+}
+
+const NAV_SLOT_PAIRS: ReadonlyArray<readonly [ThemeImageSlot, ThemeImageSlot]> = [
+  ["nav-friends", "nav-friends-selected"],
+  ["nav-chats", "nav-chats-selected"],
+  ["nav-squares", "nav-squares-selected"],
+  ["nav-addFriend", "nav-addFriend-selected"],
+  ["nav-settings", "nav-settings-selected"],
+];
+
+interface DecodedImage {
+  width: number;
+  height: number;
+  source: CanvasImageSource;
+}
+
+async function decodeThemeImage(blob: Blob): Promise<DecodedImage | null> {
+  if (typeof createImageBitmap !== "function") return null;
+  try {
+    const bitmap = await createImageBitmap(blob);
+    return { width: bitmap.width, height: bitmap.height, source: bitmap };
+  } catch {
+    return null;
+  }
+}
+
+type AnyCanvas = {
+  width: number;
+  height: number;
+  getContext: (kind: "2d") => CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+  toBlob?: (cb: (blob: Blob | null) => void, type?: string) => void;
+  convertToBlob?: (options?: { type?: string }) => Promise<Blob>;
+};
+
+function makeCanvas(width: number, height: number): AnyCanvas | null {
+  if (typeof OffscreenCanvas === "function") {
+    return new OffscreenCanvas(width, height) as unknown as AnyCanvas;
+  }
+  if (typeof document !== "undefined") {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return canvas as unknown as AnyCanvas;
+  }
+  return null;
+}
+
+async function canvasToPng(canvas: AnyCanvas): Promise<Blob | null> {
+  try {
+    if (canvas.convertToBlob) return await canvas.convertToBlob({ type: "image/png" });
+    if (canvas.toBlob) {
+      return await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob!((blob) => resolve(blob), "image/png"));
+    }
+  } catch { /* fall through */ }
+  return null;
+}
+
+function imageAlphaBBox(image: DecodedImage): AlphaBBox | null {
+  const canvas = makeCanvas(image.width, image.height);
+  const ctx = canvas?.getContext("2d");
+  if (!canvas || !ctx) return null;
+  try {
+    ctx.drawImage(image.source, 0, 0);
+    const data = ctx.getImageData(0, 0, image.width, image.height).data;
+    return alphaBBox(data, image.width, image.height);
+  } catch {
+    return null;
+  }
+}
+
+async function redrawNavIcon(
+  image: DecodedImage,
+  bbox: AlphaBBox,
+): Promise<Blob | null> {
+  const plan = navIconCanvasPlan(bbox);
+  if (plan.canvasSize === image.width && plan.canvasSize === image.height
+    && Math.abs(plan.dx) < 0.5 && Math.abs(plan.dy) < 0.5) {
+    return null; // 既に正規化済み
+  }
+  const canvas = makeCanvas(plan.canvasSize, plan.canvasSize);
+  const ctx = canvas?.getContext("2d");
+  if (!canvas || !ctx) return null;
+  ctx.drawImage(
+    image.source, plan.dx, plan.dy,
+    image.width * plan.scale, image.height * plan.scale,
+  );
+  return canvasToPng(canvas);
+}
+
+async function redrawBadgeTrim(
+  image: DecodedImage,
+  bbox: AlphaBBox,
+): Promise<Blob | null> {
+  const rect = badgeTrimRect(bbox, image.width, image.height);
+  if (rect.x === 0 && rect.y === 0
+    && rect.width === image.width && rect.height === image.height) {
+    return null; // 切り出し不要
+  }
+  const canvas = makeCanvas(rect.width, rect.height);
+  const ctx = canvas?.getContext("2d");
+  if (!canvas || !ctx) return null;
+  ctx.drawImage(
+    image.source,
+    rect.x, rect.y, rect.width, rect.height,
+    0, 0, rect.width, rect.height,
+  );
+  return canvasToPng(canvas);
+}
+
+/**
+ * nav アイコンとバッジ画像を正規化する（§3/§4）。
+ * - nav: alpha bbox クロップ＋正方形・占有率約85%へ再配置。
+ *   normal/selected ペアは bbox 和集合の同一クロップ矩形を使う
+ *   （寸法が違うペアは各々単独で処理）。
+ * - badge-bg: 円盤部分だけを切り出す（右上寄りキャンバス対策）。
+ * canvas / createImageBitmap が無い環境・失敗時は原画像を返す。
+ */
+export async function normalizeThemeImages(
+  images: Partial<Record<ThemeImageSlot, Blob>>,
+): Promise<Partial<Record<ThemeImageSlot, Blob>>> {
+  const out = { ...images };
+  for (const [normal, selected] of NAV_SLOT_PAIRS) {
+    const slots = [normal, selected].filter((slot) => out[slot]);
+    if (!slots.length) continue;
+    const decoded = new Map<ThemeImageSlot, { image: DecodedImage; bbox: AlphaBBox }>();
+    for (const slot of slots) {
+      const image = await decodeThemeImage(out[slot]!);
+      const bbox = image ? imageAlphaBBox(image) : null;
+      if (image && bbox) decoded.set(slot, { image, bbox });
+    }
+    if (!decoded.size) continue;
+    const entries = [...decoded.values()];
+    const sameSize = entries.every(
+      (e) => e.image.width === entries[0].image.width
+        && e.image.height === entries[0].image.height,
+    );
+    const union = sameSize
+      ? entries.map((e) => e.bbox).reduce(unionAlphaBBox)
+      : null;
+    for (const [slot, { image, bbox }] of decoded) {
+      const blob = await redrawNavIcon(image, union ?? bbox);
+      if (blob && blob.size > 0) out[slot] = blob;
+    }
+  }
+  const badge = out["badge-bg"];
+  if (badge) {
+    const image = await decodeThemeImage(badge);
+    const bbox = image ? imageAlphaBBox(image) : null;
+    if (image && bbox) {
+      const blob = await redrawBadgeTrim(image, bbox);
+      if (blob && blob.size > 0) out["badge-bg"] = blob;
+    }
+  }
+  return out;
 }

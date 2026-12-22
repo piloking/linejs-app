@@ -60,7 +60,7 @@ declare namespace LineExt {
     // lists / defaults / states
     | "search-icon" | "checkbox" | "checkbox-selected" | "new-badge"
     | "avatar-user" | "avatar-group"
-    | "empty" | "error" | "button-bg";
+    | "empty" | "error";
 
   type ButtonLocation =
     | "messageMenu"        // メッセージの操作メニュー

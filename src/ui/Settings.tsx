@@ -173,11 +173,11 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
               <legend>{tt("setting.theme.title", "画面表示モード")}</legend>
               <label class="radio-row">
                 <input type="radio" name="theme" checked={ui.theme === "light"} onChange={() => onUiChange({ ...ui, theme: "light" })} />
-                {tt("setting.theme.mode.light.standard", "ライトモード（標準着せ替え）")}
+                {tt("setting.theme.mode.light.standard", "ライト（標準）")}
               </label>
               <label class="radio-row">
                 <input type="radio" name="theme" checked={ui.theme === "dark"} onChange={() => onUiChange({ ...ui, theme: "dark" })} />
-                {tt("setting.theme.mode.dark.black", "ダークモード（ブラック着せ替え）")}
+                {tt("setting.theme.mode.dark.black", "ダーク（ブラック）")}
               </label>
               <label class="radio-row">
                 <input type="radio" name="theme" checked={ui.theme === "extension"} onChange={() => onUiChange({ ...ui, theme: "extension" })} />
@@ -186,7 +186,7 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
               <div class="muted">
                 {extThemeInfo?.hasData
                   ? `現在の拡張着せ替え: ${extThemeInfo.name ?? "（名前なし）"}`
-                  : "現在の拡張着せ替え: 未設定（標準着せ替えで表示）"}
+                  : "現在の拡張着せ替え: 未設定（ライト（標準）のまま表示）"}
                 {extThemeInfo?.hasData && extHost && (
                   <button
                     type="button"

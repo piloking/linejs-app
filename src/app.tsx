@@ -84,7 +84,7 @@ function CustomTabIcon({ iconUrl, label }: { iconUrl?: string; label: string }) 
 }
 
 /**
- * 標準（基本）/ ブラック着せ替えは本体所有・書き換え不能。
+ * ライト（標準）/ ダーク（ブラック）は本体所有・書き換え不能。
  * 起動時に両方を github.io キャッシュ（base64入りJS）から取得し、
  * 本体領域（拡張kvとは別の名前空間）にZIPを保持する。取得失敗時は
  * 保持済みZIP、無ければ内蔵CSS配色で表示し次回起動で再試行する。
@@ -173,7 +173,7 @@ export function App({ backend }: { backend: LineBackend }) {
   const [inviteLaunch, setInviteLaunch] = useState<{ launch: InviteLaunch; seq: number } | null>(null);
   const [nameOverrides, setNameOverrides] = useState<Map<string, string>>(new Map());
   const panelContainerRef = useRef<HTMLDivElement>(null);
-  // 標準（light）/ ブラック（dark）: 本体所有・書き換え不能。
+  // ライト（標準）/ ダーク（ブラック）: 本体所有・書き換え不能。
   const builtinThemeRef = useRef<Partial<Record<"light" | "dark", ThemePackage>>>({});
   // 拡張着せ替えデータ（本体保持の単一データ、hostが操作を受ける）。
   const extensionThemeRef = useRef<ExtensionThemeData | null>(null);
@@ -324,10 +324,10 @@ export function App({ backend }: { backend: LineBackend }) {
       setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4500);
     };
     // 表示は設定だけで決まる:
-    //   light:     内蔵CSS ＜ 標準着せ替え
-    //   dark:      内蔵CSS（dark上書き含む）＜ ブラック着せ替え
-    //   extension: 内蔵CSS ＜ 標準着せ替え ＜ 拡張着せ替えデータ
-    // 拡張データに無い変数・画像・アイコンは標準のもので埋まる
+    //   light:     内蔵CSS ＜ ライト（標準）
+    //   dark:      内蔵CSS（dark上書き含む）＜ ダーク（ブラック）
+    //   extension: 内蔵CSS ＜ ライト（標準） ＜ 拡張着せ替えデータ
+    // 拡張データに無い変数・画像・アイコンはライト（標準）のもので埋まる
     // （部分フォールバック）。拡張がデータを操作しても light/dark
     // 表示中は変わらず、extension 表示中のみ即時反映される。
     // 画像は --img-<slot> に blob: URL を入れ、存在するスロット一覧を
@@ -401,7 +401,7 @@ export function App({ backend }: { backend: LineBackend }) {
     };
     applyThemeRef.current = applyTheme;
     const extStore = createExtensionStore();
-    // 標準/ブラックは起動時に両方取得する（切替を即時にするため）。
+    // ライト（標準）/ダーク（ブラック）は起動時に両方取得する（切替を即時にするため）。
     void Promise.all(BUILTIN_THEMES.map(async (builtin) => {
       const pkg = await loadBuiltinTheme(extStore, builtin);
       if (pkg) {

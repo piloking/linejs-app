@@ -1,7 +1,7 @@
-// Theme mode QA (設計v2): light=標準 / dark=ブラックは本体所有で
+// Theme mode QA (設計v2): light=ライト（標準） / dark=ダーク（ブラック）は本体所有で
 // 書き換え不能、拡張着せ替えデータは本体保持の単一データ。
 // 拡張操作は light/dark 表示中は見た目を変えず、extension 表示中のみ
-// 即時反映。clear 後は標準へフォールバック。
+// 即時反映。clear 後はライト（標準）へフォールバック。
 // Usage: node scripts/qa-theme-mode.mjs [zip]
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -40,7 +40,7 @@ const check = (name, ok, detail = "") => {
 const { browser, page } = await launchQaBrowser({ viewport: { width: 1400, height: 900 } });
 const pageErrors = [];
 page.on("pageerror", (e) => pageErrors.push(String(e)));
-// 標準/ブラックの github.io キャッシュはローカル themes/ で代替する。
+// ライト（標準）/ダーク（ブラック）の github.io キャッシュはローカル themes/ で代替する。
 for (const name of ["theme-basic.js", "theme-black.js"]) {
   const body = await readFile(new URL(`../themes/${name}`, import.meta.url), "utf8");
   await page.route(`https://piloking.github.io/linejs-app/${name}`, (route) =>
@@ -82,7 +82,7 @@ try {
   const mode = () => page.evaluate(() => document.documentElement.dataset.theme);
   const hasSlots = () => page.evaluate(() =>
     (document.documentElement.getAttribute("data-theme-images") ?? "").includes("bubble-own"));
-  // 起動時: 標準着せ替えが本体により適用される。
+  // 起動時: ライト（標準）が本体により適用される。
   await page.waitForFunction(
     () => (document.documentElement.getAttribute("data-theme-images") ?? "").includes("bubble-own"),
     null, { timeout: 20000 });
@@ -124,7 +124,7 @@ try {
     await frame.locator("#zip-dark").count() === 0
     && await frame.locator("#zip-ext").count() === 0
     && await frame.locator("#store-url-dark").count() === 0);
-  // light表示中にZIP適用: データは入るが見た目は標準のまま。
+  // light表示中にZIP適用: データは入るが見た目はライト（標準）のまま。
   await frame.locator("#zip").setInputFiles(zipPath);
   await page.waitForFunction(
     () => window.__lineextHost?.extensionThemeInfo().hasData === true,
@@ -144,7 +144,7 @@ try {
     `green=${ext.green} roomBg=${ext.roomBg}`);
 
   // dark表示: ブラック。拡張操作（clear）でも変わらない。
-  await setMode("ダークモード（ブラック着せ替え）");
+  await setMode("ダーク（ブラック）");
   await sleep(1000);
   const dark = await themeState();
   check("dark mode shows black theme",
@@ -160,7 +160,7 @@ try {
   check("extension clear does not change dark display",
     darkAfter.green === dark.green && darkAfter.roomBg === dark.roomBg);
 
-  // clear後のextension表示 = 標準フォールバック。
+  // clear後のextension表示 = ライト（標準）フォールバック。
   await setMode("拡張着せ替え");
   const fallback = await themeState();
   check("cleared extension mode falls back to standard",
@@ -192,7 +192,7 @@ try {
   check("settings clear returns to standard fallback",
     cleared.green === light.green && cleared.roomBg === light.roomBg);
 
-  // reload: extensionモード + 標準フォールバックが保たれる。
+  // reload: extensionモード + ライト（標準）フォールバックが保たれる。
   await page.reload();
   await page.waitForSelector("text=画面表示モード", { timeout: 20000 });
   await page.waitForFunction(

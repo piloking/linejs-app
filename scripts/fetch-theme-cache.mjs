@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-// 基本（標準）/ ブラック着せ替えの theme.zip を base64入りJSとして
-// themes/ にキャッシュする。build:pages が docs/ へコピーし、
-// https://piloking.github.io/linejs-app/theme-basic.js / theme-black.js
-// として配信される。ブックマークレット形態は dl.shop.line.naver.jp
-// への http 取得が mixed content でブロックされるため、https の
-// このキャッシュから読む（theme拡張panelの「標準（基本）を適用」/
-// 「ブラックを適用」ボタン）。
+// ブラック着せ替えの theme.zip を base64入りJSとして themes/ に
+// キャッシュする。build:pages が docs/ へコピーし、
+// https://piloking.github.io/linejs-app/theme-black.js として
+// 配信される。ブックマークレット形態は dl.shop.line.naver.jp への
+// http 取得が mixed content でブロックされるため、https のこの
+// キャッシュから読む。
+//
+// ライト（標準）は基本着せ替えZIPではなくAPK内蔵リソース由来の
+// 再構成パッケージで、scripts/build-light-theme.py が
+// themes/theme-basic.js を生成する（このスクリプトでは触らない）。
+// 基本着せ替えは拡張着せ替え側で扱う。
 //
 // 取得元は http（https は証明書エラー ERR_CERT_COMMON_NAME_INVALID）。
 // version は所持一覧 getOwnedProductSummaries の latestVersion 実測値。
@@ -15,7 +19,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const THEMES = [
-  { id: "basic", name: "基本", productId: "3e261192-3a69-4849-b35d-35aeddd5a368", version: 5 },
   { id: "black", name: "ブラック", productId: "34afc5b4-f330-40bc-a2ea-fae94207847a", version: 334 },
 ];
 

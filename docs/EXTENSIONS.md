@@ -267,7 +267,7 @@ lineext.ui.applyThemeZip(zipBlob)                     // ui.themeImages。公式
 lineext.ui.setThemeImages({ "room-bg": pngBlob })     // ui.themeImages。スロット別PNG
 lineext.ui.clearThemeImages()                         // ui.themeImages
   // 上記はすべて本体保持の拡張着せ替えデータへの操作。モード指定は
-  // なく、ライト（標準着せ替え）／ダーク（ブラック着せ替え）は本体
+  // なく、ライト（標準）／ダーク（ブラック）は本体
   // 所有で書き換え不可。互換のため { mode: "extension" } と省略のみ
   // 受理し、"light" / "dark" はエラーになる。
   // setTheme / setIcons も拡張着せ替えデータの一部で、拡張着せ替え
@@ -373,7 +373,7 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   操作対象は本体保持の拡張着せ替えデータただ1つで、モード指定の
   概念はない。互換のため `applyThemeZip(blob, {mode})` 等の `mode` は
   `"extension"` と省略のみ受理し、`"light"` / `"dark"` はエラーに
-  なる（ライト=標準着せ替え／ダーク=ブラック着せ替えは本体所有で、
+  なる（ライト（標準）／ダーク（ブラック）は本体所有で、
   拡張からは書き換え・解除できない）。
   `applyThemeZip(blob)` は公式テーマZIP（`theme.json` + `images/`）を
   host が変換して色と画像を拡張着せ替えデータへ全置換し、永続化して
@@ -385,10 +385,10 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   色変数と `setIcons` のアイコンは別枠で、それぞれ `clearTheme()` /
   `clearIcons()` で解除する）。データは拡張ごとではなく本体に1件だけ
   保持され、複数拡張の操作は後勝ち。拡張を無効化・削除しても消えない。
-  表示は設定の3状態で決まる: `light`=標準着せ替え /
-  `dark`=ブラック着せ替え / `extension`=拡張着せ替え。拡張着せ替え
-  表示では未設定の色変数・画像・アイコンは標準着せ替えのもので
-  埋まり（部分フォールバック）、データが空なら標準着せ替えそのものに
+  表示は設定の3状態で決まる: `light`=ライト（標準） /
+  `dark`=ダーク（ブラック） / `extension`=拡張着せ替え。拡張着せ替え
+  表示では未設定の色変数・画像・アイコンはライト（標準）のもので
+  埋まり（部分フォールバック）、データが空ならライト（標準）そのものに
   なる。拡張がデータを操作してもライト/ダーク表示中の見た目は
   変わらず、拡張着せ替え表示中のみ即時反映される。
 - テーマ画像スロット: `gnb-bg`, `badge-bg`, `badge-new`,
@@ -401,8 +401,16 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   `bubble-other-notail`, `date-bg`, `composer-bg`, `composer-camera`,
   `composer-photo`, `composer-sticker`, `composer-keyboard`,
   `search-icon`, `checkbox`, `checkbox-selected`, `new-badge`,
-  `avatar-user`, `avatar-group`, `empty`, `error`, `button-bg`。
-  未知のスロット名はエラー。
+  `avatar-user`, `avatar-group`, `empty`, `error`。
+  未知のスロット名はエラー（廃止した `button-bg` のみ、保存済み
+  データ互換のため黙って無視される）。
+  公式テーマZIPの nav アイコンは意味一致で割り当てる
+  （friends=home、chats=chat、squares=openchats、settings=more。
+  voom/wallet/招待アイコン等は流用せず、対応画像が無いスロットは
+  内蔵アイコンで表示される）。nav アイコンは余白を切り取って
+  正方形・占有率約85%へ正規化され、バッジ画像は円盤部分だけ
+  切り出される。ライト（標準）は基本着せ替えZIPではなく
+  APK内蔵リソース由来の再構成パッケージ（生成PNG・一部色は推定）。
 - テーマ画像の制限: PNGのみ（SVG不可、マジックバイトとIHDR寸法で検証）。
   1枚2MB・合計8MBまで、寸法は各辺4096px・合計16Mピクセルまで。
   テーマZIPは5MB・512ファイルまで。

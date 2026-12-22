@@ -2,8 +2,8 @@
   "manifestVersion": 1,
   "id": "theme",
   "name": "着せ替え（ローカルテーマ）",
-  "version": "1.5.0",
-  "description": "拡張着せ替えデータへの操作: 色プリセット・テーマZIP・LINE STORE商品URLからのダウンロード適用・アイコンZIP・ランダム切替。ライト（標準着せ替え）／ダーク（ブラック着せ替え）は変更不可",
+  "version": "1.5.1",
+  "description": "拡張着せ替えデータへの操作: 色プリセット・テーマZIP・LINE STORE商品URLからのダウンロード適用・アイコンZIP・ランダム切替。ライト（標準）／ダーク（ブラック）は変更不可",
   "author": "piloking",
   "ui": {
     "panel": {

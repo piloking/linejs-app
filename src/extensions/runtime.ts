@@ -100,7 +100,13 @@ export function buildPanelHtml(record: InstalledExtension): string {
     "form-action 'none'",
     "base-uri 'none'",
   ].join("; ");
+  // Panel surface is fixed white in every theme (THEME-BUGS §9):
+  // guest pages assume a light surface. Injected before the
+  // guest's own styles so a panel can still override it. (Web
+  // extensions are external pages; the host cannot fix their
+  // background, only the panel frame around them.)
   const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">` +
+    `<style>html,body{background:#fff;color:#1f1f1f;color-scheme:light}</style>` +
     `<script>${SDK_SOURCE.replace(/<\/script/gi, "<\\/script")}</script>`;
   if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => `${m}${head}`);
   return `<!DOCTYPE html><html><head>${head}</head><body>${html}</body></html>`;

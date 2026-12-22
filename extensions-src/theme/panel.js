@@ -50,7 +50,7 @@ document.getElementById("clear").addEventListener("click", () => apply(THEMES[0]
 // ---- 拡張着せ替えデータへの操作（テーマZIP） ----
 // 操作対象は本体保持の拡張着せ替えデータただ1つ。ライト（標準）／
 // ダーク（ブラック）は書き換えられないため {mode} は送らない。
-// 表示は設定で「拡張着せ替え」を選んだとき（未設定部分は標準で埋まる）。
+// 表示は設定で「拡張着せ替え」を選んだとき（未設定部分はライト（標準）で埋まる）。
 // 名前表示用storageキーは旧拡張スロットのものを引き継ぐ
 // （本体へ移行されるのは旧 extension 分のため）。
 const zipInput = document.getElementById("zip");
