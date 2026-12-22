@@ -353,7 +353,20 @@ export function App({ backend }: { backend: LineBackend }) {
           if (blob) packageImages.set(slot as ThemeImageSlot, blob);
         }
       }
-      Object.assign(merged, sliceVariablesForSlots(packageImages.keys()));
+      // slice/width は画像を供給した層の値を使う（ライト標準の
+      // 9-patchマーカー実測値を、拡張が差し替えた画像へ流用しない。
+      // 供給層に値が無ければ割合近似で埋める）。
+      const genericSlice = sliceVariablesForSlots(packageImages.keys());
+      for (const slot of packageImages.keys()) {
+        const provider = [...layers].reverse()
+          .find((pkg) => pkg.images[slot]);
+        for (const suffix of ["slice", "width"] as const) {
+          const key = `--${slot}-${suffix}`;
+          const value = provider?.variables[key] ?? genericSlice[key];
+          if (value) merged[key] = value;
+          else delete merged[key];
+        }
+      }
       if (mode === "extension" && extensionThemeRef.current) {
         Object.assign(merged, extensionThemeRef.current.cssVariables);
       }
