@@ -20,10 +20,10 @@ export interface UiSettings {
   sendKey: "enter" | "ctrl-enter";
   notifications: boolean;
   /**
-   * 表示モード3状態。切替は対応する着せ替えパッケージの切替そのもの:
-   * light=標準（基本）着せ替え / dark=ブラック着せ替え /
-   * extension=ユーザー拡張着せ替え。パッケージ未設定のモードは
-   * 内蔵のライト/ダーク配色にフォールバックする。
+   * 表示モード3状態。表示は設定切替でのみ変わる:
+   * light=標準（基本）着せ替え / dark=ブラック着せ替え（どちらも
+   * 本体所有・書き換え不能）/ extension=拡張着せ替えデータ
+   * （本体保持、未設定部分は標準で埋まる）。
    */
   theme: "light" | "dark" | "extension";
   /** URL preview cards in text messages (official isPreviewUrl). */

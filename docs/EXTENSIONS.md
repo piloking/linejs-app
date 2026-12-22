@@ -170,8 +170,8 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 | `ui.button` | 独自ボタン追加（manifest宣言） |
 | `ui.panel` | panel 表示 |
 | `ui.toast` / `ui.confirm` | トースト・確認ダイアログ表示 |
-| `ui.themeImages` | テーマ画像適用（公式テーマZIP／スロット別PNG） |
-| `ui.theme` | テーマ（CSS変数・ナビアイコン画像）適用 |
+| `ui.themeImages` | 拡張着せ替えデータへのテーマ画像適用（公式テーマZIP／スロット別PNG） |
+| `ui.theme` | 拡張着せ替えデータへのテーマ適用（CSS変数・ナビアイコン画像。拡張着せ替え表示中のみ有効） |
 | `ui.tabs` | タブ表示/非表示の変更（設定タブは隠せない） |
 | `ui.render` | メッセージ描画への装飾（バッジ・Markdown・表示名上書き） |
 | `clipboard.write` | クリップボード書き込み（テキスト/画像） |
@@ -263,15 +263,20 @@ lineext.ui.toast(text)
 lineext.ui.confirm({ title, body })        // -> boolean
 lineext.ui.openPanel() / closePanel()
 lineext.ui.setTheme(cssVariables) / clearTheme()      // ui.theme
-lineext.ui.applyThemeZip(zipBlob, { mode })           // ui.themeImages。公式テーマZIP
-lineext.ui.setThemeImages({ "room-bg": pngBlob }, { mode }) // ui.themeImages。スロット別PNG
-lineext.ui.clearThemeImages({ mode })                 // ui.themeImages
-  // mode: "light"（標準着せ替え）| "dark"（ブラック着せ替え）|
-  // "extension"（ユーザー拡張着せ替え）。省略時は全モード
+lineext.ui.applyThemeZip(zipBlob)                     // ui.themeImages。公式テーマZIP
+lineext.ui.setThemeImages({ "room-bg": pngBlob })     // ui.themeImages。スロット別PNG
+lineext.ui.clearThemeImages()                         // ui.themeImages
+  // 上記はすべて本体保持の拡張着せ替えデータへの操作。モード指定は
+  // なく、ライト（標準着せ替え）／ダーク（ブラック着せ替え）は本体
+  // 所有で書き換え不可。互換のため { mode: "extension" } と省略のみ
+  // 受理し、"light" / "dark" はエラーになる。
+  // setTheme / setIcons も拡張着せ替えデータの一部で、拡張着せ替え
+  // 表示中のみ効く（ライト/ダーク表示中は無影響）。
 lineext.ui.setIcons({ chats: { off, on } }) / clearIcons()  // ui.theme
   // ナビアイコン差し替え。slot: friends|chats|squares|addFriend|settings
   // off/on は data:image/(png|jpeg|gif|webp);base64 URL（各512KB・合計2MBまで）
-  // on は選択中タブ用（省略時 off）。永続化され、無効化/削除で解除。
+  // on は選択中タブ用（省略時 off）。本体保持の拡張着せ替えデータ
+  // として永続化され、拡張の無効化/削除では消えない。
   // 着せ替えZIPの読み込み・対応付けは拡張側で行う（同梱 theme 拡張が実装例）
 lineext.ui.setTabsVisibility({ squares: false })      // ui.tabs
 
@@ -357,22 +362,35 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   ユーザーの mid 検索は adapter に API が無いため未対応（null を返す）。
 - テーマ変数は `--[a-z][a-z0-9-]*` のみ、値に `url()` 等は不可。
   本体の CSS 変数（`--green`, `--bg`, `--bg-room`, `--bubble-own` 等）を
-  上書きする想定。適用状態は拡張ごとに保存され、再起動後も復元される。
+  上書きする想定。`setTheme` の色変数は本体保持の拡張着せ替えデータの
+  一部として保存され（拡張ごとではなく単一データ。複数拡張が操作した
+  場合は後勝ち）、再起動後も復元される。拡張を無効化・削除しても
+  消えず、解除は `clearTheme()` と設定画面の解除のみ。効くのは
+  拡張着せ替え表示中のみで、ライト/ダーク表示中は影響しない。
+  `setIcons` のアイコンも同様に拡張着せ替えデータの一部で、
+  拡張着せ替え表示中のみ効く。
 - テーマ画像（`ui.themeImages`）は Blob で渡す（URL文字列は受けない）。
-  `applyThemeZip(blob, {mode})` は公式テーマZIP（`theme.json` + `images/`）を
-  host が変換して色と画像をその拡張のテーマパッケージとして適用し、
-  永続化して再起動後も復元する（対象モードの前のパッケージは置き換わる）。
-  対応していない `theme.json` のキーは無視される。戻り値は
-  `{name, slots, variables, modes}`（テーマ名・適用スロット・色変数の数・対象モード）。
-  `setThemeImages(images, {mode})` はスロット名→PNG Blob の対応を現在の
-  パッケージへマージする（ZIP適用後の部分差し替え可）。戻り値は
-  `{slots, modes}`。パッケージは拡張ごと・モードごとに保持され、無効化・削除で外れる。
-  `clearThemeImages({mode})` は対象モードのパッケージ（ZIPの色と画像）を解除する。
-  表示モードは設定で選ぶ3状態で、切替は対応パッケージの切替そのもの:
-  `light`=標準（基本）着せ替え / `dark`=ブラック着せ替え /
-  `extension`=ユーザー拡張着せ替え。`mode` 省略時は全モードが対象
-  （従来動作）。パッケージ未設定のモードは内蔵のライト/ダーク配色になる。
-  `ui.setTheme` の色変数とは別枠で、そちらは `clearTheme()` で解除する。
+  操作対象は本体保持の拡張着せ替えデータただ1つで、モード指定の
+  概念はない。互換のため `applyThemeZip(blob, {mode})` 等の `mode` は
+  `"extension"` と省略のみ受理し、`"light"` / `"dark"` はエラーに
+  なる（ライト=標準着せ替え／ダーク=ブラック着せ替えは本体所有で、
+  拡張からは書き換え・解除できない）。
+  `applyThemeZip(blob)` は公式テーマZIP（`theme.json` + `images/`）を
+  host が変換して色と画像を拡張着せ替えデータへ全置換し、永続化して
+  再起動後も復元する。対応していない `theme.json` のキーは無視される。
+  戻り値は `{name, slots, variables}`（テーマ名・適用スロット・色変数の数）。
+  `setThemeImages(images)` はスロット名→PNG Blob の対応を現在の
+  データへマージする（ZIP適用後の部分差し替え可）。戻り値は `{slots}`。
+  `clearThemeImages()` はZIP由来の色と画像を解除する（`setTheme` の
+  色変数と `setIcons` のアイコンは別枠で、それぞれ `clearTheme()` /
+  `clearIcons()` で解除する）。データは拡張ごとではなく本体に1件だけ
+  保持され、複数拡張の操作は後勝ち。拡張を無効化・削除しても消えない。
+  表示は設定の3状態で決まる: `light`=標準着せ替え /
+  `dark`=ブラック着せ替え / `extension`=拡張着せ替え。拡張着せ替え
+  表示では未設定の色変数・画像・アイコンは標準着せ替えのもので
+  埋まり（部分フォールバック）、データが空なら標準着せ替えそのものに
+  なる。拡張がデータを操作してもライト/ダーク表示中の見た目は
+  変わらず、拡張着せ替え表示中のみ即時反映される。
 - テーマ画像スロット: `gnb-bg`, `badge-bg`, `badge-new`,
   `nav-friends` / `nav-friends-selected`, `nav-chats` / `nav-chats-selected`,
   `nav-squares` / `nav-squares-selected`,
@@ -478,7 +496,7 @@ const res = await lineext.liff.fetch({
 | 既読ユーザーの表示 | `read-users`（panel） | talk.events, talk.read, square.events, square.read, friends.read, storage, ui.button, ui.panel | グループ・オープンチャット両対応。既読イベントを記録。インストール前の既読は人数（readCount）のみで誰かは分からない |
 | 既読を隠す（返信時に送信・特定ユーザー例外） | `hide-read`（Worker） | talk.hook.read, talk.write, talk.events, talk.read, profile.read, storage | 例外midは設定。自分の送信を検知して flush |
 | 送信取り消し無効化（[取消済]表示） | `unsend-keep`（Worker） | ui.render | 本体DBが取消済み本文を保持し renderMessage に渡す。拡張未稼働中の受信・取消分もDBに残っていれば表示可 |
-| 着せ替え管理 | `theme`（panel） | ui.theme, ui.themeImages, storage, ui.panel, ui.toast | 色プリセットと、ユーザーが用意した公式テーマZIPの適用。ショップDLは対象外。ランダム適用あり |
+| 着せ替え管理 | `theme`（panel） | ui.theme, ui.themeImages, storage, ui.panel, ui.toast, network | 拡張着せ替えデータへの操作: 色プリセット、公式テーマZIP、LINE STORE商品URLからのダウンロード適用、アイコンZIP。ランダム適用あり。ライト（標準）／ダーク（ブラック）は変更不可 |
 | 広告等削除 | 対象外 | - | 本体に広告・おすすめ欄・音声入力ボタンが存在しない（2026-12-20 ユーザー指示） |
 | 表示名変更 | `display-name`（panel） | ui.render, storage, friends.read, ui.button, ui.panel, ui.toast | ローカルのみ |
 | タブ管理 | `tab-manager`（Worker） | ui.tabs | 設定タブは隠せない |

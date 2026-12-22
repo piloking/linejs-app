@@ -87,31 +87,17 @@ export interface HostUi {
   openLiff?(input: { liffId: string; contextMid?: string }): void;
   openPanel(extId: string): void;
   closePanel(extId: string): void;
-  applyTheme(extId: string, variables: Record<string, string> | null): void;
   /**
-   * 着せ替えパッケージ（ui.themeImages）: 変換済み変数＋画像スロット。
-   * ui.setTheme の変数より下の層として適用される
-   * （デフォルト＜着せ替え＜拡張 ui.setTheme）。null で解除。
+   * 拡張着せ替えデータ（本体保持の単一データ）の現在値。
+   * 表示に使うかどうかは設定（拡張着せ替え表示中のみ）で決まる。
+   * null = 未設定（標準着せ替えへフォールバック）。
    */
-  applyThemePackage?(
-    extId: string,
-    packages: Partial<Record<ThemeMode, ThemePackage>> | null,
-  ): void;
-  applyIcons(extId: string, icons: ThemeIconSet | null): void;
+  applyExtensionTheme(data: ExtensionThemeData | null): void;
   applyTabsVisibility(extId: string, visibility: Record<string, boolean>): void;
   clipboardWriteText(text: string): Promise<void>;
   clipboardWriteImage(mime: string, dataBase64: string): Promise<void>;
   notify(title: string, body?: string): Promise<void>;
 }
-
-/**
- * 表示モード。着せ替えはモードごとに保持し、設定の切替は
- * 対応パッケージの切替そのものになる。
- * light=標準（基本）着せ替え / dark=ブラック着せ替え /
- * extension=ユーザー拡張着せ替え。
- */
-export type ThemeMode = "light" | "dark" | "extension";
-export const THEME_MODES: readonly ThemeMode[] = ["light", "dark", "extension"];
 
 /** 着せ替えパッケージ（theme.json変換結果 / スロット画像）。 */
 export interface ThemePackage {
@@ -119,6 +105,42 @@ export interface ThemePackage {
   images: Partial<Record<ThemeImageSlot, Blob>>;
   name?: string;
 }
+
+/**
+ * 拡張着せ替えデータ。本体が単一保持し、拡張は ZIP 適用 /
+ * setXX / clear で操作するだけ。ライト（標準）・ダーク
+ * （ブラック）は本体所有で書き換え不能（このデータとは別）。
+ * 拡張を無効化・削除しても消えない。
+ */
+export interface ExtensionThemeData {
+  /** ZIP適用の解決結果（再変換用にZIP自体も保持）。 */
+  zip?: Blob;
+  name?: string;
+  variables: Record<string, string>;
+  images: Partial<Record<ThemeImageSlot, Blob>>;
+  /** ui.setTheme の色変数。 */
+  cssVariables: Record<string, string>;
+  /** ui.setIcons のアイコン。 */
+  icons: ThemeIconSet;
+  updatedBy?: string;
+  updatedAt?: number;
+}
+
+export function emptyExtensionThemeData(): ExtensionThemeData {
+  return { variables: {}, images: {}, cssVariables: {}, icons: {} };
+}
+
+export function extensionThemeDataIsEmpty(data: ExtensionThemeData): boolean {
+  return !data.zip && !data.name
+    && !Object.keys(data.variables).length
+    && !Object.keys(data.images).length
+    && !Object.keys(data.cssVariables).length
+    && !Object.keys(data.icons).length;
+}
+
+/** 本体保持データの kv 名前空間（拡張IDとしては使えない形）。 */
+export const HOST_KV_ID = "__host__";
+const EXTENSION_THEME_KV_KEY = "__extensionTheme";
 
 export type TransportFactory = (record: InstalledExtension) => GuestTransport;
 
@@ -304,8 +326,9 @@ export class ExtensionHost {
   openPanelId: string | null = null;
   #dynamicTabs = new Map<string, ExtCustomTab[]>();
   #tabBadges = new Map<string, number>();
-  /** 現在適用中の着せ替えパッケージ（拡張ごと。setThemeImages のマージ元）。 */
-  #themePackages = new Map<string, Partial<Record<ThemeMode, ThemePackage>>>();
+  /** 拡張着せ替えデータ（本体保持の単一データ）。未読込は null。 */
+  #extensionTheme: ExtensionThemeData | null = null;
+  #extensionThemeLoad: Promise<ExtensionThemeData> | null = null;
 
   constructor(options: HostOptions) {
     this.#backend = options.backend;
@@ -485,7 +508,6 @@ export class ExtensionHost {
     };
     await this.#store.put(record);
     this.#records.set(record.id, record);
-    await this.#dropThemePackageIfUnscoped(record);
     this.#stopOne(record.id);
     this.#resetFailures(record.id);
     if (record.enabled) this.#startOne(record);
@@ -511,10 +533,7 @@ export class ExtensionHost {
         if (key.startsWith(`${id}:`)) this.#tabBadges.delete(key);
       }
       this.#stopOne(id);
-      this.#ui.applyTheme(id, null);
-      this.#themePackages.delete(id);
-      this.#ui.applyThemePackage?.(id, null);
-    this.#ui.applyIcons(id, null);
+      // 拡張着せ替えデータは本体のものなので無効化でも残す。
       this.#ui.applyTabsVisibility(id, {});
       if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
     }
@@ -533,10 +552,8 @@ export class ExtensionHost {
     }
     this.#stopOne(id);
     this.#resetFailures(id);
-    this.#ui.applyTheme(id, null);
-    this.#themePackages.delete(id);
-    this.#ui.applyThemePackage?.(id, null);
-    this.#ui.applyIcons(id, null);
+    // 拡張着せ替えデータは本体のものなので削除でも残す
+    // （解除は clear 操作と設定画面から）。
     this.#ui.applyTabsVisibility(id, {});
     if (this.openPanelId === id) { this.openPanelId = null; this.#ui.closePanel(id); }
     this.#records.delete(id);
@@ -591,7 +608,6 @@ export class ExtensionHost {
     };
     await this.#store.put(record);
     this.#records.set(record.id, record);
-    await this.#dropThemePackageIfUnscoped(record);
     this.#stopOne(record.id);
     this.#resetFailures(record.id);
     if (record.enabled) this.#startOne(record);
@@ -944,126 +960,82 @@ export class ExtensionHost {
         this.#changed();
         return null;
       case "ui.setTheme": {
+        assertExtensionThemeTarget(p);
         const variables = validateThemeVariables(p.variables);
-        await this.#store.kvSet(extId, "__theme", variables);
-        this.#ui.applyTheme(extId, variables);
+        const data = await this.#loadExtensionTheme();
+        data.cssVariables = variables;
+        await this.#saveExtensionTheme(extId);
         return null;
       }
-      case "ui.clearTheme":
-        await this.#store.kvDelete(extId, "__theme");
-        this.#ui.applyTheme(extId, null);
+      case "ui.clearTheme": {
+        assertExtensionThemeTarget(p);
+        const data = await this.#loadExtensionTheme();
+        data.cssVariables = {};
+        await this.#saveExtensionTheme(extId);
         return null;
+      }
       case "ui.applyThemeZip": {
-        if (!this.#ui.applyThemePackage) {
-          throw new Error("theme images are not supported by this host UI");
-        }
-        const modes = themeModesFromParams(p);
+        assertExtensionThemeTarget(p);
         const bytes = await themeZipBytes(p.blob);
         const converted = await convertThemeZip(bytes);
-        const pkg: ThemePackage = {
-          variables: converted.variables,
-          images: converted.images,
-          ...(converted.name ? { name: converted.name } : {}),
-        };
+        const data = await this.#loadExtensionTheme();
+        // ZIP由来部分（色＋画像＋名前）を全置換する。setTheme /
+        // setIcons 分は同じデータの別要素として残す。
         // ZIP自体を保存し、起動時に再変換する（対応表更新に追随）。
-        // variables/images も併せて保存し、再変換失敗時のフォールバックにする。
-        // 対象外モードの保存分は残す。
-        const saved = await this.#savedThemePackages(extId);
-        for (const mode of modes) {
-          saved[mode] = {
-            zip: new Blob([bytes as BlobPart], { type: "application/zip" }),
-            variables: pkg.variables,
-            images: pkg.images,
-            ...(pkg.name ? { name: pkg.name } : {}),
-          };
-        }
-        await this.#store.kvSet(extId, "__themePackage", saved);
-        const packages = { ...(this.#themePackages.get(extId) ?? {}) };
-        for (const mode of modes) packages[mode] = pkg;
-        this.#themePackages.set(extId, packages);
-        this.#ui.applyThemePackage(extId, packages);
+        data.zip = new Blob([bytes as BlobPart], { type: "application/zip" });
+        data.variables = converted.variables;
+        data.images = converted.images;
+        if (converted.name) data.name = converted.name;
+        else delete data.name;
+        await this.#saveExtensionTheme(extId);
         return {
-          name: pkg.name ?? null,
-          slots: Object.keys(pkg.images),
-          variables: Object.keys(pkg.variables).length,
-          modes,
+          name: data.name ?? null,
+          slots: Object.keys(data.images),
+          variables: Object.keys(data.variables).length,
         };
       }
       case "ui.setThemeImages": {
-        if (!this.#ui.applyThemePackage) {
-          throw new Error("theme images are not supported by this host UI");
-        }
-        const modes = themeModesFromParams(p);
+        assertExtensionThemeTarget(p);
         const added = await validateThemeImagesInput(p.images);
-        // 現在のパッケージへマージする（ZIP適用後の部分差し替え可）。
-        // 未読込なら永続化分を先に復元してからマージする。
-        if (!this.#themePackages.has(extId)) {
-          await this.#restoreThemePackage(record);
+        const data = await this.#loadExtensionTheme();
+        const images = { ...data.images, ...added };
+        if (themeImagesTotalBytes(images) > MAX_THEME_IMAGES_TOTAL_BYTES) {
+          throw new Error(
+            `theme images total too large (>${MAX_THEME_IMAGES_TOTAL_BYTES} bytes)`,
+          );
         }
-        const packages = { ...(this.#themePackages.get(extId) ?? {}) };
-        const saved = await this.#savedThemePackages(extId);
-        let slots: string[] = [];
-        for (const mode of modes) {
-          const current = packages[mode];
-          const images = { ...(current?.images ?? {}), ...added };
-          if (themeImagesTotalBytes(images) > MAX_THEME_IMAGES_TOTAL_BYTES) {
-            throw new Error(
-              `theme images total too large (>${MAX_THEME_IMAGES_TOTAL_BYTES} bytes)`,
-            );
-          }
-          const pkg: ThemePackage = {
-            variables: current?.variables ?? {},
-            images,
-            ...(current?.name ? { name: current.name } : {}),
-          };
-          packages[mode] = pkg;
-          slots = Object.keys(pkg.images);
-          // マージ後はZIP再変換と一致しないため、解決済みパッケージを保存する。
-          saved[mode] = {
-            variables: pkg.variables,
-            images: pkg.images,
-            ...(pkg.name ? { name: pkg.name } : {}),
-          };
-        }
-        await this.#store.kvSet(extId, "__themePackage", saved);
-        this.#themePackages.set(extId, packages);
-        this.#ui.applyThemePackage(extId, packages);
-        return { slots, modes };
+        data.images = images;
+        // マージ後はZIP再変換と一致しないため、解決済み結果を保存する。
+        delete data.zip;
+        await this.#saveExtensionTheme(extId);
+        return { slots: Object.keys(data.images) };
       }
       case "ui.clearThemeImages": {
-        // 対象モードのパッケージ（ZIPの色＋画像）を解除する。
-        // mode省略時は全モード。
-        const modes = themeModesFromParams(p);
-        const packages = { ...(this.#themePackages.get(extId) ?? {}) };
-        const saved = await this.#savedThemePackages(extId);
-        for (const mode of modes) {
-          delete packages[mode];
-          delete saved[mode];
-        }
-        if (Object.keys(saved).length) {
-          await this.#store.kvSet(extId, "__themePackage", saved);
-        } else {
-          await this.#store.kvDelete(extId, "__themePackage");
-        }
-        if (Object.keys(packages).length) {
-          this.#themePackages.set(extId, packages);
-          this.#ui.applyThemePackage?.(extId, packages);
-        } else {
-          this.#themePackages.delete(extId);
-          this.#ui.applyThemePackage?.(extId, null);
-        }
+        assertExtensionThemeTarget(p);
+        const data = await this.#loadExtensionTheme();
+        // ZIP由来の色＋画像を解除する（setTheme / setIcons 分は残す）。
+        delete data.zip;
+        delete data.name;
+        data.variables = {};
+        data.images = {};
+        await this.#saveExtensionTheme(extId);
         return null;
       }
       case "ui.setIcons": {
+        assertExtensionThemeTarget(p);
         const icons = validateThemeIcons(p.icons);
-        await this.#store.kvSet(extId, "__icons", icons);
-        this.#ui.applyIcons(extId, icons);
+        const data = await this.#loadExtensionTheme();
+        data.icons = icons;
+        await this.#saveExtensionTheme(extId);
         return null;
       }
-      case "ui.clearIcons":
-        await this.#store.kvDelete(extId, "__icons");
-        this.#ui.applyIcons(extId, null);
+      case "ui.clearIcons": {
+        assertExtensionThemeTarget(p);
+        const data = await this.#loadExtensionTheme();
+        data.icons = {};
+        await this.#saveExtensionTheme(extId);
         return null;
+      }
       case "ui.setTabsVisibility": {
         const visibility = validateTabsVisibility(p.visibility);
         await this.#store.kvSet(extId, "__tabs", visibility);
@@ -1880,33 +1852,42 @@ export class ExtensionHost {
     return current;
   }
 
-  /** Re-apply persisted theme/tabs for enabled extensions (after UI mount). */
+  /** Re-apply persisted UI state (extension theme data + tabs). */
   async restoreUiState(): Promise<void> {
+    await this.#loadExtensionTheme();
     for (const record of this.records()) {
       if (!record.enabled) continue;
       await this.#restoreUiFor(record);
     }
   }
 
-  /** 更新で ui.themeImages が外れたら適用中/保存済みパッケージを破棄する。 */
-  async #dropThemePackageIfUnscoped(record: InstalledExtension): Promise<void> {
-    if (record.manifest.scopes.includes("ui.themeImages")) return;
-    if (!this.#themePackages.has(record.id)
-      && !(await this.#store.kvGet(record.id, "__themePackage"))) return;
-    this.#themePackages.delete(record.id);
-    this.#ui.applyThemePackage?.(record.id, null);
-    await this.#store.kvDelete(record.id, "__themePackage");
+  /** 設定画面表示用: 現在の拡張着せ替えデータの概要。 */
+  extensionThemeInfo(): {
+    name: string | null;
+    updatedBy: string | null;
+    updatedAt: number | null;
+    hasData: boolean;
+  } {
+    const data = this.#extensionTheme;
+    return {
+      name: data?.name ?? null,
+      updatedBy: data?.updatedBy ?? null,
+      updatedAt: data?.updatedAt ?? null,
+      hasData: !!data && !extensionThemeDataIsEmpty(data),
+    };
+  }
+
+  /** 設定画面からの解除（本体データなので拡張の有無によらない）。 */
+  async clearExtensionTheme(): Promise<void> {
+    await this.#loadExtensionTheme();
+    this.#extensionTheme = emptyExtensionThemeData();
+    await this.#store.kvDelete(HOST_KV_ID, EXTENSION_THEME_KV_KEY);
+    this.#ui.applyExtensionTheme(null);
+    this.#changed();
   }
 
   async #restoreUiFor(record: InstalledExtension): Promise<void> {
     try {
-      const theme = await this.#store.kvGet(record.id, "__theme");
-      if (theme && typeof theme === "object") this.#ui.applyTheme(record.id, theme as Record<string, string>);
-      await this.#restoreThemePackage(record);
-      const icons = await this.#store.kvGet(record.id, "__icons");
-      if (icons && typeof icons === "object") {
-        try { this.#ui.applyIcons(record.id, validateThemeIcons(icons)); } catch { /* stale */ }
-      }
       const tabs = await this.#store.kvGet(record.id, "__tabs");
       if (tabs && typeof tabs === "object") this.#ui.applyTabsVisibility(record.id, tabs as Record<string, boolean>);
     } catch (e) {
@@ -1916,31 +1897,138 @@ export class ExtensionHost {
   }
 
   /**
-   * 永続化された着せ替えパッケージを復元して適用する。ZIPがあれば
-   * 再変換し（対応表更新に追随）、失敗時は保存済み解決結果を使う。
-   * スコープが無い拡張の分は適用しない。
+   * 拡張着せ替えデータを本体領域から読む（初回のみ）。無ければ
+   * 旧形式（拡張ごとの __themePackage の extension 分、__theme、
+   * __icons）から移行し、light/dark 分は破棄する。
    */
-  /**
-   * 永続化された着せ替えパッケージ（モード別）を復元して適用する。
-   * ZIPがあれば再変換し（対応表更新に追随）、失敗時は保存済み解決
-   * 結果を使う。旧形式（モードなし単一パッケージ）は全モード扱い。
-   * スコープが無い拡張の分は適用しない。
-   */
-  async #restoreThemePackage(record: InstalledExtension): Promise<void> {
-    if (!record.manifest.scopes.includes("ui.themeImages")) return;
-    const saved = await this.#savedThemePackages(record.id);
-    const packages: Partial<Record<ThemeMode, ThemePackage>> = {};
-    for (const mode of THEME_MODES) {
-      const data = saved[mode];
-      if (!data) continue;
-      const pkg = await this.#resolveSavedThemePackage(record.id, data);
-      if (pkg) packages[mode] = pkg;
+  async #loadExtensionTheme(): Promise<ExtensionThemeData> {
+    if (this.#extensionTheme) return this.#extensionTheme;
+    this.#extensionThemeLoad ??= (async () => {
+      const saved = await this.#store.kvGet(HOST_KV_ID, EXTENSION_THEME_KV_KEY);
+      let data: ExtensionThemeData;
+      if (saved && typeof saved === "object") {
+        data = await this.#resolveSavedExtensionTheme(saved as Record<string, unknown>);
+      } else {
+        data = await this.#migrateExtensionTheme();
+        if (!extensionThemeDataIsEmpty(data)) {
+          await this.#store.kvSet(HOST_KV_ID, EXTENSION_THEME_KV_KEY,
+            serializeExtensionThemeData(data));
+        }
+      }
+      this.#extensionTheme = data;
+      this.#ui.applyExtensionTheme(
+        extensionThemeDataIsEmpty(data) ? null : data);
+      return data;
+    })();
+    try {
+      return await this.#extensionThemeLoad;
+    } catch (e) {
+      this.#extensionThemeLoad = null;
+      throw e;
     }
-    if (!Object.keys(packages).length) return;
-    this.#themePackages.set(record.id, packages);
-    this.#ui.applyThemePackage?.(record.id, packages);
   }
 
+  async #saveExtensionTheme(updatedBy: string): Promise<void> {
+    const data = this.#extensionTheme ?? emptyExtensionThemeData();
+    data.updatedBy = updatedBy;
+    data.updatedAt = Date.now();
+    this.#extensionTheme = data;
+    if (extensionThemeDataIsEmpty(data)) {
+      await this.#store.kvDelete(HOST_KV_ID, EXTENSION_THEME_KV_KEY);
+      this.#ui.applyExtensionTheme(null);
+    } else {
+      await this.#store.kvSet(HOST_KV_ID, EXTENSION_THEME_KV_KEY,
+        serializeExtensionThemeData(data));
+      this.#ui.applyExtensionTheme(data);
+    }
+    this.#changed();
+  }
+
+  async #resolveSavedExtensionTheme(
+    saved: Record<string, unknown>,
+  ): Promise<ExtensionThemeData> {
+    const data = emptyExtensionThemeData();
+    const pkg = await this.#resolveSavedThemePackage(HOST_KV_ID, saved);
+    if (pkg) {
+      data.variables = pkg.variables;
+      data.images = pkg.images;
+      if (pkg.name) data.name = pkg.name;
+      if (saved.zip instanceof Blob) data.zip = saved.zip;
+    }
+    if (saved.cssVariables && typeof saved.cssVariables === "object") {
+      try {
+        data.cssVariables = validateThemeVariables(saved.cssVariables);
+      } catch { /* stale */ }
+    }
+    if (saved.icons && typeof saved.icons === "object"
+      && Object.keys(saved.icons as object).length) {
+      try { data.icons = validateThemeIcons(saved.icons); } catch { /* stale */ }
+    }
+    if (typeof saved.updatedBy === "string") data.updatedBy = saved.updatedBy;
+    if (typeof saved.updatedAt === "number") data.updatedAt = saved.updatedAt;
+    return data;
+  }
+
+  /**
+   * 旧形式からの移行。拡張ごとの保存分のうち extension 分だけを
+   * 本体データへ取り込み、light/dark 分は破棄する。複数拡張分は
+   * 更新順に後勝ち、同梱 theme 拡張を最後（優先）にする。
+   * 移行後は旧キーを消す。
+   */
+  async #migrateExtensionTheme(): Promise<ExtensionThemeData> {
+    const data = emptyExtensionThemeData();
+    const records = [...this.records()].sort((a, b) => {
+      const rank = (r: InstalledExtension) => (r.id === "theme" ? 1 : 0);
+      return rank(a) - rank(b) || a.updatedAt - b.updatedAt;
+    });
+    for (const record of records) {
+      let touched = false;
+      if (record.manifest.scopes.includes("ui.themeImages")) {
+        const saved = await this.#store.kvGet(record.id, "__themePackage");
+        const entry = savedExtensionThemeEntry(saved);
+        if (entry) {
+          const pkg = await this.#resolveSavedThemePackage(record.id, entry);
+          if (pkg) {
+            data.variables = pkg.variables;
+            data.images = pkg.images;
+            if (pkg.name) data.name = pkg.name;
+            else delete data.name;
+            if (entry.zip instanceof Blob) data.zip = entry.zip;
+            else delete data.zip;
+            touched = true;
+          }
+        }
+      }
+      const theme = await this.#store.kvGet(record.id, "__theme");
+      if (theme && typeof theme === "object") {
+        try {
+          data.cssVariables = validateThemeVariables(theme);
+          touched = true;
+        } catch { /* stale */ }
+      }
+      const icons = await this.#store.kvGet(record.id, "__icons");
+      if (icons && typeof icons === "object"
+        && Object.keys(icons as object).length) {
+        try {
+          data.icons = validateThemeIcons(icons);
+          touched = true;
+        } catch { /* stale */ }
+      }
+      if (touched) {
+        data.updatedBy = record.id;
+        data.updatedAt = record.updatedAt;
+      }
+      await this.#store.kvDelete(record.id, "__themePackage");
+      await this.#store.kvDelete(record.id, "__theme");
+      await this.#store.kvDelete(record.id, "__icons");
+    }
+    return data;
+  }
+
+  /**
+   * 永続化されたパッケージを解決する。ZIPがあれば再変換し
+   * （対応表更新に追随）、失敗時は保存済み解決結果を使う。
+   */
   async #resolveSavedThemePackage(
     extId: string,
     data: Record<string, unknown>,
@@ -1977,32 +2065,6 @@ export class ExtensionHost {
         ? { name: data.name.slice(0, 100) }
         : {}),
     };
-  }
-
-  /**
-   * 保存済み着せ替えをモード別形式で読む。旧形式（{zip,variables,
-   * images,name} の単一パッケージ）は両モードに同じものを割り当てる。
-   */
-  async #savedThemePackages(
-    extId: string,
-  ): Promise<Partial<Record<ThemeMode, Record<string, unknown>>>> {
-    const saved = await this.#store.kvGet(extId, "__themePackage");
-    if (!saved || typeof saved !== "object") return {};
-    const data = saved as Record<string, unknown>;
-    const out: Partial<Record<ThemeMode, Record<string, unknown>>> = {};
-    let hasMode = false;
-    for (const mode of THEME_MODES) {
-      const entry = data[mode];
-      if (entry && typeof entry === "object") {
-        out[mode] = entry as Record<string, unknown>;
-        hasMode = true;
-      }
-    }
-    if (hasMode) return out;
-    if ("zip" in data || "variables" in data || "images" in data) {
-      return { light: data, dark: data, extension: data };
-    }
-    return {};
   }
 
 }
@@ -2060,16 +2122,55 @@ export function validateThemeVariables(value: unknown): Record<string, string> {
 }
 
 /**
- * ui.applyThemeZip / ui.setThemeImages / ui.clearThemeImages の
- * mode オプション。省略時は両モード（従来動作）。
+ * 着せ替え操作の対象は拡張着せ替えデータのみ。旧APIの
+ * {mode:"light"|"dark"} は書き換え不能な標準/ブラックを指すため
+ * エラーにする（黙って無視しない）。省略と "extension" は受理。
  */
-export function themeModesFromParams(
-  p: Record<string, unknown>,
-): ThemeMode[] {
+export function assertExtensionThemeTarget(p: Record<string, unknown>): void {
   const mode = p.mode;
-  if (mode === undefined || mode === null) return [...THEME_MODES];
-  if (mode === "light" || mode === "dark" || mode === "extension") return [mode];
-  throw new Error(`invalid theme mode: ${String(mode)} (expected "light", "dark" or "extension")`);
+  if (mode === undefined || mode === null || mode === "extension") return;
+  if (mode === "light" || mode === "dark") {
+    throw new Error(
+      `theme mode "${mode}" is read-only (light=standard, dark=black); ` +
+      "extension theme operations only target the extension theme data",
+    );
+  }
+  throw new Error(`invalid theme mode: ${String(mode)} (expected "extension")`);
+}
+
+/** 拡張着せ替えデータの永続化形式（ZIP再変換用にZIP自体も含む）。 */
+export function serializeExtensionThemeData(
+  data: ExtensionThemeData,
+): Record<string, unknown> {
+  return {
+    ...(data.zip ? { zip: data.zip } : {}),
+    ...(data.name ? { name: data.name } : {}),
+    variables: data.variables,
+    images: data.images,
+    cssVariables: data.cssVariables,
+    icons: data.icons,
+    ...(data.updatedBy ? { updatedBy: data.updatedBy } : {}),
+    ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
+  };
+}
+
+/**
+ * 旧形式の保存済み着せ替えから extension 分を取り出す。
+ * モード別形式は extension のみ、旧単一パッケージ形式はそのまま
+ * （当時は拡張着せ替えそのものだったため）。light/dark は破棄。
+ */
+export function savedExtensionThemeEntry(
+  saved: unknown,
+): Record<string, unknown> | null {
+  if (!saved || typeof saved !== "object") return null;
+  const data = saved as Record<string, unknown>;
+  const entry = data.extension;
+  if (entry && typeof entry === "object") {
+    return entry as Record<string, unknown>;
+  }
+  if ("light" in data || "dark" in data) return null;
+  if ("zip" in data || "variables" in data || "images" in data) return data;
+  return null;
 }
 
 /** ui.applyThemeZip の入力（Blob / ArrayBuffer / Uint8Array）を bytes 化。 */

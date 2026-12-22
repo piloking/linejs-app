@@ -62,8 +62,7 @@ function fakeUi(): HostUi & { toasts: string[]; themes: unknown[]; icons: unknow
     confirm: async () => ui.confirms,
     openPanel: vi.fn(),
     closePanel: vi.fn(),
-    applyTheme: (_id: string, vars: unknown) => { ui.themes.push(vars); },
-    applyIcons: (_id: string, icons: unknown) => { ui.icons.push(icons); },
+    applyExtensionTheme: (data: unknown) => { ui.themes.push(data); },
     applyTabsVisibility: (_id: string, vis: unknown) => { ui.tabs.push(vis); },
     clipboardWriteText: vi.fn(async () => {}),
     clipboardWriteImage: vi.fn(async () => {}),
@@ -558,7 +557,8 @@ describe("extension host", () => {
     const { files } = await host.inspectZip(extZip(manifest));
     await host.install(files);
     await host.callApi("test-ext", "ui.setTheme", { variables: { "--green": "#123456" } });
-    expect(ui.themes.at(-1)).toEqual({ "--green": "#123456" });
+    expect((ui.themes.at(-1) as { cssVariables: unknown }).cssVariables)
+      .toEqual({ "--green": "#123456" });
     await expect(host.callApi("test-ext", "ui.setTheme", { variables: { "--x": "url(evil)" } }))
       .rejects.toThrow(/unsafe/);
     await expect(host.callApi("test-ext", "ui.setTheme", { variables: { color: "red" } }))
@@ -569,7 +569,8 @@ describe("extension host", () => {
       .rejects.toThrow(/protected tab/);
     const png = "data:image/png;base64,iVBORw0KGgo=";
     await host.callApi("test-ext", "ui.setIcons", { icons: { chats: { off: png, on: png } } });
-    expect(ui.icons.at(-1)).toEqual({ chats: { off: png, on: png } });
+    expect((ui.themes.at(-1) as { icons: unknown }).icons)
+      .toEqual({ chats: { off: png, on: png } });
     await expect(host.callApi("test-ext", "ui.setIcons", { icons: { nope: { off: png } } }))
       .rejects.toThrow(/unknown icon slot/);
     await expect(host.callApi("test-ext", "ui.setIcons", { icons: { chats: { off: "https://x/y.png" } } }))
@@ -577,7 +578,8 @@ describe("extension host", () => {
     await expect(host.callApi("test-ext", "ui.setIcons", { icons: { chats: { off: "data:image/svg+xml;base64,PHN2Zz4=" } } }))
       .rejects.toThrow(/data:image/);
     await host.callApi("test-ext", "ui.clearIcons", {});
-    expect(ui.icons.at(-1)).toBeNull();
+    // cssVariables 分が残るためデータ自体は消えず、icons だけ空になる。
+    expect((ui.themes.at(-1) as { icons: unknown }).icons).toEqual({});
   });
 
   it("network scope enforces host allowlist", async () => {

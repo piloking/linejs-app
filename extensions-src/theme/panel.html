@@ -3,12 +3,9 @@
 <head><meta charset="utf-8"><link rel="stylesheet" href="panel.css"></head>
 <body>
   <h1>着せ替え</h1>
-  <p class="muted">ローカルテーマ（色プリセット・テーマZIP）と、LINE STOREの着せ替えダウンロードに対応しています。テーマZIPはライト用（標準着せ替え）／ダーク用（ブラック着せ替え）／拡張用（ユーザー拡張着せ替え）の3スロットにそれぞれ設定できます。</p>
-  <section class="mode-slot" id="slot-light">
-    <h2>ライト用テーマ（標準着せ替え）</h2>
-    <h3>キャッシュから適用</h3>
-    <p class="muted">github.ioのキャッシュからhttpsで取得します（ブックマークレット形態でもmixed contentなし）。</p>
-    <button id="cache-basic">標準（基本）を適用</button>
+  <p class="muted">ここでの操作はすべて「拡張着せ替え」のデータに対するものです。設定で「拡張着せ替え」を選んだときに表示され、未設定の部分は標準着せ替えで埋まります。ライトモード（標準着せ替え）とダークモード（ブラック着せ替え）はここからは変更できません。</p>
+  <section class="theme-slot">
+    <h2>拡張着せ替え</h2>
     <h3>LINE STOREからインストール</h3>
     <p class="muted">LINE STOREの着せ替え商品URLを貼り付けてダウンロード・適用します。</p>
     <input type="url" id="store-url" placeholder="https://store.line.me/themeshop/product/&lt;productId&gt;/ja">
@@ -19,35 +16,6 @@
     <input type="file" id="zip" accept=".zip,application/zip">
     <button id="zip-clear">テーマZIPを解除</button>
     <p class="muted" id="zip-status"></p>
-  </section>
-  <section class="mode-slot" id="slot-dark">
-    <h2>ダーク用テーマ（ブラック着せ替え）</h2>
-    <h3>キャッシュから適用</h3>
-    <p class="muted">github.ioのキャッシュからhttpsで取得します（ブックマークレット形態でもmixed contentなし）。</p>
-    <button id="cache-black">ブラックを適用</button>
-    <h3>LINE STOREからインストール</h3>
-    <p class="muted">LINE STOREの着せ替え商品URLを貼り付けてダウンロード・適用します。</p>
-    <input type="url" id="store-url-dark" placeholder="https://store.line.me/themeshop/product/&lt;productId&gt;/ja">
-    <button id="store-install-dark">ダウンロードして適用</button>
-    <p class="muted" id="store-status-dark"></p>
-    <h3>テーマZIP</h3>
-    <p class="muted">公式テーマZIP（theme.json + images/）を選択して適用します。</p>
-    <input type="file" id="zip-dark" accept=".zip,application/zip">
-    <button id="zip-clear-dark">テーマZIPを解除</button>
-    <p class="muted" id="zip-status-dark"></p>
-  </section>
-  <section class="mode-slot" id="slot-ext">
-    <h2>拡張用テーマ（ユーザー拡張着せ替え）</h2>
-    <h3>LINE STOREからインストール</h3>
-    <p class="muted">LINE STOREの着せ替え商品URLを貼り付けてダウンロード・適用します。</p>
-    <input type="url" id="store-url-ext" placeholder="https://store.line.me/themeshop/product/&lt;productId&gt;/ja">
-    <button id="store-install-ext">ダウンロードして適用</button>
-    <p class="muted" id="store-status-ext"></p>
-    <h3>テーマZIP</h3>
-    <p class="muted">公式テーマZIP（theme.json + images/）を選択して適用します。</p>
-    <input type="file" id="zip-ext" accept=".zip,application/zip">
-    <button id="zip-clear-ext">テーマZIPを解除</button>
-    <p class="muted" id="zip-status-ext"></p>
   </section>
   <h2>色プリセット</h2>
   <button id="random">ランダム適用</button>

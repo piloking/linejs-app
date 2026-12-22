@@ -66,21 +66,29 @@ async function check(): Promise<void> {
   void value?.a;
   const ok: boolean = await lineext.ui.confirm({ title: "t" });
   void ok;
+  // 着せ替えAPIの操作対象は本体保持の拡張着せ替えデータのみ。
+  // setTheme / setIcons は拡張着せ替え表示中のみ有効。
   await lineext.ui.setTheme({ "--green": "#06c755" });
+  await lineext.ui.setIcons({ chats: { off: "data:image/png;base64,AA==" } });
+  await lineext.ui.clearIcons();
   const applied = await lineext.ui.applyThemeZip(
     new Blob([], { type: "application/zip" }),
-    { mode: "dark" },
+    { mode: "extension" },
   );
   void applied.name;
   void applied.slots;
   void applied.variables;
+  // @ts-expect-error 戻り値に modes はない
+  void applied.modes;
+  // @ts-expect-error mode は "extension" のみ（"light" / "dark" は実行時もエラー）
+  void lineext.ui.applyThemeZip(new Blob([]), { mode: "light" });
   const slot: LineExt.ThemeImageSlot = "bubble-own";
   const merged = await lineext.ui.setThemeImages({
     [slot]: new Blob([], { type: "image/png" }),
     "room-bg": new Blob([], { type: "image/png" }),
   });
   void merged.slots;
-  await lineext.ui.clearThemeImages({ mode: "extension" });
+  await lineext.ui.clearThemeImages();
   await lineext.ui.clearTheme();
   const res = await lineext.network.fetch("https://example.com/");
   void res.bodyText;

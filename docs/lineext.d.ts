@@ -598,56 +598,69 @@ declare namespace LineExt {
       /** ui.panel scope. */
       openPanel(): Promise<null>;
       closePanel(): Promise<null>;
-      /** ui.theme; CSS variables applied to the app root. Not on the web. */
+      /**
+       * ui.theme. Replace the CSS variables of the extension theme
+       * data (a single host-held record that extensions operate on;
+       * not per-extension, and it survives disable/uninstall).
+       * Effective only while the extension theme is displayed:
+       * light (standard theme) and dark (black theme) are
+       * host-owned and never affected. Not on the web.
+       */
       setTheme(variables: Record<string, string>): Promise<null>;
       clearTheme(): Promise<null>;
       /**
        * ui.themeImages. Apply an official theme ZIP (theme.json +
-       * images/); the host converts and applies its colors and PNG
-       * images as this extension's theme package and persists it
-       * across restarts (replacing any previous package for the
-       * target mode). ZIP up to 5MB / 512 files; unsupported
-       * theme.json keys are ignored. Resolves the theme name (null
-       * when unnamed), the applied image slots, the number of
-       * color variables, and the target modes.
+       * images/) to the extension theme data: the host converts
+       * it and fully replaces the ZIP-derived colors and PNG
+       * images of that single host-held record, persisting it
+       * across restarts (it also survives disable/uninstall;
+       * multiple extensions operating on it are last-wins).
+       * ZIP up to 5MB / 512 files; unsupported theme.json keys
+       * are ignored. Resolves the theme name (null when unnamed),
+       * the applied image slots, and the number of color
+       * variables.
        *
-       * options.mode selects the display mode the package
-       * belongs to; omitted applies to all modes. The app
-       * setting has three states and simply switches which
-       * package is applied: "light" (standard theme), "dark"
-       * (black theme), and "extension" (user extension theme).
-       * A mode with no package falls back to the built-in
-       * light/dark colors.
+       * There is no mode selection: the only target is the
+       * extension theme data. For compatibility options.mode
+       * accepts only "extension" (or omission); "light" / "dark"
+       * are rejected with an error at runtime, because light
+       * (standard theme) and dark (black theme) are host-owned
+       * and cannot be rewritten by extensions. Display follows
+       * the app setting's three states; while the extension
+       * theme is displayed, anything the extension theme data
+       * does not set falls back to the standard theme.
        */
       applyThemeZip(
         blob: Blob,
-        options?: { mode?: "light" | "dark" | "extension" },
+        options?: { mode?: "extension" },
       ): Promise<{
         name: string | null;
         slots: string[];
         variables: number;
-        modes: ("light" | "dark" | "extension")[];
       }>;
       /**
-       * ui.themeImages. Merge theme images into the current theme
-       * package per slot (ThemeImageSlot name -> PNG Blob; PNG
-       * only, 2MB per image / 8MB total). Persisted per extension
-       * across restarts. options.mode as in applyThemeZip.
-       * Resolves all slots in the package and the target modes.
+       * ui.themeImages. Merge theme images into the extension
+       * theme data per slot (ThemeImageSlot name -> PNG Blob;
+       * PNG only, 2MB per image / 8MB total). Persisted across
+       * restarts. options.mode as in applyThemeZip (only
+       * "extension" or omission; "light" / "dark" error).
+       * Resolves all slots in the extension theme data.
        */
       setThemeImages(
         images: Record<string, Blob>,
-        options?: { mode?: "light" | "dark" | "extension" },
-      ): Promise<{ slots: string[]; modes: ("light" | "dark" | "extension")[] }>;
+        options?: { mode?: "extension" },
+      ): Promise<{ slots: string[] }>;
       /**
-       * ui.themeImages. Remove this extension's theme package
-       * (ZIP colors and images) for options.mode, or all modes
-       * when omitted.
+       * ui.themeImages. Remove the ZIP-derived colors and images
+       * from the extension theme data (setTheme variables and
+       * setIcons icons are separate; clear them with clearTheme /
+       * clearIcons). options.mode as in applyThemeZip (only
+       * "extension" or omission; "light" / "dark" error).
        */
       clearThemeImages(
-        options?: { mode?: "light" | "dark" | "extension" },
+        options?: { mode?: "extension" },
       ): Promise<null>;
-      /** ui.theme; replace nav icons. Values are data:image/(png|jpeg|gif|webp);base64 URLs (<=512KB each, <=2MB total). `on` is the active-tab image (defaults to `off`). Persisted; cleared on disable/uninstall. */
+      /** ui.theme; replace the nav icons of the extension theme data. Values are data:image/(png|jpeg|gif|webp);base64 URLs (<=512KB each, <=2MB total). `on` is the active-tab image (defaults to `off`). Effective only while the extension theme is displayed (light/dark are never affected). Persisted in the host-held extension theme data; survives disable/uninstall. */
       setIcons(icons: Partial<Record<"friends" | "chats" | "squares" | "addFriend" | "settings", { off: string; on?: string }>>): Promise<null>;
       clearIcons(): Promise<null>;
       /** ui.tabs scope. */

@@ -411,6 +411,21 @@ export function convertThemeJson(
 }
 
 /**
+ * theme.json をパースする。旧テーマ（基本着せ替え等）は
+ * {normal:"..."} のようにキーが引用符なしのJSオブジェクト形式で
+ * 配布されるため、厳密JSONで失敗したら無引用キーを補って再試行する。
+ */
+export function parseThemeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return JSON.parse(
+      text.replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:/g, '$1"$2":'),
+    );
+  }
+}
+
+/**
  * テーマZIP（bytes）を変換する。theme.json はルート、無ければ
  * 1階層下の単一ディレクトリ内を探す。画像は theme.json と同じ
  * 階層の images/ 配下（convertThemeJson が両形式を探すため、
@@ -429,7 +444,7 @@ export async function convertThemeZip(zipBytes: Uint8Array): Promise<ConvertedTh
   }
   let json: unknown;
   try {
-    json = JSON.parse(new TextDecoder().decode(files[`${prefix}theme.json`]));
+    json = parseThemeJson(new TextDecoder().decode(files[`${prefix}theme.json`]));
   } catch {
     throw new Error("theme.json is not valid JSON");
   }

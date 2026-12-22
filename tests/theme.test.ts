@@ -3,7 +3,12 @@
 // フィクスチャは実テーマZIPの theme.json 抜粋（色・画像名のみ）。
 import { describe, expect, it, vi } from "vitest";
 import type { LineBackend } from "../src/backend/types";
-import { ExtensionHost, type HostUi, type ThemeMode, type ThemePackage } from "../src/extensions/host";
+import {
+  ExtensionHost,
+  HOST_KV_ID,
+  type ExtensionThemeData,
+  type HostUi,
+} from "../src/extensions/host";
 import { MemoryExtensionStore } from "../src/extensions/store";
 import type { GuestTransport } from "../src/extensions/types";
 import { createZip } from "../src/extensions/zip";
@@ -16,6 +21,7 @@ import {
   convertThemeJson,
   convertThemeZip,
   flattenThemeJson,
+  parseThemeJson,
   slotCssVars,
   validateThemeImagesInput,
 } from "../src/theme/convert";
@@ -249,17 +255,15 @@ describe("theme convert", () => {
 
 // ------------------------------------------------------------- host API --
 
-function fakeUi(): HostUi & { packages: (Partial<Record<ThemeMode, ThemePackage>> | null)[] } {
+function fakeUi(): HostUi & { themes: (ExtensionThemeData | null)[] } {
   const ui = {
-    packages: [] as (Partial<Record<ThemeMode, ThemePackage>> | null)[],
+    themes: [] as (ExtensionThemeData | null)[],
     toast: vi.fn(),
     confirm: async () => true,
     openPanel: vi.fn(),
     closePanel: vi.fn(),
-    applyTheme: vi.fn(),
-    applyIcons: vi.fn(),
-    applyThemePackage: (_id: string, packages: Partial<Record<ThemeMode, ThemePackage>> | null) => {
-      ui.packages.push(packages);
+    applyExtensionTheme: (data: ExtensionThemeData | null) => {
+      ui.themes.push(data);
     },
     applyTabsVisibility: vi.fn(),
     clipboardWriteText: vi.fn(async () => {}),
@@ -306,30 +310,95 @@ const themeZipBlob = () => new Blob(
   { type: "application/zip" },
 );
 
+describe("parseThemeJson", () => {
+  it("accepts legacy unquoted keys (basic theme)", () => {
+    const parsed = parseThemeJson(
+      '{"chathistory.balloon.send":{"background.image":{normal:"a.9.png",pressed:"b.9.png"}}}',
+    ) as Record<string, Record<string, Record<string, string>>>;
+    expect(parsed["chathistory.balloon.send"]["background.image"].normal)
+      .toBe("a.9.png");
+  });
+});
+
 describe("theme extension API", () => {
   it("applyThemeZip / setThemeImages merge / clearThemeImages", async () => {
     const { host, ui } = await makeHost();
     await installThemeExt(host);
     const result = await host.callApi("theme-ext", "ui.applyThemeZip", {
       blob: themeZipBlob(),
-    }) as { name: string; slots: string[] };
+    }) as { name: string; slots: string[]; modes?: unknown };
     expect(result.name).toBe("FixtureTheme");
     expect(result.slots).toContain("bubble-own");
-    expect(ui.packages.at(-1)?.light?.variables["--bubble-own"]).toBe("#fadf96");
-    expect(ui.packages.at(-1)?.dark?.variables["--bubble-own"]).toBe("#fadf96");
-    expect(ui.packages.at(-1)?.extension?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(result.modes).toBeUndefined();
+    expect(ui.themes.at(-1)?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(host.extensionThemeInfo()).toMatchObject({
+      name: "FixtureTheme", hasData: true, updatedBy: "theme-ext",
+    });
 
     // 部分差し替えはマージされ、ZIPの色・他スロットは残る。
     await host.callApi("theme-ext", "ui.setThemeImages", {
       images: { "room-bg": pngBlob() },
     });
-    const merged = ui.packages.at(-1)!.light!;
+    const merged = ui.themes.at(-1)!;
     expect(merged.variables["--bubble-own"]).toBe("#fadf96");
     expect(merged.images["bubble-own"]).toBeDefined();
     expect(merged.images["room-bg"]).toBeDefined();
 
     await host.callApi("theme-ext", "ui.clearThemeImages", {});
-    expect(ui.packages.at(-1)).toBeNull();
+    expect(ui.themes.at(-1)).toBeNull();
+    expect(host.extensionThemeInfo().hasData).toBe(false);
+  });
+
+  it("light/dark mode targets are read-only errors; extension is accepted", async () => {
+    const { host, ui } = await makeHost();
+    await installThemeExt(host, ["ui.themeImages", "ui.theme"]);
+    for (const mode of ["light", "dark"]) {
+      await expect(host.callApi("theme-ext", "ui.applyThemeZip", {
+        blob: themeZipBlob(), mode,
+      })).rejects.toThrow(/read-only/);
+      await expect(host.callApi("theme-ext", "ui.setThemeImages", {
+        images: { "room-bg": pngBlob() }, mode,
+      })).rejects.toThrow(/read-only/);
+      await expect(host.callApi("theme-ext", "ui.clearThemeImages", { mode }))
+        .rejects.toThrow(/read-only/);
+      await expect(host.callApi("theme-ext", "ui.setTheme", {
+        variables: { "--green": "#123456" }, mode,
+      })).rejects.toThrow(/read-only/);
+      await expect(host.callApi("theme-ext", "ui.setIcons", {
+        icons: { chats: { off: "data:image/png;base64,iVBORw0KGgo=" } }, mode,
+      })).rejects.toThrow(/read-only/);
+    }
+    await expect(host.callApi("theme-ext", "ui.applyThemeZip", {
+      blob: themeZipBlob(), mode: "sepia",
+    })).rejects.toThrow(/invalid theme mode/);
+    // 旧 {mode:"extension"} は受理される。
+    await host.callApi("theme-ext", "ui.applyThemeZip", {
+      blob: themeZipBlob(), mode: "extension",
+    });
+    expect(ui.themes.at(-1)?.variables["--bubble-own"]).toBe("#fadf96");
+  });
+
+  it("setTheme/setIcons live in the same host-held data", async () => {
+    const { host, ui } = await makeHost();
+    await installThemeExt(host, ["ui.themeImages", "ui.theme"]);
+    await host.callApi("theme-ext", "ui.applyThemeZip", { blob: themeZipBlob() });
+    await host.callApi("theme-ext", "ui.setTheme", {
+      variables: { "--green": "#123456" },
+    });
+    const png = "data:image/png;base64,iVBORw0KGgo=";
+    await host.callApi("theme-ext", "ui.setIcons", {
+      icons: { chats: { off: png } },
+    });
+    expect(ui.themes.at(-1)?.cssVariables).toEqual({ "--green": "#123456" });
+    expect(ui.themes.at(-1)?.icons).toEqual({ chats: { off: png } });
+    // ZIP由来分を解除しても setTheme/setIcons 分は残る。
+    await host.callApi("theme-ext", "ui.clearThemeImages", {});
+    expect(ui.themes.at(-1)?.variables).toEqual({});
+    expect(ui.themes.at(-1)?.cssVariables).toEqual({ "--green": "#123456" });
+    expect(ui.themes.at(-1)?.icons).toEqual({ chats: { off: png } });
+    await host.callApi("theme-ext", "ui.clearTheme", {});
+    await host.callApi("theme-ext", "ui.clearIcons", {});
+    expect(ui.themes.at(-1)).toBeNull();
   });
 
   it("requires ui.themeImages scope and valid PNG", async () => {
@@ -347,65 +416,58 @@ describe("theme extension API", () => {
       .rejects.toThrow(/not a zip|theme\.json/);
   });
 
-  it("persists zip and re-applies on restart; disable clears, enable restores", async () => {
+  it("data is host-held: disable/uninstall keep it, restart restores, settings clear removes", async () => {
     const store = new MemoryExtensionStore();
     const { host, ui } = await makeHost(store);
     await installThemeExt(host);
     await host.callApi("theme-ext", "ui.applyThemeZip", { blob: themeZipBlob() });
+    const applied = ui.themes.length;
 
     await host.setEnabled("theme-ext", false);
-    expect(ui.packages.at(-1)).toBeNull();
     await host.setEnabled("theme-ext", true);
-    expect(ui.packages.at(-1)?.light?.variables["--bubble-own"]).toBe("#fadf96");
-    expect(ui.packages.at(-1)?.dark?.variables["--bubble-own"]).toBe("#fadf96");
-    expect(ui.packages.at(-1)?.extension?.variables["--bubble-own"]).toBe("#fadf96");
+    // 無効化/有効化でデータは消えも再適用もされない（本体保持）。
+    expect(ui.themes.length).toBe(applied);
+    expect(host.extensionThemeInfo().hasData).toBe(true);
 
     const { host: host2, ui: ui2 } = await makeHost(store);
     await host2.restoreUiState();
-    expect(ui2.packages.at(-1)?.light?.variables["--bubble-own"]).toBe("#fadf96");
-    expect(ui2.packages.at(-1)?.light?.images["nav-friends"]).toBeDefined();
+    expect(ui2.themes.at(-1)?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(ui2.themes.at(-1)?.images["nav-friends"]).toBeDefined();
 
     await host2.uninstall("theme-ext");
-    expect(ui2.packages.at(-1)).toBeNull();
-    expect(await store.kvGet("theme-ext", "__themePackage")).toBeUndefined();
+    expect(host2.extensionThemeInfo().hasData).toBe(true);
+    expect(await store.kvGet(HOST_KV_ID, "__extensionTheme")).toBeDefined();
+
+    await host2.clearExtensionTheme();
+    expect(ui2.themes.at(-1)).toBeNull();
+    expect(await store.kvGet(HOST_KV_ID, "__extensionTheme")).toBeUndefined();
   });
 
-  it("keeps light/dark/extension packages separate; clear is per-mode", async () => {
+  it("migrates only the extension part of legacy per-extension data", async () => {
     const store = new MemoryExtensionStore();
     const { host, ui } = await makeHost(store);
-    await installThemeExt(host);
-    const dark = await host.callApi("theme-ext", "ui.applyThemeZip", {
-      blob: themeZipBlob(), mode: "dark",
-    }) as { modes: string[] };
-    expect(dark.modes).toEqual(["dark"]);
-    expect(ui.packages.at(-1)?.dark?.variables["--bubble-own"]).toBe("#fadf96");
-    expect(ui.packages.at(-1)?.light).toBeUndefined();
-    expect(ui.packages.at(-1)?.extension).toBeUndefined();
-
-    await host.callApi("theme-ext", "ui.setThemeImages", {
-      images: { "room-bg": pngBlob() }, mode: "extension",
+    await installThemeExt(host, ["ui.themeImages", "ui.theme"]);
+    await store.kvSet("theme-ext", "__themePackage", {
+      light: { variables: { "--bubble-own": "#111111" }, images: {}, name: "Light" },
+      dark: { variables: { "--bubble-own": "#222222" }, images: {}, name: "Dark" },
+      extension: { variables: { "--bubble-own": "#333333" }, images: {}, name: "Ext" },
     });
-    expect(ui.packages.at(-1)?.extension?.images["room-bg"]).toBeDefined();
-    expect(ui.packages.at(-1)?.extension?.variables["--bubble-own"]).toBeUndefined();
-    // dark package untouched by extension merge
-    expect(ui.packages.at(-1)?.dark?.variables["--bubble-own"]).toBe("#fadf96");
-
-    await host.callApi("theme-ext", "ui.clearThemeImages", { mode: "dark" });
-    expect(ui.packages.at(-1)?.dark).toBeUndefined();
-    expect(ui.packages.at(-1)?.extension?.images["room-bg"]).toBeDefined();
-
-    await expect(host.callApi("theme-ext", "ui.applyThemeZip", {
-      blob: themeZipBlob(), mode: "sepia",
-    })).rejects.toThrow(/invalid theme mode/);
-
-    // persisted per-mode packages restore on restart
-    const { host: host2, ui: ui2 } = await makeHost(store);
-    await host2.restoreUiState();
-    expect(ui2.packages.at(-1)?.dark).toBeUndefined();
-    expect(ui2.packages.at(-1)?.extension?.images["room-bg"]).toBeDefined();
+    await store.kvSet("theme-ext", "__theme", { "--green": "#123456" });
+    const png = "data:image/png;base64,iVBORw0KGgo=";
+    await store.kvSet("theme-ext", "__icons", { chats: { off: png } });
+    await host.restoreUiState();
+    expect(ui.themes.at(-1)?.name).toBe("Ext");
+    expect(ui.themes.at(-1)?.variables["--bubble-own"]).toBe("#333333");
+    expect(ui.themes.at(-1)?.cssVariables).toEqual({ "--green": "#123456" });
+    expect(ui.themes.at(-1)?.icons).toEqual({ chats: { off: png } });
+    // 旧キーは移行後に消え、本体領域へ保存される。
+    expect(await store.kvGet("theme-ext", "__themePackage")).toBeUndefined();
+    expect(await store.kvGet("theme-ext", "__theme")).toBeUndefined();
+    expect(await store.kvGet("theme-ext", "__icons")).toBeUndefined();
+    expect(await store.kvGet(HOST_KV_ID, "__extensionTheme")).toBeDefined();
   });
 
-  it("migrates legacy single package to all modes", async () => {
+  it("migrates legacy single package as extension theme data", async () => {
     const store = new MemoryExtensionStore();
     const { host, ui } = await makeHost(store);
     await installThemeExt(host);
@@ -413,14 +475,7 @@ describe("theme extension API", () => {
       variables: { "--bubble-own": "#123456" }, images: {}, name: "Legacy",
     });
     await host.restoreUiState();
-    expect(ui.packages.at(-1)?.light?.variables["--bubble-own"]).toBe("#123456");
-    expect(ui.packages.at(-1)?.dark?.variables["--bubble-own"]).toBe("#123456");
-    expect(ui.packages.at(-1)?.extension?.variables["--bubble-own"]).toBe("#123456");
-    // clearing one mode keeps the others, persisted in new format
-    await host.callApi("theme-ext", "ui.clearThemeImages", { mode: "extension" });
-    const saved = await store.kvGet("theme-ext", "__themePackage") as Record<string, unknown>;
-    expect(saved.light).toBeDefined();
-    expect(saved.dark).toBeDefined();
-    expect(saved.extension).toBeUndefined();
+    expect(ui.themes.at(-1)?.name).toBe("Legacy");
+    expect(ui.themes.at(-1)?.variables["--bubble-own"]).toBe("#123456");
   });
 });

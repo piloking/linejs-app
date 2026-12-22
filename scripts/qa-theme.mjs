@@ -1,7 +1,8 @@
 // Theme ZIP QA: install bundled theme extension on MockBackend,
-// apply a real distributed theme ZIP through its panel file input,
-// check CSS variables / image slots / bubble image mode, reload
-// (persistence), then clear. Usage: node scripts/qa-theme.mjs [zip]
+// apply a real distributed theme ZIP through its panel file input
+// in extension theme mode, check CSS variables / image slots /
+// bubble image mode, reload (persistence), then clear (falls back
+// to the standard theme). Usage: node scripts/qa-theme.mjs [zip]
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -39,8 +40,16 @@ const check = (name, ok, detail = "") => {
 const { browser, page } = await launchQaBrowser({ viewport: { width: 1400, height: 900 } });
 const pageErrors = [];
 page.on("pageerror", (e) => pageErrors.push(String(e)));
+for (const name of ["theme-basic.js", "theme-black.js"]) {
+  const body = await readFile(new URL(`../themes/${name}`, import.meta.url), "utf8");
+  await page.route(`https://piloking.github.io/linejs-app/${name}`, (route) =>
+    route.fulfill({ status: 200, contentType: "text/javascript", body }));
+}
 await page.addInitScript((base) => {
   if (window.top !== window) return;
+  try {
+    localStorage.setItem("linejs-app:ui", JSON.stringify({ theme: "extension" }));
+  } catch { /* ignore */ }
   try {
     Object.defineProperty(window, "chrome", {
       configurable: true,
@@ -150,9 +159,12 @@ try {
   const frame2 = page.frameLocator('.ext-panel[data-ext-id="theme"] iframe');
   await frame2.locator("button", { hasText: "テーマZIPを解除" }).click();
   await page.waitForFunction(
-    () => !document.documentElement.getAttribute("data-theme-images"),
+    () => window.__lineextHost?.extensionThemeInfo().hasData === false,
     null, { timeout: 10000 });
-  check("theme cleared", true);
+  await sleep(500);
+  // clear後は標準着せ替えへフォールバック（スロットは標準のもの）。
+  check("theme cleared, standard fallback shown",
+    (await themeState()).slots.includes("bubble-own"));
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (e) {
   check("fatal", false, e instanceof Error ? e.message : String(e));

@@ -45,7 +45,7 @@ function fakeUi() {
     }),
     openPanel: vi.fn(),
     closePanel: vi.fn(),
-    applyTheme: vi.fn(),
+    applyExtensionTheme: vi.fn(),
     applyTabsVisibility: vi.fn(),
     clipboardWriteText: vi.fn(async () => {}),
     clipboardWriteImage: vi.fn(async () => {}),

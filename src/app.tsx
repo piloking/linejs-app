@@ -41,9 +41,16 @@ import {
   type ProfileModalUser,
 } from "./ui/components";
 import { errText, tt } from "./ui/format";
-import { ExtensionHost, type LiffApprovalInput, type ThemeMode, type ThemePackage } from "./extensions/host";
+import {
+  ExtensionHost,
+  HOST_KV_ID,
+  type ExtensionThemeData,
+  type LiffApprovalInput,
+  type ThemePackage,
+} from "./extensions/host";
 import {
   THEME_IMAGE_SLOTS,
+  convertThemeZip,
   sliceVariablesForSlots,
   slotCssVars,
   type ThemeImageSlot,
@@ -52,7 +59,7 @@ import type { ThemeIconSet, ThemeIconSlot } from "./extensions/types";
 import { LIFF_SCOPE_DESCRIPTIONS } from "./extensions/liff";
 import { isExtensionRuntime } from "./state/runtime";
 import { logEvent } from "./debug/log";
-import { createExtensionStore } from "./extensions/store";
+import { createExtensionStore, type ExtensionStore } from "./extensions/store";
 import { createBrowserTransportFactory, setPanelVisible } from "./extensions/runtime";
 import { BUNDLED_EXTENSIONS } from "./extensions/bundled";
 import { badgeUnreadTotal, notificationTitle, unreadSourceOf, unreadTitle } from "./ui/unread";
@@ -74,6 +81,58 @@ function CustomTabIcon({ iconUrl, label }: { iconUrl?: string; label: string }) 
     <img class="custom-tab-icon" src={iconUrl} alt="" width={24} height={24}
       referrerPolicy="no-referrer" onError={() => setBroken(true)} />
   );
+}
+
+/**
+ * 標準（基本）/ ブラック着せ替えは本体所有・書き換え不能。
+ * 起動時に両方を github.io キャッシュ（base64入りJS）から取得し、
+ * 本体領域（拡張kvとは別の名前空間）にZIPを保持する。取得失敗時は
+ * 保持済みZIP、無ければ内蔵CSS配色で表示し次回起動で再試行する。
+ */
+const BUILTIN_THEMES = [
+  { mode: "light", id: "basic", url: "https://piloking.github.io/linejs-app/theme-basic.js" },
+  { mode: "dark", id: "black", url: "https://piloking.github.io/linejs-app/theme-black.js" },
+] as const;
+
+async function loadBuiltinTheme(
+  store: ExtensionStore,
+  builtin: (typeof BUILTIN_THEMES)[number],
+): Promise<ThemePackage | null> {
+  const kvKey = `__builtinTheme:${builtin.id}`;
+  try {
+    const res = await fetch(builtin.url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    const match = /"zipBase64":"([A-Za-z0-9+/=]+)"/.exec(text);
+    if (!match) throw new Error("zipBase64 not found in theme cache");
+    const binary = atob(match[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const converted = await convertThemeZip(bytes);
+    await store.kvSet(HOST_KV_ID, kvKey,
+      new Blob([bytes as BlobPart], { type: "application/zip" })).catch(() => {});
+    return {
+      variables: converted.variables,
+      images: converted.images,
+      ...(converted.name ? { name: converted.name } : {}),
+    };
+  } catch (e) {
+    logEvent("warn", "theme",
+      `builtin theme ${builtin.id} fetch failed: ${e instanceof Error ? e.message : String(e)}`);
+    try {
+      const saved = await store.kvGet(HOST_KV_ID, kvKey);
+      if (saved instanceof Blob) {
+        const converted = await convertThemeZip(
+          new Uint8Array(await saved.arrayBuffer()));
+        return {
+          variables: converted.variables,
+          images: converted.images,
+          ...(converted.name ? { name: converted.name } : {}),
+        };
+      }
+    } catch { /* fall through to builtin CSS */ }
+    return null;
+  }
 }
 
 export function App({ backend }: { backend: LineBackend }) {
@@ -114,15 +173,15 @@ export function App({ backend }: { backend: LineBackend }) {
   const [inviteLaunch, setInviteLaunch] = useState<{ launch: InviteLaunch; seq: number } | null>(null);
   const [nameOverrides, setNameOverrides] = useState<Map<string, string>>(new Map());
   const panelContainerRef = useRef<HTMLDivElement>(null);
-  const themeByExtRef = useRef(new Map<string, Record<string, string>>());
-  // 着せ替えパッケージ（ui.themeImages）。ui.setTheme 変数より下の層。
-  const themePackageByExtRef = useRef(new Map<string, Partial<Record<ThemeMode, ThemePackage>>>());
+  // 標準（light）/ ブラック（dark）: 本体所有・書き換え不能。
+  const builtinThemeRef = useRef<Partial<Record<"light" | "dark", ThemePackage>>>({});
+  // 拡張着せ替えデータ（本体保持の単一データ、hostが操作を受ける）。
+  const extensionThemeRef = useRef<ExtensionThemeData | null>(null);
   const applyThemeRef = useRef<(() => void) | null>(null);
   const themeImageUrlBySlotRef = useRef(
     new Map<ThemeImageSlot, { blob: Blob; url: string }>(),
   );
   const tabsByExtRef = useRef(new Map<string, Record<string, boolean>>());
-  const iconsByExtRef = useRef(new Map<string, ThemeIconSet>());
   const appliedThemeKeysRef = useRef(new Set<string>());
   const toastSeqRef = useRef(0);
   const seqRef = useRef(0);
@@ -264,27 +323,43 @@ export function App({ backend }: { backend: LineBackend }) {
       setToasts((prev) => [...prev.slice(-4), { id, text, extName }]);
       setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4500);
     };
-    // 優先順位: デフォルト（styles.css、ライト/ダーク配色）＜
-    // 現在モードの着せ替えパッケージ（light=標準 / dark=ブラック /
-    // extension=ユーザー拡張。ui.applyThemeZip / ui.setThemeImages）
-    // ＜ 拡張 ui.setTheme。モード切替はパッケージの切替そのもの。
+    // 表示は設定だけで決まる:
+    //   light:     内蔵CSS ＜ 標準着せ替え
+    //   dark:      内蔵CSS（dark上書き含む）＜ ブラック着せ替え
+    //   extension: 内蔵CSS ＜ 標準着せ替え ＜ 拡張着せ替えデータ
+    // 拡張データに無い変数・画像・アイコンは標準のもので埋まる
+    // （部分フォールバック）。拡張がデータを操作しても light/dark
+    // 表示中は変わらず、extension 表示中のみ即時反映される。
     // 画像は --img-<slot> に blob: URL を入れ、存在するスロット一覧を
     // documentElement の data-line-theme-images（空白区切り）に出す
     // （CSS側は [data-line-theme-images~="bubble-own"] 等で判定できる）。
     const applyTheme = () => {
       const rootEl = document.documentElement;
+      const mode = uiRef.current.theme;
+      const layers: ThemePackage[] = [];
+      if (mode === "dark") {
+        if (builtinThemeRef.current.dark) layers.push(builtinThemeRef.current.dark);
+      } else {
+        if (builtinThemeRef.current.light) layers.push(builtinThemeRef.current.light);
+        if (mode === "extension" && extensionThemeRef.current) {
+          layers.push(extensionThemeRef.current);
+        }
+      }
       const packageImages = new Map<ThemeImageSlot, Blob>();
       const merged: Record<string, string> = {};
-      for (const packages of themePackageByExtRef.current.values()) {
-        const pkg = packages[uiRef.current.theme];
-        if (!pkg) continue;
+      for (const pkg of layers) {
         Object.assign(merged, pkg.variables);
         for (const [slot, blob] of Object.entries(pkg.images)) {
           if (blob) packageImages.set(slot as ThemeImageSlot, blob);
         }
       }
       Object.assign(merged, sliceVariablesForSlots(packageImages.keys()));
-      for (const vars of themeByExtRef.current.values()) Object.assign(merged, vars);
+      if (mode === "extension" && extensionThemeRef.current) {
+        Object.assign(merged, extensionThemeRef.current.cssVariables);
+      }
+      setThemeIcons(mode === "extension"
+        ? extensionThemeRef.current?.icons ?? {}
+        : {});
       for (const key of appliedThemeKeysRef.current) {
         if (!(key in merged)) rootEl.style.removeProperty(key);
       }
@@ -325,6 +400,15 @@ export function App({ backend }: { backend: LineBackend }) {
       }
     };
     applyThemeRef.current = applyTheme;
+    const extStore = createExtensionStore();
+    // 標準/ブラックは起動時に両方取得する（切替を即時にするため）。
+    void Promise.all(BUILTIN_THEMES.map(async (builtin) => {
+      const pkg = await loadBuiltinTheme(extStore, builtin);
+      if (pkg) {
+        builtinThemeRef.current[builtin.mode] = pkg;
+        applyTheme();
+      }
+    }));
     const applyTabs = () => {
       const hidden = new Set<string>();
       for (const visibility of tabsByExtRef.current.values()) {
@@ -337,7 +421,7 @@ export function App({ backend }: { backend: LineBackend }) {
     const host = new ExtensionHost({
       backend,
       runtimeLabel: isExtensionRuntime() ? "Chrome拡張版" : "ブックマークレット版",
-      store: createExtensionStore(),
+      store: extStore,
       createTransport: createBrowserTransportFactory(() => {
         const container = panelContainerRef.current;
         if (!container) return null;
@@ -378,22 +462,9 @@ export function App({ backend }: { backend: LineBackend }) {
         }),
         openPanel: (extId) => setPanelVisible(panelContainerRef.current, extId),
         closePanel: () => setPanelVisible(panelContainerRef.current, null),
-        applyTheme: (extId, variables) => {
-          if (variables) themeByExtRef.current.set(extId, variables);
-          else themeByExtRef.current.delete(extId);
+        applyExtensionTheme: (data) => {
+          extensionThemeRef.current = data;
           applyTheme();
-        },
-        applyThemePackage: (extId, packages) => {
-          if (packages) themePackageByExtRef.current.set(extId, packages);
-          else themePackageByExtRef.current.delete(extId);
-          applyTheme();
-        },
-        applyIcons: (extId, icons) => {
-          if (icons) iconsByExtRef.current.set(extId, icons);
-          else iconsByExtRef.current.delete(extId);
-          const merged: ThemeIconSet = {};
-          for (const set of iconsByExtRef.current.values()) Object.assign(merged, set);
-          setThemeIcons(merged);
         },
         applyTabsVisibility: (extId, visibility) => {
           if (Object.keys(visibility).length) tabsByExtRef.current.set(extId, visibility);
@@ -509,8 +580,8 @@ export function App({ backend }: { backend: LineBackend }) {
         for (const cssVar of slotCssVars(slot)) rootEl.style.removeProperty(cssVar);
       }
       themeImageUrlBySlotRef.current.clear();
-      themeByExtRef.current.clear();
-      themePackageByExtRef.current.clear();
+      builtinThemeRef.current = {};
+      extensionThemeRef.current = null;
       applyThemeRef.current = null;
       delete rootEl.dataset.lineThemeImages;
       delete rootEl.dataset.themeImages;

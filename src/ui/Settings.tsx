@@ -54,6 +54,9 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
   const [savedMsg, setSavedMsg] = useState("");
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [extThemeTick, setExtThemeTick] = useState(0);
+  void extThemeTick;
+  const extThemeInfo = extHost?.extensionThemeInfo();
 
   const set = <K extends keyof ConnectionSettings>(key: K, value: ConnectionSettings[K]) => {
     setDraft((d) => ({ ...d, [key]: value }));
@@ -180,6 +183,23 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
                 <input type="radio" name="theme" checked={ui.theme === "extension"} onChange={() => onUiChange({ ...ui, theme: "extension" })} />
                 {tt("setting.theme.mode.extension", "拡張着せ替え")}
               </label>
+              <div class="muted">
+                {extThemeInfo?.hasData
+                  ? `現在の拡張着せ替え: ${extThemeInfo.name ?? "（名前なし）"}`
+                  : "現在の拡張着せ替え: 未設定（標準着せ替えで表示）"}
+                {extThemeInfo?.hasData && extHost && (
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-small"
+                    onClick={() => {
+                      void extHost.clearExtensionTheme()
+                        .then(() => setExtThemeTick((v) => v + 1));
+                    }}
+                  >
+                    解除
+                  </button>
+                )}
+              </div>
             </fieldset>
             <label class="check-row">
               <input type="checkbox" checked={ui.notifications} onChange={(e) => onUiChange({ ...ui, notifications: (e.currentTarget as HTMLInputElement).checked })} />

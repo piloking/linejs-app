@@ -168,20 +168,27 @@ export const SDK_SOURCE = `
       confirm: (input) => call("ui.confirm", input),
       openPanel: () => call("ui.openPanel"),
       closePanel: () => call("ui.closePanel"),
+      // CSS variables (ui.theme): part of the host-held extension
+      // theme data; effective only while the extension theme is
+      // displayed (light/standard and dark/black are host-owned
+      // and never affected).
       setTheme: (variables) => call("ui.setTheme", { variables }),
       clearTheme: () => call("ui.clearTheme"),
       // Theme images (ui.themeImages scope): apply an official
       // theme zip (theme.json + images/*.png) as a Blob, or set
       // individual image slots ({slot: Blob}, PNG only; merged into
-      // the current package). clearThemeImages removes the whole
-      // package (zip colors + images). Resolves {name?, slots}.
-      // options.mode ("light" | "dark" | "extension") selects the
-      // display mode the package belongs to; omitted = all modes.
-      // switching simply swaps which package is applied.
+      // the extension theme data). clearThemeImages removes the
+      // zip-derived colors + images. Resolves {name?, slots}.
+      // The only target is the single host-held extension theme
+      // data; there is no mode selection. options.mode is passed
+      // through as-is and validated by the host: omitted or
+      // "extension" is accepted, "light" / "dark" is an error.
       applyThemeZip: (blob, options) => call("ui.applyThemeZip", { blob, mode: options?.mode }),
       setThemeImages: (images, options) => call("ui.setThemeImages", { images, mode: options?.mode }),
       clearThemeImages: (options) => call("ui.clearThemeImages", { mode: options?.mode }),
       // Nav icon replacement (ui.theme): {friends|chats|squares|addFriend|settings: {off, on?}} data URLs.
+      // Part of the extension theme data; effective only while the
+      // extension theme is displayed.
       setIcons: (icons) => call("ui.setIcons", { icons }),
       clearIcons: () => call("ui.clearIcons"),
       setTabsVisibility: (visibility) => call("ui.setTabsVisibility", { visibility }),
