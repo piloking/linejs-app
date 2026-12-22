@@ -114,8 +114,8 @@
      The conversion layer may override per theme. */
   --bubble-own-slice: 28 30 28 22;
   --bubble-other-slice: 28 22 28 30;
-  --bubble-own-notail-slice: 28 22 28 22;
-  --bubble-other-notail-slice: 28 22 28 22;
+  --bubble-own-notail-slice: 28 30 28 22;
+  --bubble-other-notail-slice: 28 22 28 30;
   --bubble-img-border-width: 12px;
   --bubble-img-padding: 0 4px;
 }
@@ -2085,28 +2085,28 @@ html[data-theme-images~="date-bg"] .date-separator span {
   border-image-source: var(--img-bubble-own, var(--img-bubble-own-notail));
   border-image-slice: var(--bubble-own-slice) fill;
   border-image-width: var(--bubble-own-width, var(--bubble-img-border-width));
-  border-width: var(--bubble-own-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-own-border-width, var(--bubble-own-width, var(--bubble-img-border-width)));
   padding: var(--bubble-own-padding, var(--bubble-img-padding));
 }
 .bubble.bubble-img.bubble-own.bubble-notail:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-source: var(--img-bubble-own-notail, var(--img-bubble-own));
   border-image-slice: var(--bubble-own-notail-slice) fill;
   border-image-width: var(--bubble-own-notail-width, var(--bubble-own-width, var(--bubble-img-border-width)));
-  border-width: var(--bubble-own-notail-width, var(--bubble-own-width, var(--bubble-img-border-width)));
+  border-width: var(--bubble-own-notail-border-width, var(--bubble-own-notail-width, var(--bubble-own-width, var(--bubble-img-border-width))));
   padding: var(--bubble-own-notail-padding, var(--bubble-own-padding, var(--bubble-img-padding)));
 }
 .bubble.bubble-img.bubble-other:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-source: var(--img-bubble-other, var(--img-bubble-other-notail));
   border-image-slice: var(--bubble-other-slice) fill;
   border-image-width: var(--bubble-other-width, var(--bubble-img-border-width));
-  border-width: var(--bubble-other-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-other-border-width, var(--bubble-other-width, var(--bubble-img-border-width)));
   padding: var(--bubble-other-padding, var(--bubble-img-padding));
 }
 .bubble.bubble-img.bubble-other.bubble-notail:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-source: var(--img-bubble-other-notail, var(--img-bubble-other));
   border-image-slice: var(--bubble-other-notail-slice) fill;
   border-image-width: var(--bubble-other-notail-width, var(--bubble-other-width, var(--bubble-img-border-width)));
-  border-width: var(--bubble-other-notail-width, var(--bubble-other-width, var(--bubble-img-border-width)));
+  border-width: var(--bubble-other-notail-border-width, var(--bubble-other-notail-width, var(--bubble-other-width, var(--bubble-img-border-width))));
   padding: var(--bubble-other-notail-padding, var(--bubble-other-padding, var(--bubble-img-padding)));
 }
 /* Missing-variant fallbacks keep the present image's own slice:
@@ -2115,25 +2115,25 @@ html[data-theme-images~="date-bg"] .date-separator span {
 html:not([data-theme-images~="bubble-own-notail"]) .bubble.bubble-img.bubble-own.bubble-notail:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-slice: var(--bubble-own-slice) fill;
   border-image-width: var(--bubble-own-width, var(--bubble-img-border-width));
-  border-width: var(--bubble-own-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-own-border-width, var(--bubble-own-width, var(--bubble-img-border-width)));
   padding: var(--bubble-own-padding, var(--bubble-img-padding));
 }
 html:not([data-theme-images~="bubble-other-notail"]) .bubble.bubble-img.bubble-other.bubble-notail:not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-slice: var(--bubble-other-slice) fill;
   border-image-width: var(--bubble-other-width, var(--bubble-img-border-width));
-  border-width: var(--bubble-other-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-other-border-width, var(--bubble-other-width, var(--bubble-img-border-width)));
   padding: var(--bubble-other-padding, var(--bubble-img-padding));
 }
 html:not([data-theme-images~="bubble-own"]) .bubble.bubble-img.bubble-own:not(.bubble-notail):not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-slice: var(--bubble-own-notail-slice) fill;
   border-image-width: var(--bubble-own-notail-width, var(--bubble-img-border-width));
-  border-width: var(--bubble-own-notail-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-own-notail-border-width, var(--bubble-own-notail-width, var(--bubble-img-border-width)));
   padding: var(--bubble-own-notail-padding, var(--bubble-img-padding));
 }
 html:not([data-theme-images~="bubble-other"]) .bubble.bubble-img.bubble-other:not(.bubble-notail):not(.bubble-sticker):not(.bubble-media):not(.bubble-flex):not(.bubble-reply-sticker) {
   border-image-slice: var(--bubble-other-notail-slice) fill;
   border-image-width: var(--bubble-other-notail-width, var(--bubble-img-border-width));
-  border-width: var(--bubble-other-notail-width, var(--bubble-img-border-width));
+  border-width: var(--bubble-other-notail-border-width, var(--bubble-other-notail-width, var(--bubble-img-border-width)));
   padding: var(--bubble-other-notail-padding, var(--bubble-img-padding));
 }
 .bubble.bubble-img .reply-origin { border-radius: 0; }

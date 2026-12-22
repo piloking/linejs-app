@@ -353,14 +353,15 @@ export function App({ backend }: { backend: LineBackend }) {
           if (blob) packageImages.set(slot as ThemeImageSlot, blob);
         }
       }
-      // slice/width は画像を供給した層の値を使う（ライト標準の
-      // 9-patchマーカー実測値を、拡張が差し替えた画像へ流用しない。
-      // 供給層に値が無ければ割合近似で埋める）。
+      // slice/width/border-width/padding は画像を供給した層の値を使う（ライト
+      // 標準の9-patchマーカー実測値を、拡張が差し替えた画像へ
+      // 流用しない。供給層に値が無ければ slice/width は割合近似で
+      // 埋め、padding は消してCSS既定へ落とす）。
       const genericSlice = sliceVariablesForSlots(packageImages.keys());
       for (const slot of packageImages.keys()) {
         const provider = [...layers].reverse()
           .find((pkg) => pkg.images[slot]);
-        for (const suffix of ["slice", "width"] as const) {
+        for (const suffix of ["slice", "width", "border-width", "padding"] as const) {
           const key = `--${slot}-${suffix}`;
           const value = provider?.variables[key] ?? genericSlice[key];
           if (value) merged[key] = value;

@@ -191,9 +191,15 @@ describe("theme convert", () => {
     expect(v["--send-btn-bg-pressed"]).toBe("#ed4d327f");
     expect(v["--btn-bg"]).toBe("#66c7a3");
     // 9-patch slice は寸法比例（%）、width は slice 比例（§8）。
+    // notail は tail と同一キャンバスなので同じ slice/width
+    // （しっぽ側を落とすと角丸弧が伸縮域に入って歪む）。
     expect(v["--bubble-own-slice"]).toBe("38.9% 37% 38.9% 27.2%");
     expect(v["--bubble-other-slice"]).toBe("38.9% 27.2% 38.9% 37%");
+    expect(v["--bubble-own-notail-slice"]).toBe(v["--bubble-own-slice"]);
+    expect(v["--bubble-other-notail-slice"]).toBe(v["--bubble-other-slice"]);
     expect(v["--bubble-own-width"]).toBe("8px 9px 8px 6px");
+    expect(v["--bubble-own-notail-width"]).toBe(v["--bubble-own-width"]);
+    expect(v["--bubble-other-notail-width"]).toBe(v["--bubble-other-width"]);
     expect(v["--composer-bg-slice"]).toBe("40%");
     expect(v["--badge-bg-slice"]).toBe("45%");
     const slots = Object.keys(converted.images).sort();
@@ -600,8 +606,19 @@ describe("builtin theme packages", () => {
       expect(v[`--${slot}-width`]).toBe("12px");
       expect(v[`--${slot}-padding`]).toBe("0px 0px 0px 0px");
     }
-    // notail は生成角丸のまま（割合近似）。
-    expect(v["--bubble-own-notail-slice"]).toBe("38.9% 27.2% 38.9% 27.2%");
+    // notail はAPK側shape drawable（角丸17dp・単色）でラスタが
+    // 無いため、仕様から80x80・角丸半径34pxで生成して収録。
+    // slice42.5%・画像幅17px・レイアウト枠幅12pxを明記し、
+    // 割合近似に落とさない（連続メッセージだけ角丸が潰れる）。
+    for (const slot of ["bubble-own-notail", "bubble-other-notail"] as const) {
+      const bytes = new Uint8Array(
+        await converted.images[slot]!.arrayBuffer());
+      expect(pngDimensions(bytes)).toEqual({ width: 80, height: 80 });
+      expect(v[`--${slot}-slice`]).toBe("42.5%");
+      expect(v[`--${slot}-width`]).toBe("17px");
+      expect(v[`--${slot}-border-width`]).toBe("12px");
+      expect(v[`--${slot}-padding`]).toBe("0px 0px 0px 0px");
+    }
   });
 
   it("black package: no voom/wallet/invite reuse, no #191919 foreground", async () => {
