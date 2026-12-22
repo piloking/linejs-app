@@ -16,8 +16,8 @@ Chrome の `chrome://extensions` でデベロッパーモードを有効にし�
 - `manifest.json`: MV3。permissions は `storage` / `notifications` /
   `downloads` のみ（LIFF用2件は下記）。host_permissions は
   legy系 (`legy` / `legy-jp` / `legy-backup.line-apps.com`:
-  通常RPC・push・オープンチャット)、`gf.line.naver.jp`（LEGY暗号化 /enc）、
-  `gw.line.naver.jp`（ノート系）、OBS (`obs.line-apps.com` /
+  通常RPC・push・オープンチャット・ノート系。gw/gf.line.naver.jp は
+  legyと中身同じのため統一済み）、OBS (`obs.line-apps.com` /
   `obs.line-scdn.net`: メディア送受信)、
   `stickershop.line-scdn.net` / `profile.line-scdn.net`（画像CDN）
   に限定する。これにより拡張版は同一オリジン制約なしに
