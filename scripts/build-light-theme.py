@@ -11,8 +11,11 @@ semantic のライト値で充填）と PNG 画像群を組み立て、base64入
 従来キャッシュ互換のため維持する（中身は基本着せ替えではない。
 基本着せ替えは拡張着せ替え側で扱う）。
 
-注意: 生成PNG（吹き出し・日付ピル・GNB背景等、APKに同名ラスタが
-無いもの）と一部の色・padding は推定であり、品質の上限になる。
+注意: 生成PNG（notail吹き出し・日付ピル・GNB背景等）と一部の
+色・padding は推定であり、品質の上限になる。tail吹き出しはAPK実
+ファイル chatroom_bubble_{green,white}_normal.9.png（70x66、
+9-patchマーカー除去後68x64、しっぽ一体型）。sliceはマーカー実測
+（伸縮域 x24..43 / y24..39 → 四辺24px）。
 SVGアイコンは 128x150 PNG へラスタライズし gnb_bottom_ic_* 命名に
 統一する。normal アイコンはタブ文字色 #777777、selected は黒。
 
@@ -194,13 +197,22 @@ for side, pressed, divider in [
     balloon["inside.background.color"]["pressed"] = pressed
     balloon["divider"] = {"background": {"color": divider}}
     balloon["outline"] = {"background": {"tintcolor": {"normal": divider}}}
-    balloon["background.image"]["padding"] = "12 8 12 8"
+    balloon["background.image"]["padding"] = "12 12 12 12"
     balloon["notail.background.image"]["padding"] = "12 8 12 8"
+    # tail画像はAPK実9-patch（68x64）。マーカー実測の伸縮域
+    # x24..43 / y24..39 から slice は四辺24px
+    # （上下 24/64=37.5%、左右 24/68=35.3%）。xhdpi（2倍）素材の
+    # ため slice24px=12dp をそのまま表示幅（width）にする。
+    # paddingマーカーも四辺12dpで、width分で文字インセットを満たす。
+    balloon["background.image"]["slice"] = "37.5% 35.3% 37.5% 35.3%"
+    balloon["background.image"]["width"] = "12px"
     # 変換層の padding キー（text.* 形式）にも同じ値を置く。
     theme[f"chathistory.balloon.text.{side}"] = {
         "background": {"image": {
             "normal": balloon["background.image"]["normal"],
-            "padding": "12 8 12 8",
+            "padding": "12 12 12 12",
+            "slice": "37.5% 35.3% 37.5% 35.3%",
+            "width": "12px",
         }},
         "notail": {"background": {"image": {
             "normal": balloon["notail.background.image"]["normal"],
@@ -382,9 +394,11 @@ if unused:
 README = """ライト（標準）着せ替えパッケージ（linejs-app 内蔵用）
 
 LINE Android APK の内蔵リソース（ベクターdrawable・色リソース）から
-再構成したもので、公式配布のテーマZIPではない。生成PNG
-（吹き出し・日付ピル・GNB背景等）と一部の色・padding は推定であり、
-品質の上限になる。生成: scripts/build-light-theme.py
+再構成したもので、公式配布のテーマZIPではない。tail吹き出しはAPK実
+9-patch（chatroom_bubble_{green,white}_normal.9.png、しっぽ一体型、
+sliceはマーカー実測）。生成PNG（notail吹き出し・日付ピル・GNB背景等）
+と一部の色・padding は推定であり、品質の上限になる。
+生成: scripts/build-light-theme.py
 """
 
 buf = io.BytesIO()

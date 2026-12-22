@@ -14,6 +14,13 @@ APK内蔵リソースで構成されるため、標準テーマはここから�
   生成時にSVGをPNGへラスタライズする（nav は128x150、
   `gnb_bottom_ic_*` 命名）。
 
-不足・差異: 吹き出し・日付ピル等の生成PNG（角丸・単色）は推定であり
-APK実測ではない。状態別（pressed/dimmed）画像は無く単一リソースを
-共用する。基本着せ替えは拡張着せ替え側で扱う。
+吹き出しtail（`chatroom_balloon_{send,rec}_normal.9.png`）はAPK実
+ファイル `res/drawable-xhdpi-v4/chatroom_bubble_{green,white}_normal.9.png`
+（70x66、しっぽ一体型）の9-patchマーカー行/列を除去した68x64。
+伸縮域はマーカー実測 x24..43 / y24..39（slice四辺24px、生成時に
+theme.jsonへ明記）。notailはAPK側がshape drawable（単色＋角丸17dp）
+のため生成角丸で再現する。
+
+不足・差異: notail吹き出し・日付ピル等の生成PNG（角丸・単色）は推定
+でありAPK実測ではない。状態別（pressed/dimmed）画像は無く単一
+リソースを共用する。基本着せ替えは拡張着せ替え側で扱う。

@@ -9,9 +9,11 @@
 // - 画像は PNG のみ（マジックバイト＋IHDR寸法で検証）。SVGは受けない。
 // - 画像スロットは CSS変数 --img-<slot> に host が生成した blob: URL が
 //   入る（app.tsx）。ここでは Blob までを返す。
-// - .9.png には伸縮マーカーが無いため、slice は画像寸法に対する
-//   割合（%）で --<slot>-slice、width は slice 比例の固定 px を
-//   --<slot>-width 変数で出す（NINE_PATCH_SLICES、THEME-BUGS §8）。
+// - 配布 .9.png には伸縮マーカーが無いため、slice は画像寸法に
+//   対する割合（%）で --<slot>-slice、width は slice 比例の固定 px
+//   を --<slot>-width 変数で出す（NINE_PATCH_SLICES、THEME-BUGS §8）。
+//   theme.json に slice/width が明記されていればそちらを優先する
+//   （APK実ファイル由来のライト標準吹き出しは9-patchマーカー実測値）。
 //   吹き出しの文字インセットは theme.json の padding から
 //   --<slot>-padding（インセット − border-image-width）で出す。
 // - nav アイコンは alpha bbox でクロップし正方形・占有率約85%へ
@@ -165,6 +167,52 @@ export function bubblePaddingCss(
   const px = (inset: number, w: number) =>
     `${Math.round(Math.max(0, inset - w) * 10) / 10}px`;
   return `${px(top, wTop)} ${px(right, wRight)} ${px(bottom, wBottom)} ${px(left, wLeft)}`;
+}
+
+/** 吹き出しスロット -> theme.json slice/width キー候補（優先順）。 */
+const BUBBLE_SLICE_KEYS: Partial<Record<ThemeImageSlot, readonly string[]>> = {
+  "bubble-own": [
+    "chathistory.balloon.text.send.background.image.slice",
+    "chathistory.balloon.send.background.image.slice",
+  ],
+  "bubble-other": [
+    "chathistory.balloon.text.recv.background.image.slice",
+    "chathistory.balloon.recv.background.image.slice",
+  ],
+  "bubble-own-notail": [
+    "chathistory.balloon.text.send.notail.background.image.slice",
+    "chathistory.balloon.send.notail.background.image.slice",
+  ],
+  "bubble-other-notail": [
+    "chathistory.balloon.text.recv.notail.background.image.slice",
+    "chathistory.balloon.recv.notail.background.image.slice",
+  ],
+};
+
+/**
+ * theme.json 明記の slice（"37.5% 35.3% 37.5% 35.3%" 形式、1〜4値。
+ * 上下合計・左右合計が100%未満でないと中央が残らないため弾く）と
+ * width（"7px" 形式、1〜4値）の検証。NGは null。
+ */
+export function ninePatchSliceCss(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const parts = value.trim().split(/\s+/);
+  if (parts.length < 1 || parts.length > 4) return null;
+  const nums = parts.map((p) => /^(\d+(?:\.\d+)?)%$/.exec(p)?.[1]);
+  if (nums.some((n) => n === undefined)) return null;
+  const [top, right = top, bottom = top, left = right] =
+    nums.map((n) => Number(n));
+  if (top + bottom >= 100 || left + right >= 100) return null;
+  return parts.join(" ");
+}
+
+export function ninePatchWidthCss(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const parts = value.trim().split(/\s+/);
+  if (parts.length < 1 || parts.length > 4) return null;
+  if (parts.some((p) => !/^\d+(?:\.\d+)?px$/.test(p)
+    || Number.parseFloat(p) > 64)) return null;
+  return parts.join(" ");
 }
 
 /** 画像が存在するスロット分の slice/width 変数。 */
@@ -544,6 +592,19 @@ export function convertThemeJson(
     }
   }
   Object.assign(variables, sliceVariablesForSlots(Object.keys(images) as ThemeImageSlot[]));
+  // theme.json 明記の slice/width（9-patchマーカー実測値等）があれば
+  // 割合近似より優先する。width キーは slice キーの末尾置換。
+  for (const slot of Object.keys(images) as ThemeImageSlot[]) {
+    for (const key of BUBBLE_SLICE_KEYS[slot] ?? []) {
+      const slice = ninePatchSliceCss(flat[key]);
+      if (!slice) continue;
+      variables[`--${slot}-slice`] = slice;
+      const width = ninePatchWidthCss(
+        flat[key.replace(/\.slice$/, ".width")]);
+      if (width) variables[`--${slot}-width`] = width;
+      break;
+    }
+  }
   // 吹き出し文字インセット（theme.json padding、§8）。画像がある
   // スロットのみ。notail 画像が無い場合は CSS 側が尻尾付きの
   // slice/width/padding を使い回す。
@@ -551,8 +612,9 @@ export function convertThemeJson(
     const keys = BUBBLE_PADDING_KEYS[slot];
     const entry = NINE_PATCH_SLICES[slot];
     if (!keys || !entry) continue;
+    const width = variables[`--${slot}-width`] ?? entry.width;
     for (const key of keys) {
-      const padding = bubblePaddingCss(flat[key], entry.width);
+      const padding = bubblePaddingCss(flat[key], width);
       if (padding) {
         variables[`--${slot}-padding`] = padding;
         break;

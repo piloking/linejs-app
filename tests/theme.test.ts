@@ -26,7 +26,10 @@ import {
   convertThemeZip,
   flattenThemeJson,
   navIconCanvasPlan,
+  ninePatchSliceCss,
+  ninePatchWidthCss,
   parseThemeJson,
+  pngDimensions,
   slotCssVars,
   unionAlphaBBox,
   validateThemeImagesInput,
@@ -467,6 +470,37 @@ describe("theme convert", () => {
     expect(converted.variables["--bubble-own-notail-padding"]).toBeUndefined();
   });
 
+  it("theme.json slice/width overrides the proportional approximation", () => {
+    expect(ninePatchSliceCss("37.5% 35.3% 37.5% 35.3%"))
+      .toBe("37.5% 35.3% 37.5% 35.3%");
+    expect(ninePatchSliceCss("60% 10% 60% 10%")).toBeNull();
+    expect(ninePatchSliceCss("url(evil)")).toBeNull();
+    expect(ninePatchWidthCss("7px")).toBe("7px");
+    expect(ninePatchWidthCss("999px")).toBeNull();
+    const converted = convertThemeJson(
+      {
+        "chathistory.balloon": {
+          text: {
+            send: {
+              background: {
+                image: {
+                  normal: "send.9.png", padding: "12 8 12 8",
+                  slice: "37.5% 35.3% 37.5% 35.3%", width: "7px",
+                },
+              },
+            },
+          },
+        },
+      },
+      { "images/send.9.png": PNG_1PX },
+    );
+    expect(converted.variables["--bubble-own-slice"])
+      .toBe("37.5% 35.3% 37.5% 35.3%");
+    expect(converted.variables["--bubble-own-width"]).toBe("7px");
+    // padding は明記 width 分を差し引く。
+    expect(converted.variables["--bubble-own-padding"]).toBe("1px 5px 1px 5px");
+  });
+
   it("alpha bbox / nav canvas plan / badge trim rect (§3/§4)", () => {
     // 4x3、alpha 画素は (1,0) と (2,2) のみ。
     const data = new Uint8ClampedArray(4 * 3 * 4);
@@ -556,6 +590,18 @@ describe("builtin theme packages", () => {
     // 友だち追加のテーマ画像は無い（内蔵SVG）。button-bg は廃止。
     expect(slots).not.toContain("nav-addFriend");
     expect(slots).not.toContain("button-bg");
+    // tail吹き出しはAPK実9-patch（マーカー除去後68x64、しっぽ一体型）。
+    // slice/width はマーカー実測（伸縮域 x24..43 / y24..39）。
+    for (const slot of ["bubble-own", "bubble-other"] as const) {
+      const bytes = new Uint8Array(
+        await converted.images[slot]!.arrayBuffer());
+      expect(pngDimensions(bytes)).toEqual({ width: 68, height: 64 });
+      expect(v[`--${slot}-slice`]).toBe("37.5% 35.3% 37.5% 35.3%");
+      expect(v[`--${slot}-width`]).toBe("12px");
+      expect(v[`--${slot}-padding`]).toBe("0px 0px 0px 0px");
+    }
+    // notail は生成角丸のまま（割合近似）。
+    expect(v["--bubble-own-notail-slice"]).toBe("38.9% 27.2% 38.9% 27.2%");
   });
 
   it("black package: no voom/wallet/invite reuse, no #191919 foreground", async () => {
