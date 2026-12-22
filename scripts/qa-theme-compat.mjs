@@ -1,4 +1,4 @@
-// Theme compat-icons QA: VOOM/ウォレット/招待だけを持つテーマZIPで、
+// Theme compat-icons QA: VOOM/ウォレット/newsrowだけを持つテーマZIPで、
 // 不許可時は該当スロットが入らず（友だち追加は内蔵SVG）、許可時は
 // 3系統がテーマ画像になり、設定変更（options.changed ->
 // setThemeCompatIcons）が再インストールなしで即時反映されること。
@@ -118,9 +118,7 @@ const themeJson = {
   "tabBar.bottom.icon": {
     voom: { normal: { image: "voom.png" }, selected: { image: "voom_s.png" } },
     wallet: { normal: { image: "wallet.png" }, selected: { image: "wallet_s.png" } },
-  },
-  "addFriend.tab.icon": {
-    invite: { image: { normal: "invite.png", pressed: "invite_p.png" } },
+    newsrow: { normal: { image: "news.png" }, selected: { image: "news_s.png" } },
   },
 };
 const zipPath = "/tmp/qa-theme-compat.zip";
@@ -130,8 +128,8 @@ await writeFile(zipPath, storeZip({
   "images/voom_s.png": solidPng(60, [220, 40, 40]),
   "images/wallet.png": solidPng(60, [40, 40, 220]),
   "images/wallet_s.png": solidPng(60, [40, 40, 220]),
-  "images/invite.png": solidPng(60, [40, 180, 40]),
-  "images/invite_p.png": solidPng(60, [40, 180, 40]),
+  "images/news.png": solidPng(60, [40, 180, 40]),
+  "images/news_s.png": solidPng(60, [40, 180, 40]),
 }));
 
 // --- harness（qa-theme-mode と同じ形） ---

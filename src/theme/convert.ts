@@ -360,7 +360,7 @@ export const COLOR_MAP: ReadonlyArray<readonly [string, readonly string[]]> = [
 /**
  * 画像の対応表: スロット -> theme.json キー候補（優先順）。
  * nav は意味一致のみ（§1）: voom をオープンチャット、wallet/apps を
- * 設定、招待/連絡先アイコンを友だち追加に流用しない。ただし
+ * 設定、newsrow・招待/連絡先アイコンを友だち追加に流用しない。ただし
  * compatIcons 許可時は例外として COMPAT_IMAGE_MAP の互換候補を
  * 意味一致候補の後ろに付け、欠けたスロットだけを埋める
  * （互換アイコン仕様 §3.2。apps は互換候補にも含めない）。
@@ -413,14 +413,21 @@ export const IMAGE_MAP: ReadonlyArray<readonly [ThemeImageSlot, readonly string[
  * 互換アイコン候補: スロット -> theme.json キー候補（優先順）。
  * compatIcons 許可時のみ、IMAGE_MAP の意味一致候補の後ろに付ける
  * （互換アイコン仕様 §3.2）。apps は含めない。
+ * 友だち追加は newsrow を招待/連絡先より優先する。
  */
 export const COMPAT_IMAGE_MAP: Partial<Record<ThemeImageSlot, readonly string[]>> = {
   "nav-squares": ["tabBar.bottom.icon.voom.normal.image"],
   "nav-squares-selected": ["tabBar.bottom.icon.voom.selected.image"],
   "nav-settings": ["tabBar.bottom.icon.wallet.normal.image"],
   "nav-settings-selected": ["tabBar.bottom.icon.wallet.selected.image"],
-  "nav-addFriend": ["addFriend.tab.icon.invite.image.normal"],
-  "nav-addFriend-selected": ["addFriend.tab.icon.invite.image.pressed"],
+  "nav-addFriend": [
+    "tabBar.bottom.icon.newsrow.normal.image",
+    "addFriend.tab.icon.invite.image.normal",
+  ],
+  "nav-addFriend-selected": [
+    "tabBar.bottom.icon.newsrow.selected.image",
+    "addFriend.tab.icon.invite.image.pressed",
+  ],
 };
 
 /** テーマ変換オプション。 */

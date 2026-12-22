@@ -384,8 +384,9 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   設定・互換で埋まったスロット）。
   `compatIcons`（既定 `false`、boolean以外はエラー）は互換アイコン
   表示の許可で、意味一致する nav 画像が無いスロットだけを
-  VOOM→オープンチャット、ウォレット→設定、招待／連絡先→友だち追加
-  の画像で埋める（意味一致があればそちらが勝つ）。設定は拡張
+  VOOM→オープンチャット、ウォレット→設定、newsrow／招待・連絡先→
+  友だち追加の画像で埋める（意味一致があればそちらが勝ち、
+  友だち追加は newsrow が招待／連絡先より優先）。設定は拡張
   着せ替えデータの属性としてZIPと一緒に永続化され、起動時のZIP
   再変換でも使われる。`clearThemeImages()` で `false` に戻る。
   ライト（標準）／ダーク（ブラック）は対象外。
@@ -423,7 +424,7 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   データ互換のため黙って無視される）。
   公式テーマZIPの nav アイコンは意味一致で割り当てる
   （friends=home、chats=chat、squares=openchats、settings=more。
-  既定では voom/wallet/招待アイコン等は流用せず、対応画像が無い
+  既定では voom/wallet/newsrow/招待アイコン等は流用せず、対応画像が無い
   スロットは内蔵アイコンで表示される。`compatIcons` 許可時のみ
   欠けたスロットを互換候補で埋める）。nav アイコンは余白を切り取って
   正方形・占有率約85%へ正規化され、バッジ画像は円盤部分だけ

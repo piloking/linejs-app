@@ -62,7 +62,7 @@ const storeStatus = document.getElementById("store-status");
 const compatStatus = document.getElementById("compat-status");
 
 // ---- 互換アイコン ----
-// VOOM→オープンチャット、ウォレット→設定、招待→友だち追加の流用を
+// VOOM→オープンチャット、ウォレット→設定、newsrow/招待→友だち追加の流用を
 // 許可するかは設定 compatIcons で決まる。インストール時は実行時に
 // 読み直して applyThemeZip へ渡し、設定変更時は options.changed で
 // 即時反映する（パネルが開いている間だけ届く前提）。

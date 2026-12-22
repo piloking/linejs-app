@@ -307,6 +307,52 @@ describe("theme convert", () => {
     expect(denied.compatSlots).toEqual([]);
   });
 
+  it("compatIcons: newsrow fills add-friend, preferred over invite", () => {
+    const sized = (extra: number) => {
+      const bytes = new Uint8Array(PNG_1PX.length + extra);
+      bytes.set(PNG_1PX);
+      return bytes;
+    };
+    const json = {
+      "tabBar.bottom.icon": {
+        newsrow: { normal: { image: "news.png" }, selected: { image: "news_s.png" } },
+      },
+    };
+    const files = {
+      "images/news.png": sized(1), "images/news_s.png": sized(2),
+    };
+    const allowed = convertThemeJson(json, files, { compatIcons: true });
+    expect(Object.keys(allowed.images).sort()).toEqual([
+      "nav-addFriend", "nav-addFriend-selected",
+    ]);
+    expect([...allowed.compatSlots].sort()).toEqual([
+      "nav-addFriend", "nav-addFriend-selected",
+    ]);
+    const denied = convertThemeJson(json, files, { compatIcons: false });
+    expect(Object.keys(denied.images)).toEqual([]);
+    expect(denied.compatSlots).toEqual([]);
+    // newsrow と招待の両方がある場合は newsrow 優先。
+    const both = convertThemeJson(
+      {
+        ...json,
+        "addFriend.tab.icon": {
+          invite: { image: { normal: "invite.png", pressed: "invite_p.png" } },
+        },
+      },
+      {
+        ...files,
+        "images/invite.png": sized(3), "images/invite_p.png": sized(4),
+      },
+      { compatIcons: true },
+    );
+    expect(both.images["nav-addFriend"]?.size).toBe(PNG_1PX.length + 1);
+    expect(both.images["nav-addFriend-selected"]?.size)
+      .toBe(PNG_1PX.length + 2);
+    expect([...both.compatSlots].sort()).toEqual([
+      "nav-addFriend", "nav-addFriend-selected",
+    ]);
+  });
+
   it("compatIcons: semantic matches win over compat candidates", () => {
     // サイズで画像の同一性を区別する（PNG検証はマジック+IHDRのみ）。
     const sized = (extra: number) => {
