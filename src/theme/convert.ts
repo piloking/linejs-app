@@ -112,12 +112,18 @@ const MAX_IMAGE_PIXELS = 16 * 1024 * 1024;
  * width は slice px に比例させた表示幅（28px→8px の率）で、
  * 辺ごとの圧縮率を揃える。date/composer/badge は角を固定して
  * 中央だけ伸ばすピル型前提の割合（badge は切り出し後寸法前提、§4）。
+ * notail は tail と同一キャンバスで差分がしっぽ部のみ（ブラック
+ * 70x66 / 実テーマ81x72 / iOS 96x70 で実測、iOS版 theme.json の
+ * cap inset も tail/notail 同値）。しっぽ側を非しっぽ側の値へ
+ * 落とすと角丸弧が slice 境界を越えて伸縮域に入り、連続
+ * メッセージだけ角が幅・高さ依存に歪むため、notail も tail と
+ * 同じ slice/width を使う。
  */
 export const NINE_PATCH_SLICES: Partial<Record<ThemeImageSlot, { slice: string; width: string }>> = {
   "bubble-own": { slice: "38.9% 37% 38.9% 27.2%", width: "8px 9px 8px 6px" },
   "bubble-other": { slice: "38.9% 27.2% 38.9% 37%", width: "8px 6px 8px 9px" },
-  "bubble-own-notail": { slice: "38.9% 27.2% 38.9% 27.2%", width: "8px 6px 8px 6px" },
-  "bubble-other-notail": { slice: "38.9% 27.2% 38.9% 27.2%", width: "8px 6px 8px 6px" },
+  "bubble-own-notail": { slice: "38.9% 37% 38.9% 27.2%", width: "8px 9px 8px 6px" },
+  "bubble-other-notail": { slice: "38.9% 27.2% 38.9% 37%", width: "8px 6px 8px 9px" },
   "date-bg": { slice: "40%", width: "10px" },
   "composer-bg": { slice: "40%", width: "8px" },
   "badge-bg": { slice: "45%", width: "9px" },
@@ -600,7 +606,11 @@ export function convertThemeJson(
   }
   Object.assign(variables, sliceVariablesForSlots(Object.keys(images) as ThemeImageSlot[]));
   // theme.json 明記の slice/width（9-patchマーカー実測値等）があれば
-  // 割合近似より優先する。width キーは slice キーの末尾置換。
+  // 割合近似より優先する。width/borderWidth キーは slice キーの
+  // 末尾置換。borderWidth はレイアウト上の枠幅で、width（画像の
+  // 表示幅）より小さい場合は画像が padding 領域へ食い込んで描かれる
+  // （ライト標準notail: 角丸17dpの画像幅17px・枠幅12pxで高さを
+  // tailと揃える）。
   for (const slot of Object.keys(images) as ThemeImageSlot[]) {
     for (const key of BUBBLE_SLICE_KEYS[slot] ?? []) {
       const slice = ninePatchSliceCss(flat[key]);
@@ -609,6 +619,9 @@ export function convertThemeJson(
       const width = ninePatchWidthCss(
         flat[key.replace(/\.slice$/, ".width")]);
       if (width) variables[`--${slot}-width`] = width;
+      const borderWidth = ninePatchWidthCss(
+        flat[key.replace(/\.slice$/, ".borderWidth")]);
+      if (borderWidth) variables[`--${slot}-border-width`] = borderWidth;
       break;
     }
   }
@@ -619,7 +632,10 @@ export function convertThemeJson(
     const keys = BUBBLE_PADDING_KEYS[slot];
     const entry = NINE_PATCH_SLICES[slot];
     if (!keys || !entry) continue;
-    const width = variables[`--${slot}-width`] ?? entry.width;
+    // 文字インセット総量 = レイアウト枠幅（borderWidth、無ければ
+    // width）+ padding。画像表示幅 width ではない。
+    const width = variables[`--${slot}-border-width`]
+      ?? variables[`--${slot}-width`] ?? entry.width;
     for (const key of keys) {
       const padding = bubblePaddingCss(flat[key], width);
       if (padding) {

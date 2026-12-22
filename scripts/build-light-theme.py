@@ -15,7 +15,10 @@ semantic のライト値で充填）と PNG 画像群を組み立て、base64入
 色・padding は推定であり、品質の上限になる。tail吹き出しはAPK実
 ファイル chatroom_bubble_{green,white}_normal.9.png（70x66、
 9-patchマーカー除去後68x64、しっぽ一体型）。sliceはマーカー実測
-（伸縮域 x24..43 / y24..39 → 四辺24px）。
+（伸縮域 x24..43 / y24..39 → 四辺24px）。notailはAPK側shape
+drawable（角丸17dp・単色）でラスタが無いため、仕様から80x80・
+角丸半径34px（xhdpi 2倍）・inside色で生成して収録し、
+slice/width/borderWidthを明記する。
 SVGアイコンは 128x150 PNG へラスタライズし gnb_bottom_ic_* 命名に
 統一する。normal アイコンはタブ文字色 #777777、selected は黒。
 
@@ -198,7 +201,7 @@ for side, pressed, divider in [
     balloon["divider"] = {"background": {"color": divider}}
     balloon["outline"] = {"background": {"tintcolor": {"normal": divider}}}
     balloon["background.image"]["padding"] = "12 12 12 12"
-    balloon["notail.background.image"]["padding"] = "12 8 12 8"
+    balloon["notail.background.image"]["padding"] = "12 6 12 8"
     # tail画像はAPK実9-patch（68x64）。マーカー実測の伸縮域
     # x24..43 / y24..39 から slice は四辺24px
     # （上下 24/64=37.5%、左右 24/68=35.3%）。xhdpi（2倍）素材の
@@ -206,6 +209,20 @@ for side, pressed, divider in [
     # paddingマーカーも四辺12dpで、width分で文字インセットを満たす。
     balloon["background.image"]["slice"] = "37.5% 35.3% 37.5% 35.3%"
     balloon["background.image"]["width"] = "12px"
+    # notailはAPK側shape drawable（chat_ui_{my,other}_text_no_tail_
+    # normal_bg: 角丸17dp = dimen/chat_ui_row_bubble_corner_radius、
+    # 単色 send #9de693 / recv 白）でラスタが無いため、仕様から
+    # 80x80・角丸半径34px（xhdpi 2倍）で生成して収録する。
+    # sliceは半径34/80=42.5%、表示幅widthは17px（=17dp）。
+    # borderWidth 12pxはレイアウト上の枠幅で、画像はpadding領域へ
+    # 5px食い込んで描かれるため、吹き出し高さはtail（width12px）と
+    # 揃う。paddingはAPKコード側の実値 左12/上6/右12/下8dp
+    # （枠幅12pxに満たない上下はpadding 0に丸まる）。
+    # 値が無いと変換層の割合近似に落ちて
+    # 連続メッセージだけ角丸が潰れる。
+    balloon["notail.background.image"]["slice"] = "42.5%"
+    balloon["notail.background.image"]["width"] = "17px"
+    balloon["notail.background.image"]["borderWidth"] = "12px"
     # 変換層の padding キー（text.* 形式）にも同じ値を置く。
     theme[f"chathistory.balloon.text.{side}"] = {
         "background": {"image": {
@@ -216,7 +233,10 @@ for side, pressed, divider in [
         }},
         "notail": {"background": {"image": {
             "normal": balloon["notail.background.image"]["normal"],
-            "padding": "12 8 12 8",
+            "padding": "12 6 12 8",
+            "slice": "42.5%",
+            "width": "17px",
+            "borderWidth": "12px",
         }}},
     }
 theme["chathistory.text"] = {
@@ -396,8 +416,10 @@ README = """ライト（標準）着せ替えパッケージ（linejs-app 内蔵
 LINE Android APK の内蔵リソース（ベクターdrawable・色リソース）から
 再構成したもので、公式配布のテーマZIPではない。tail吹き出しはAPK実
 9-patch（chatroom_bubble_{green,white}_normal.9.png、しっぽ一体型、
-sliceはマーカー実測）。生成PNG（notail吹き出し・日付ピル・GNB背景等）
-と一部の色・padding は推定であり、品質の上限になる。
+sliceはマーカー実測）。notailはAPK側shape drawableでラスタが無いため
+shape仕様（角丸17dp・単色）から生成した80x80・角丸半径34pxの画像
+（slice42.5%・width17px・borderWidth12pxを明記）。生成PNG（日付ピル・GNB背景等）と一部の
+色・padding は推定であり、品質の上限になる。
 生成: scripts/build-light-theme.py
 """
 
