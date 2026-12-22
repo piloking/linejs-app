@@ -2,6 +2,8 @@
 // Media UI (2026-12-21): official-extension layout (image_group grid,
 // thumbnail button_view -> mediaViewPopup viewer, video/audio/file
 // tiles, selection mode) + 保存 | 名前を付けて保存 | 転送 action row.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { render } from "preact";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, type LineBackend, type MessageDto } from "../src/backend/types";
@@ -219,6 +221,18 @@ describe("media viewer", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await flush();
     expect(el.querySelector(".media-viewer")).toBeNull();
+  });
+
+  it("viewer stays dark: theme .popup background must not override it", () => {
+    // Regression: the theme section's later `.popup { background:
+    // var(--popup-bg) }` matched the viewer (class includes popup) at
+    // equal specificity, turning its background light while the header
+    // text/close button stayed white (invisible).
+    const css = readFileSync(join(process.cwd(), "src/styles.css"), "utf8");
+    expect(css).toMatch(/\.media-viewer\.popup\s*\{[^}]*background: #1f1f1f/);
+    expect(css).toMatch(/\.popup:not\(\.media-viewer\)[^{]*\{[^}]*background: var\(--popup-bg\)/);
+    expect(css).not.toMatch(/(^|\n)\.popup, \.profile-modal \{ background: var\(--popup-bg\); \}/);
+    expect(css).toMatch(/\.media-viewer-close:hover \{ background: rgba\(255, 255, 255, 0\.16\); \}/);
   });
 });
 

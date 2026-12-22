@@ -1411,7 +1411,11 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 
 /* Viewer (mediaViewPopup): black full-screen, contain, 45px nav. */
 .popup-backdrop.media-view-backdrop { padding: 0; background: #1f1f1f; }
-.media-viewer {
+/* .popup also matches: keep the dark viewer background above the
+   theme section's later `.popup { background: var(--popup-bg) }`,
+   which otherwise leaves the white header text/close button on a
+   light background (invisible). */
+.media-viewer.popup {
   width: 100%; height: 100dvh; max-width: none; max-height: none;
   border-radius: 0; background: #1f1f1f; color: #fff; box-shadow: none;
 }
@@ -1421,6 +1425,7 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 }
 .media-viewer .media-info-meta, .media-viewer .media-counter { color: #b7b7b7; }
 .media-viewer-close { color: #fff; }
+.media-viewer-close:hover { background: rgba(255, 255, 255, 0.16); }
 .media-viewer-body {
   flex: 1; min-height: 0; background: #1f1f1f; padding: 8px 4px;
 }
@@ -2077,7 +2082,7 @@ button.announce-item-tap .announce-item-text { display: block; }
 .radio-row input, .check-row input {
   accent-color: var(--checkbox-selected-bg, var(--green));
 }
-.popup, .profile-modal { background: var(--popup-bg); }
+.popup:not(.media-viewer), .profile-modal { background: var(--popup-bg); }
 .msg-menu { background: var(--menu-bg); }
 .msg-menu > button:hover { background: var(--list-hover-bg); }
 .sort-switch button.active, .picker-tabs button.active {
