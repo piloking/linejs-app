@@ -1798,6 +1798,16 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .invite-banner span { flex: 1; min-width: 140px; }
 .square-create { flex: 1; overflow-y: auto; padding: 24px; max-width: 560px; }
 .square-create h2 { margin-top: 0; }
+/* Mobile: the list pane is width:100%/flex:none, so the create form
+   beside it was squeezed off-screen (x=390, width 48 at 390px).
+   Fold the list away like an open room and give the form the width. */
+@media (max-width: 760px) {
+  .split:has(> .square-create) .list-pane { display: none; }
+  .square-create {
+    width: 100%; max-width: none; min-width: 0;
+    padding: 18px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+}
 .square-create .field-check { flex-direction: row; align-items: center; gap: 8px; }
 .square-create-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
 .error-text { color: var(--danger, #d32f2f); }
