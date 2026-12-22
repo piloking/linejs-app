@@ -178,12 +178,21 @@ export const SDK_SOURCE = `
       // theme zip (theme.json + images/*.png) as a Blob, or set
       // individual image slots ({slot: Blob}, PNG only; merged into
       // the extension theme data). clearThemeImages removes the
-      // zip-derived colors + images. Resolves {name?, slots}.
+      // zip-derived colors + images (and resets compatIcons).
+      // Resolves {name, slots, variables, compatIcons, compatSlots}.
       // The only target is the single host-held extension theme
       // data; there is no mode selection. options.mode is passed
       // through as-is and validated by the host: omitted or
       // "extension" is accepted, "light" / "dark" is an error.
-      applyThemeZip: (blob, options) => call("ui.applyThemeZip", { blob, mode: options?.mode }),
+      // options.compatIcons (boolean, default false) allows compat
+      // icon reuse for slots the theme lacks: VOOM -> open chats,
+      // wallet -> settings, invite/contacts -> add friend.
+      // compatSlots lists the slots actually filled that way.
+      // setThemeCompatIcons(compatIcons) changes the setting,
+      // reconverting the saved zip if any (without a zip it only
+      // stores the value); resolves {compatIcons, slots, compatSlots}.
+      applyThemeZip: (blob, options) => call("ui.applyThemeZip", { blob, mode: options?.mode, compatIcons: options?.compatIcons }),
+      setThemeCompatIcons: (compatIcons) => call("ui.setThemeCompatIcons", { compatIcons }),
       setThemeImages: (images, options) => call("ui.setThemeImages", { images, mode: options?.mode }),
       clearThemeImages: (options) => call("ui.clearThemeImages", { mode: options?.mode }),
       // Nav icon replacement (ui.theme): {friends|chats|squares|addFriend|settings: {off, on?}} data URLs.

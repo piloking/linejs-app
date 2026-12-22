@@ -271,6 +271,78 @@ describe("theme convert", () => {
       ),
     );
     expect(Object.keys(converted.images)).toEqual([]);
+    expect(converted.compatSlots).toEqual([]);
+  });
+
+  it("compatIcons fills only missing nav slots from voom/wallet/invite", () => {
+    const json = {
+      "tabBar.bottom.icon": {
+        voom: { normal: { image: "voom.png" }, selected: { image: "voom_s.png" } },
+        wallet: { normal: { image: "wallet.png" }, selected: { image: "wallet_s.png" } },
+        apps: { normal: { image: "apps.png" }, selected: { image: "apps_s.png" } },
+      },
+      "addFriend.tab.icon": {
+        invite: { image: { normal: "invite.png", pressed: "invite_p.png" } },
+      },
+    };
+    const files = Object.fromEntries(
+      ["voom.png", "voom_s.png", "wallet.png", "wallet_s.png", "apps.png",
+        "apps_s.png", "invite.png", "invite_p.png"]
+        .map((name) => [`images/${name}`, PNG_1PX]),
+    );
+    const allowed = convertThemeJson(json, files, { compatIcons: true });
+    expect(Object.keys(allowed.images).sort()).toEqual([
+      "nav-addFriend", "nav-addFriend-selected", "nav-settings",
+      "nav-settings-selected", "nav-squares", "nav-squares-selected",
+    ]);
+    expect([...allowed.compatSlots].sort()).toEqual([
+      "nav-addFriend", "nav-addFriend-selected", "nav-settings",
+      "nav-settings-selected", "nav-squares", "nav-squares-selected",
+    ]);
+    const denied = convertThemeJson(json, files, { compatIcons: false });
+    expect(Object.keys(denied.images)).toEqual([]);
+    expect(denied.compatSlots).toEqual([]);
+  });
+
+  it("compatIcons: semantic matches win over compat candidates", () => {
+    // サイズで画像の同一性を区別する（PNG検証はマジック+IHDRのみ）。
+    const sized = (extra: number) => {
+      const bytes = new Uint8Array(PNG_1PX.length + extra);
+      bytes.set(PNG_1PX);
+      return bytes;
+    };
+    const converted = convertThemeJson(
+      {
+        "tabBar.bottom.icon": {
+          openchats: { normal: { image: "open.png" }, selected: { image: "open_s.png" } },
+          voom: { normal: { image: "voom.png" }, selected: { image: "voom_s.png" } },
+          more: { normal: { image: "more.png" }, selected: { image: "more_s.png" } },
+          wallet: { normal: { image: "wallet.png" }, selected: { image: "wallet_s.png" } },
+        },
+        "tabBar.item.addfriends": { "normal.image": "add.png" },
+        "addFriend.tab.icon": {
+          invite: { image: { normal: "invite.png", pressed: "invite_p.png" } },
+        },
+      },
+      {
+        "images/open.png": sized(1), "images/open_s.png": sized(2),
+        "images/voom.png": sized(3), "images/voom_s.png": sized(4),
+        "images/more.png": sized(5), "images/more_s.png": sized(6),
+        "images/wallet.png": sized(7), "images/wallet_s.png": sized(8),
+        "images/add.png": sized(9), "images/invite.png": sized(10),
+        "images/invite_p.png": sized(11),
+      },
+      { compatIcons: true },
+    );
+    expect(converted.images["nav-squares"]?.size).toBe(PNG_1PX.length + 1);
+    expect(converted.images["nav-squares-selected"]?.size).toBe(PNG_1PX.length + 2);
+    expect(converted.images["nav-settings"]?.size).toBe(PNG_1PX.length + 5);
+    expect(converted.images["nav-settings-selected"]?.size).toBe(PNG_1PX.length + 6);
+    expect(converted.images["nav-addFriend"]?.size).toBe(PNG_1PX.length + 9);
+    // selected は意味一致候補が無いため招待 pressed で埋まる。
+    expect(converted.images["nav-addFriend-selected"]?.size)
+      .toBe(PNG_1PX.length + 11);
+    expect(converted.compatSlots).toEqual(["nav-addFriend-selected"]);
   });
 
   it("maps old tabBar.item icons (normal only) and moreMenu setting (§1/§2)", () => {
@@ -568,6 +640,33 @@ const themeZipBlob = () => new Blob(
   { type: "application/zip" },
 );
 
+// 互換候補（voom/wallet/招待）だけを持つテーマZIP。
+const compatZipBlob = () => new Blob(
+  [createZip({
+    "theme.json": JSON.stringify({
+      manifest: { name: "CompatTheme" },
+      "tabBar.bottom.icon": {
+        voom: { normal: { image: "voom.png" }, selected: { image: "voom_s.png" } },
+        wallet: { normal: { image: "wallet.png" }, selected: { image: "wallet_s.png" } },
+      },
+      "addFriend.tab.icon": {
+        invite: { image: { normal: "invite.png", pressed: "invite_p.png" } },
+      },
+    }),
+    ...Object.fromEntries(
+      ["voom.png", "voom_s.png", "wallet.png", "wallet_s.png",
+        "invite.png", "invite_p.png"]
+        .map((name) => [`images/${name}`, PNG_1PX]),
+    ),
+  }) as BlobPart],
+  { type: "application/zip" },
+);
+
+const COMPAT_SLOTS = [
+  "nav-addFriend", "nav-addFriend-selected", "nav-settings",
+  "nav-settings-selected", "nav-squares", "nav-squares-selected",
+];
+
 describe("parseThemeJson", () => {
   it("accepts legacy unquoted keys (basic theme)", () => {
     const parsed = parseThemeJson(
@@ -723,6 +822,119 @@ describe("theme extension API", () => {
     expect(await store.kvGet("theme-ext", "__theme")).toBeUndefined();
     expect(await store.kvGet("theme-ext", "__icons")).toBeUndefined();
     expect(await store.kvGet(HOST_KV_ID, "__extensionTheme")).toBeDefined();
+  });
+
+  it("compatIcons: apply option, persistence, setThemeCompatIcons, clear", async () => {
+    const store = new MemoryExtensionStore();
+    const { host, ui } = await makeHost(store);
+    await installThemeExt(host, ["ui.themeImages", "ui.theme"]);
+
+    // 省略時は false。互換候補だけのテーマでは nav 画像が入らない。
+    const denied = await host.callApi("theme-ext", "ui.applyThemeZip", {
+      blob: compatZipBlob(),
+    }) as { compatIcons: boolean; compatSlots: string[]; slots: string[] };
+    expect(denied.compatIcons).toBe(false);
+    expect(denied.compatSlots).toEqual([]);
+    expect(denied.slots).toEqual([]);
+    await expect(host.callApi("theme-ext", "ui.applyThemeZip", {
+      blob: compatZipBlob(), compatIcons: "yes",
+    })).rejects.toThrow(/compatIcons/);
+    await expect(host.callApi("theme-ext", "ui.setThemeCompatIcons", {
+      compatIcons: 1,
+    })).rejects.toThrow(/compatIcons/);
+
+    // 許可時は3系統が埋まり、setTheme/setIcons 分は再変換でも残る。
+    const allowed = await host.callApi("theme-ext", "ui.applyThemeZip", {
+      blob: compatZipBlob(), compatIcons: true,
+    }) as { compatIcons: boolean; compatSlots: string[] };
+    expect(allowed.compatIcons).toBe(true);
+    expect([...allowed.compatSlots].sort()).toEqual(COMPAT_SLOTS);
+    expect(ui.themes.at(-1)?.compatIcons).toBe(true);
+    expect(ui.themes.at(-1)?.images["nav-squares"]).toBeDefined();
+    await host.callApi("theme-ext", "ui.setTheme", {
+      variables: { "--green": "#123456" },
+    });
+
+    // 再起動時は保存ZIPを同じ設定で再変換する。
+    const { host: host2, ui: ui2 } = await makeHost(store);
+    await host2.restoreUiState();
+    expect(ui2.themes.at(-1)?.compatIcons).toBe(true);
+    expect([...(ui2.themes.at(-1)?.compatSlots ?? [])].sort())
+      .toEqual(COMPAT_SLOTS);
+    expect(ui2.themes.at(-1)?.images["nav-settings"]).toBeDefined();
+    expect(host2.extensionThemeInfo()).toMatchObject({ compatIcons: true });
+
+    // 設定変更は再インストールなしで即時反映（再変換）。
+    const off = await host2.callApi("theme-ext", "ui.setThemeCompatIcons", {
+      compatIcons: false,
+    }) as { compatIcons: boolean; compatSlots: string[]; slots: string[] };
+    expect(off).toMatchObject({ compatIcons: false, compatSlots: [], slots: [] });
+    expect(ui2.themes.at(-1)?.images["nav-squares"]).toBeUndefined();
+    expect(ui2.themes.at(-1)?.cssVariables).toEqual({ "--green": "#123456" });
+    const on = await host2.callApi("theme-ext", "ui.setThemeCompatIcons", {
+      compatIcons: true,
+    }) as { compatSlots: string[] };
+    expect([...on.compatSlots].sort()).toEqual(COMPAT_SLOTS);
+
+    // 直接指定で上書きしたスロットは compatSlots から外れる。
+    await host2.callApi("theme-ext", "ui.setThemeImages", {
+      images: { "nav-squares": pngBlob() },
+    });
+    expect(ui2.themes.at(-1)?.compatSlots).not.toContain("nav-squares");
+
+    // clear で設定も解除される。
+    await host2.callApi("theme-ext", "ui.clearThemeImages", {});
+    expect(ui2.themes.at(-1)?.compatIcons).toBe(false);
+    expect(ui2.themes.at(-1)?.compatSlots).toEqual([]);
+    expect(host2.extensionThemeInfo()).toMatchObject({ compatIcons: false });
+  });
+
+  it("setThemeCompatIcons without a zip only keeps the value", async () => {
+    const store = new MemoryExtensionStore();
+    const { host, ui } = await makeHost(store);
+    await installThemeExt(host);
+    const result = await host.callApi("theme-ext", "ui.setThemeCompatIcons", {
+      compatIcons: true,
+    }) as { compatIcons: boolean; slots: string[]; compatSlots: string[] };
+    expect(result).toEqual({ compatIcons: true, slots: [], compatSlots: [] });
+    // ZIPが無くても設定値は永続化される。
+    const { host: host2, ui: ui2 } = await makeHost(store);
+    await host2.restoreUiState();
+    expect(ui2.themes.at(-1)?.compatIcons).toBe(true);
+    expect(host2.extensionThemeInfo().compatIcons).toBe(true);
+    // 次回 applyThemeZip 省略時は保持値によらず false。
+    const applied = await host2.callApi("theme-ext", "ui.applyThemeZip", {
+      blob: compatZipBlob(),
+    }) as { compatIcons: boolean; compatSlots: string[] };
+    expect(applied.compatIcons).toBe(false);
+    expect(applied.compatSlots).toEqual([]);
+    expect(ui.themes.length).toBeGreaterThan(0);
+  });
+
+  it("setThemeCompatIcons reconversion failure leaves data unchanged", async () => {
+    const store = new MemoryExtensionStore();
+    const { host } = await makeHost(store);
+    await installThemeExt(host);
+    await host.callApi("theme-ext", "ui.applyThemeZip", {
+      blob: compatZipBlob(), compatIcons: true,
+    });
+    // 保存ZIPを壊して再起動する（読込は保存済み解決結果へ落ちる）。
+    const saved = await store.kvGet(HOST_KV_ID, "__extensionTheme") as
+      Record<string, unknown>;
+    await store.kvSet(HOST_KV_ID, "__extensionTheme", {
+      ...saved, zip: new Blob(["not a zip"]),
+    });
+    const { host: host2, ui: ui2 } = await makeHost(store);
+    await host2.restoreUiState();
+    expect(ui2.themes.at(-1)?.compatIcons).toBe(true);
+    const before = ui2.themes.length;
+    await expect(host2.callApi("theme-ext", "ui.setThemeCompatIcons", {
+      compatIcons: false,
+    })).rejects.toThrow();
+    // 設定も表示も変わらない。
+    expect(ui2.themes.length).toBe(before);
+    expect(host2.extensionThemeInfo().compatIcons).toBe(true);
+    expect(ui2.themes.at(-1)?.images["nav-squares"]).toBeDefined();
   });
 
   it("migrates legacy single package as extension theme data", async () => {

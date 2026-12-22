@@ -312,8 +312,11 @@ export const COLOR_MAP: ReadonlyArray<readonly [string, readonly string[]]> = [
 /**
  * 画像の対応表: スロット -> theme.json キー候補（優先順）。
  * nav は意味一致のみ（§1）: voom をオープンチャット、wallet/apps を
- * 設定、招待/連絡先アイコンを友だち追加に流用しない。対応する
- * テーマ画像が無いスロットは生成せず内蔵SVGに落とす。
+ * 設定、招待/連絡先アイコンを友だち追加に流用しない。ただし
+ * compatIcons 許可時は例外として COMPAT_IMAGE_MAP の互換候補を
+ * 意味一致候補の後ろに付け、欠けたスロットだけを埋める
+ * （互換アイコン仕様 §3.2。apps は互換候補にも含めない）。
+ * 対応するテーマ画像が無いスロットは生成せず内蔵SVGに落とす。
  * friends=home（家）と settings=more（…）は許可決定により残す。
  * 旧スキーマ（基本着せ替え等 tabBar.item.*）は normal のみ割当てる
  * （selected は暗色GNB前提の白グリフで明色レールでは不可視、§2）。
@@ -358,11 +361,33 @@ export const IMAGE_MAP: ReadonlyArray<readonly [ThemeImageSlot, readonly string[
   ["error", ["common.empty.page.error.image"]],
 ];
 
+/**
+ * 互換アイコン候補: スロット -> theme.json キー候補（優先順）。
+ * compatIcons 許可時のみ、IMAGE_MAP の意味一致候補の後ろに付ける
+ * （互換アイコン仕様 §3.2）。apps は含めない。
+ */
+export const COMPAT_IMAGE_MAP: Partial<Record<ThemeImageSlot, readonly string[]>> = {
+  "nav-squares": ["tabBar.bottom.icon.voom.normal.image"],
+  "nav-squares-selected": ["tabBar.bottom.icon.voom.selected.image"],
+  "nav-settings": ["tabBar.bottom.icon.wallet.normal.image"],
+  "nav-settings-selected": ["tabBar.bottom.icon.wallet.selected.image"],
+  "nav-addFriend": ["addFriend.tab.icon.invite.image.normal"],
+  "nav-addFriend-selected": ["addFriend.tab.icon.invite.image.pressed"],
+};
+
+/** テーマ変換オプション。 */
+export interface ConvertThemeOptions {
+  /** 互換アイコン（COMPAT_IMAGE_MAP）の流用を許可するか。既定 false。 */
+  compatIcons?: boolean;
+}
+
 export interface ConvertedTheme {
   /** CSS変数（色＋slice/width）。--img-* は含まない。 */
   variables: Record<string, string>;
   /** スロット -> PNG Blob。 */
   images: Partial<Record<ThemeImageSlot, Blob>>;
+  /** 互換候補で実際に埋まったスロット名。不許可時は空配列。 */
+  compatSlots: string[];
   /** theme.json manifest.name（あれば）。 */
   name?: string;
 }
@@ -447,6 +472,7 @@ const IMAGE_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.png$/i;
 export function convertThemeJson(
   json: unknown,
   files: Record<string, Uint8Array>,
+  options?: ConvertThemeOptions,
 ): ConvertedTheme {
   if (!json || typeof json !== "object" || Array.isArray(json)) {
     throw new Error("theme.json is not an object");
@@ -493,9 +519,17 @@ export function convertThemeJson(
     delete variables["--bubble-other-pressed"];
   }
   const images: Partial<Record<ThemeImageSlot, Blob>> = {};
+  const compatSlots: string[] = [];
+  const compatIcons = options?.compatIcons === true;
   let total = 0;
   for (const [slot, candidates] of IMAGE_MAP) {
-    for (const key of candidates) {
+    // 互換候補は許可時のみ意味一致候補の後ろに付ける（§3.2）。
+    const compatCandidates = compatIcons ? COMPAT_IMAGE_MAP[slot] ?? [] : [];
+    const allCandidates = compatCandidates.length
+      ? [...candidates, ...compatCandidates]
+      : candidates;
+    for (let i = 0; i < allCandidates.length; i++) {
+      const key = allCandidates[i];
       let filename = flat[key];
       // background.image.top 等は配列で来る。
       if (Array.isArray(filename)) filename = filename[0];
@@ -505,6 +539,7 @@ export function convertThemeJson(
       if (total + bytes.length > MAX_THEME_IMAGES_TOTAL_BYTES) continue;
       total += bytes.length;
       images[slot] = new Blob([bytes as BlobPart], { type: "image/png" });
+      if (i >= candidates.length) compatSlots.push(slot);
       break;
     }
   }
@@ -528,6 +563,7 @@ export function convertThemeJson(
   return {
     variables,
     images,
+    compatSlots,
     ...(typeof name === "string" && name ? { name: name.slice(0, 100) } : {}),
   };
 }
@@ -553,7 +589,10 @@ export function parseThemeJson(text: string): unknown {
  * 階層の images/ 配下（convertThemeJson が両形式を探すため、
  * プレフィックスを剥がして渡す）。
  */
-export async function convertThemeZip(zipBytes: Uint8Array): Promise<ConvertedTheme> {
+export async function convertThemeZip(
+  zipBytes: Uint8Array,
+  options?: ConvertThemeOptions,
+): Promise<ConvertedTheme> {
   if (zipBytes.length > MAX_THEME_ZIP_BYTES) {
     throw new Error(`theme zip too large (>${MAX_THEME_ZIP_BYTES} bytes)`);
   }
@@ -575,7 +614,7 @@ export async function convertThemeZip(zipBytes: Uint8Array): Promise<ConvertedTh
     if (prefix && path.startsWith(prefix)) scoped[path.slice(prefix.length)] = bytes;
     else if (!prefix) scoped[path] = bytes;
   }
-  const converted = convertThemeJson(json, scoped);
+  const converted = convertThemeJson(json, scoped, options);
   converted.images = await normalizeThemeImages(converted.images);
   return converted;
 }

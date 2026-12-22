@@ -263,7 +263,8 @@ lineext.ui.toast(text)
 lineext.ui.confirm({ title, body })        // -> boolean
 lineext.ui.openPanel() / closePanel()
 lineext.ui.setTheme(cssVariables) / clearTheme()      // ui.theme
-lineext.ui.applyThemeZip(zipBlob)                     // ui.themeImages。公式テーマZIP
+lineext.ui.applyThemeZip(zipBlob, { compatIcons })    // ui.themeImages。公式テーマZIP
+lineext.ui.setThemeCompatIcons(true)                  // ui.themeImages。互換アイコン設定の変更
 lineext.ui.setThemeImages({ "room-bg": pngBlob })     // ui.themeImages。スロット別PNG
 lineext.ui.clearThemeImages()                         // ui.themeImages
   // 上記はすべて本体保持の拡張着せ替えデータへの操作。モード指定は
@@ -375,10 +376,26 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   `"extension"` と省略のみ受理し、`"light"` / `"dark"` はエラーに
   なる（ライト（標準）／ダーク（ブラック）は本体所有で、
   拡張からは書き換え・解除できない）。
-  `applyThemeZip(blob)` は公式テーマZIP（`theme.json` + `images/`）を
-  host が変換して色と画像を拡張着せ替えデータへ全置換し、永続化して
-  再起動後も復元する。対応していない `theme.json` のキーは無視される。
-  戻り値は `{name, slots, variables}`（テーマ名・適用スロット・色変数の数）。
+  `applyThemeZip(blob, {compatIcons})` は公式テーマZIP（`theme.json` +
+  `images/`）を host が変換して色と画像を拡張着せ替えデータへ全置換し、
+  永続化して再起動後も復元する。対応していない `theme.json` のキーは
+  無視される。戻り値は `{name, slots, variables, compatIcons,
+  compatSlots}`（テーマ名・適用スロット・色変数の数・互換アイコン
+  設定・互換で埋まったスロット）。
+  `compatIcons`（既定 `false`、boolean以外はエラー）は互換アイコン
+  表示の許可で、意味一致する nav 画像が無いスロットだけを
+  VOOM→オープンチャット、ウォレット→設定、招待／連絡先→友だち追加
+  の画像で埋める（意味一致があればそちらが勝つ）。設定は拡張
+  着せ替えデータの属性としてZIPと一緒に永続化され、起動時のZIP
+  再変換でも使われる。`clearThemeImages()` で `false` に戻る。
+  ライト（標準）／ダーク（ブラック）は対象外。
+  `setThemeCompatIcons(bool)` は設定を変更する。保存済みZIPがあれば
+  host が新しい設定で再変換して色・画像・名前を差し替え
+  （`setTheme` / `setIcons` 分は残る）、失敗時は設定も表示も変えず
+  エラーになる。ZIPが無ければ設定値だけを保持し表示は変わらない
+  （次回 `applyThemeZip` の省略時は保持値によらず `false`）。
+  戻り値は `{compatIcons, slots, compatSlots}`。即時反映は拡張
+  着せ替え表示中のみで、ライト/ダーク表示中はデータだけ更新される。
   `setThemeImages(images)` はスロット名→PNG Blob の対応を現在の
   データへマージする（ZIP適用後の部分差し替え可）。戻り値は `{slots}`。
   `clearThemeImages()` はZIP由来の色と画像を解除する（`setTheme` の
@@ -406,8 +423,9 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   データ互換のため黙って無視される）。
   公式テーマZIPの nav アイコンは意味一致で割り当てる
   （friends=home、chats=chat、squares=openchats、settings=more。
-  voom/wallet/招待アイコン等は流用せず、対応画像が無いスロットは
-  内蔵アイコンで表示される）。nav アイコンは余白を切り取って
+  既定では voom/wallet/招待アイコン等は流用せず、対応画像が無い
+  スロットは内蔵アイコンで表示される。`compatIcons` 許可時のみ
+  欠けたスロットを互換候補で埋める）。nav アイコンは余白を切り取って
   正方形・占有率約85%へ正規化され、バッジ画像は円盤部分だけ
   切り出される。ライト（標準）は基本着せ替えZIPではなく
   APK内蔵リソース由来の再構成パッケージ（生成PNG・一部色は推定）。
@@ -504,7 +522,7 @@ const res = await lineext.liff.fetch({
 | 既読ユーザーの表示 | `read-users`（panel） | talk.events, talk.read, square.events, square.read, friends.read, storage, ui.button, ui.panel | グループ・オープンチャット両対応。既読イベントを記録。インストール前の既読は人数（readCount）のみで誰かは分からない |
 | 既読を隠す（返信時に送信・特定ユーザー例外） | `hide-read`（Worker） | talk.hook.read, talk.write, talk.events, talk.read, profile.read, storage | 例外midは設定。自分の送信を検知して flush |
 | 送信取り消し無効化（[取消済]表示） | `unsend-keep`（Worker） | ui.render | 本体DBが取消済み本文を保持し renderMessage に渡す。拡張未稼働中の受信・取消分もDBに残っていれば表示可 |
-| 着せ替え管理 | `theme`（panel） | ui.theme, ui.themeImages, storage, ui.panel, ui.toast, network | 拡張着せ替えデータへの操作: 色プリセット、公式テーマZIP、LINE STORE商品URLからのダウンロード適用、アイコンZIP。ランダム適用あり。ライト（標準）／ダーク（ブラック）は変更不可 |
+| 着せ替え管理 | `theme`（panel） | ui.theme, ui.themeImages, storage, ui.panel, ui.toast, network | 拡張着せ替えデータへの操作: 色プリセット、公式テーマZIP、LINE STORE商品URLからのダウンロード適用、アイコンZIP。ランダム適用・互換アイコン許可設定あり。ライト（標準）／ダーク（ブラック）は変更不可 |
 | 広告等削除 | 対象外 | - | 本体に広告・おすすめ欄・音声入力ボタンが存在しない（2026-12-20 ユーザー指示） |
 | 表示名変更 | `display-name`（panel） | ui.render, storage, friends.read, ui.button, ui.panel, ui.toast | ローカルのみ |
 | タブ管理 | `tab-manager`（Worker） | ui.tabs | 設定タブは隠せない |

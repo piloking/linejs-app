@@ -59,6 +59,61 @@ const zipStatus = document.getElementById("zip-status");
 const storeUrlInput = document.getElementById("store-url");
 const storeInstallButton = document.getElementById("store-install");
 const storeStatus = document.getElementById("store-status");
+const compatStatus = document.getElementById("compat-status");
+
+// ---- 互換アイコン ----
+// VOOM→オープンチャット、ウォレット→設定、招待→友だち追加の流用を
+// 許可するかは設定 compatIcons で決まる。インストール時は実行時に
+// 読み直して applyThemeZip へ渡し、設定変更時は options.changed で
+// 即時反映する（パネルが開いている間だけ届く前提）。
+const COMPAT_SLOT_NAMES = {
+  "nav-squares": "オープンチャット",
+  "nav-squares-selected": "オープンチャット",
+  "nav-settings": "設定",
+  "nav-settings-selected": "設定",
+  "nav-addFriend": "友だち追加",
+  "nav-addFriend-selected": "友だち追加",
+};
+const COMPAT_NAME_ORDER = ["オープンチャット", "設定", "友だち追加"];
+
+// 現在の許可状態（未取得は null）。options.changed の変化検出に使う。
+let compatIconsAllowed = null;
+
+function updateCompatStatus() {
+  compatStatus.textContent =
+    "互換アイコン: " + (compatIconsAllowed ? "許可" : "不許可") + "（設定で変更）";
+}
+
+function syncCompatStatus(value) {
+  compatIconsAllowed = !!value;
+  updateCompatStatus();
+}
+
+// 適用結果で互換アイコンを使った場合の知らせ文（使っていなければ空）。
+function compatNote(result) {
+  const slots = result && result.compatSlots;
+  if (!Array.isArray(slots) || !slots.length) return "";
+  const names = COMPAT_NAME_ORDER.filter((name) =>
+    slots.some((slot) => COMPAT_SLOT_NAMES[slot] === name),
+  );
+  return names.length ? "互換アイコンを使用: " + names.join("、") : "";
+}
+
+lineext.on("options.changed", async ({ options }) => {
+  const next = !!(options && options.compatIcons);
+  if (next === compatIconsAllowed) return;
+  syncCompatStatus(next);
+  try {
+    const result = await lineext.ui.setThemeCompatIcons(next);
+    const note = compatNote(result);
+    if (note) await lineext.ui.toast(note);
+  } catch (e) {
+    await lineext.ui.toast(
+      "互換アイコンの設定を反映できませんでした: " +
+        (e && e.message ? e.message : e),
+    );
+  }
+});
 
 function setZipStatus(name) {
   zipStatus.textContent = name ? "適用中: " + name : "";
@@ -81,10 +136,16 @@ zipInput.addEventListener("change", async () => {
   zipInput.value = "";
   if (!file) return;
   try {
-    const result = await lineext.ui.applyThemeZip(file);
+    const opts = await lineext.optionsApi.getAll();
+    syncCompatStatus(opts.compatIcons);
+    const result = await lineext.ui.applyThemeZip(file, {
+      compatIcons: !!opts.compatIcons,
+    });
     const name = (result && result.name) || file.name;
     await saveThemeZipName(name);
     setZipStatus(name);
+    const note = compatNote(result);
+    if (note) zipStatus.textContent += "／" + note;
     await lineext.ui.toast("テーマZIP「" + name + "」を拡張着せ替えに適用しました");
   } catch (e) {
     await lineext.ui.toast(
@@ -203,11 +264,18 @@ async function installFromStore() {
     if (!res.bodyBase64) throw new Error("ダウンロード結果を取得できませんでした");
     const blob = base64ToZipBlob(res.bodyBase64);
     storeStatus.textContent = "テーマを適用中…（version " + version + "）";
-    const result = await lineext.ui.applyThemeZip(blob);
+    const opts = await lineext.optionsApi.getAll();
+    syncCompatStatus(opts.compatIcons);
+    const result = await lineext.ui.applyThemeZip(blob, {
+      compatIcons: !!opts.compatIcons,
+    });
     const name = (result && result.name) || "LINE STOREテーマ（version " + version + "）";
     await saveThemeZipName(name);
     setZipStatus(name);
-    storeStatus.textContent = "適用しました: " + name + "（version " + version + "）";
+    const note = compatNote(result);
+    storeStatus.textContent =
+      "適用しました: " + name + "（version " + version + "）" +
+      (note ? "／" + note : "");
     await lineext.ui.toast("テーマ「" + name + "」を拡張着せ替えに適用しました");
   } catch (e) {
     const message = e && e.message ? e.message : String(e);
@@ -228,6 +296,8 @@ lineext.ready().then(async () => {
   render();
   setZipStatus(await loadThemeZipName());
   const opts = await lineext.optionsApi.getAll();
+  // ready前に options.changed で反映済みならそちら（新しい値）を優先する
+  if (compatIconsAllowed === null) syncCompatStatus(opts.compatIcons);
   if (opts.randomOnStart) {
     const candidates = THEMES.filter((t) => t.vars);
     await apply(candidates[Math.floor(Math.random() * candidates.length)]);

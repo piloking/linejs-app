@@ -73,11 +73,17 @@ async function check(): Promise<void> {
   await lineext.ui.clearIcons();
   const applied = await lineext.ui.applyThemeZip(
     new Blob([], { type: "application/zip" }),
-    { mode: "extension" },
+    { mode: "extension", compatIcons: true },
   );
   void applied.name;
   void applied.slots;
   void applied.variables;
+  void applied.compatIcons;
+  void applied.compatSlots;
+  const compat = await lineext.ui.setThemeCompatIcons(true);
+  void compat.compatIcons;
+  void compat.slots;
+  void compat.compatSlots;
   // @ts-expect-error 戻り値に modes はない
   void applied.modes;
   // @ts-expect-error mode は "extension" のみ（"light" / "dark" は実行時もエラー）

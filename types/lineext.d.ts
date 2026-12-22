@@ -620,6 +620,18 @@ declare namespace LineExt {
        * the applied image slots, and the number of color
        * variables.
        *
+       * options.compatIcons (default false; non-boolean is an
+       * error) allows compat icon reuse: when the theme lacks
+       * the semantically matching nav image, the VOOM image
+       * fills the open-chat tab, the wallet image fills the
+       * settings tab, and the invite/contacts image fills the
+       * add-friend tab. Compat candidates only fill missing
+       * slots (a semantic match always wins). The setting is
+       * stored with the extension theme data and reused when
+       * the ZIP is reconverted at startup; clearThemeImages
+       * resets it to false. The result's compatSlots lists the
+       * slots actually filled by compat reuse.
+       *
        * There is no mode selection: the only target is the
        * extension theme data. For compatibility options.mode
        * accepts only "extension" (or omission); "light" / "dark"
@@ -632,11 +644,33 @@ declare namespace LineExt {
        */
       applyThemeZip(
         blob: Blob,
-        options?: { mode?: "extension" },
+        options?: { mode?: "extension"; compatIcons?: boolean },
       ): Promise<{
         name: string | null;
         slots: string[];
         variables: number;
+        compatIcons: boolean;
+        compatSlots: string[];
+      }>;
+      /**
+       * ui.themeImages. Change the compat-icons setting of the
+       * extension theme data (see applyThemeZip). When a theme
+       * ZIP is stored, the host reconverts it with the new
+       * setting and swaps colors/images/name (setTheme/setIcons
+       * parts are kept); if reconversion fails, nothing changes
+       * and the call rejects. With no stored ZIP only the
+       * setting value is kept (the display does not change, and
+       * the next applyThemeZip still defaults to false when the
+       * option is omitted). Effective immediately only while
+       * the extension theme is displayed. Resolves the setting,
+       * all slots, and the compat-filled slots.
+       */
+      setThemeCompatIcons(
+        compatIcons: boolean,
+      ): Promise<{
+        compatIcons: boolean;
+        slots: string[];
+        compatSlots: string[];
       }>;
       /**
        * ui.themeImages. Merge theme images into the extension

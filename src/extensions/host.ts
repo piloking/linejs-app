@@ -104,6 +104,8 @@ export interface ThemePackage {
   variables: Record<string, string>;
   images: Partial<Record<ThemeImageSlot, Blob>>;
   name?: string;
+  /** 互換候補で埋まったスロット名（拡張着せ替えの解決結果のみ）。 */
+  compatSlots?: string[];
 }
 
 /**
@@ -122,16 +124,24 @@ export interface ExtensionThemeData {
   cssVariables: Record<string, string>;
   /** ui.setIcons のアイコン。 */
   icons: ThemeIconSet;
+  /** 互換アイコン（VOOM→オープンチャット等）の流用許可。既定 false。 */
+  compatIcons: boolean;
+  /** 現在の画像のうち互換候補で埋まっているスロット名。 */
+  compatSlots: string[];
   updatedBy?: string;
   updatedAt?: number;
 }
 
 export function emptyExtensionThemeData(): ExtensionThemeData {
-  return { variables: {}, images: {}, cssVariables: {}, icons: {} };
+  return {
+    variables: {}, images: {}, cssVariables: {}, icons: {},
+    compatIcons: false, compatSlots: [],
+  };
 }
 
 export function extensionThemeDataIsEmpty(data: ExtensionThemeData): boolean {
-  return !data.zip && !data.name
+  // compatIcons=true のみ（ZIP無しで設定だけ保持）も永続化対象。
+  return !data.compatIcons && !data.zip && !data.name
     && !Object.keys(data.variables).length
     && !Object.keys(data.images).length
     && !Object.keys(data.cssVariables).length
@@ -229,6 +239,7 @@ const METHOD_SCOPES: Record<string, Scope | null> = {
   "ui.setTheme": "ui.theme",
   "ui.clearTheme": "ui.theme",
   "ui.applyThemeZip": "ui.themeImages",
+  "ui.setThemeCompatIcons": "ui.themeImages",
   "ui.setThemeImages": "ui.themeImages",
   "ui.clearThemeImages": "ui.themeImages",
   "ui.setIcons": "ui.theme",
@@ -976,8 +987,10 @@ export class ExtensionHost {
       }
       case "ui.applyThemeZip": {
         assertExtensionThemeTarget(p);
+        // 省略時は false（保持中の設定値を既定にしない）。
+        const compatIcons = parseCompatIcons(p.compatIcons, false);
         const bytes = await themeZipBytes(p.blob);
-        const converted = await convertThemeZip(bytes);
+        const converted = await convertThemeZip(bytes, { compatIcons });
         const data = await this.#loadExtensionTheme();
         // ZIP由来部分（色＋画像＋名前）を全置換する。setTheme /
         // setIcons 分は同じデータの別要素として残す。
@@ -985,6 +998,8 @@ export class ExtensionHost {
         data.zip = new Blob([bytes as BlobPart], { type: "application/zip" });
         data.variables = converted.variables;
         data.images = converted.images;
+        data.compatIcons = compatIcons;
+        data.compatSlots = [...converted.compatSlots];
         if (converted.name) data.name = converted.name;
         else delete data.name;
         await this.#saveExtensionTheme(extId);
@@ -992,6 +1007,34 @@ export class ExtensionHost {
           name: data.name ?? null,
           slots: Object.keys(data.images),
           variables: Object.keys(data.variables).length,
+          compatIcons: data.compatIcons,
+          compatSlots: [...data.compatSlots],
+        };
+      }
+      case "ui.setThemeCompatIcons": {
+        assertExtensionThemeTarget(p);
+        const compatIcons = parseCompatIcons(p.compatIcons, true);
+        const data = await this.#loadExtensionTheme();
+        if (data.zip) {
+          // 保存ZIPを新設定で再変換し、ZIP由来部分を差し替える
+          // （setTheme / setIcons 分は残す）。失敗時は設定も表示も
+          // 変えないため、成功するまで data を変更しない。
+          const converted = await convertThemeZip(
+            new Uint8Array(await data.zip.arrayBuffer()), { compatIcons });
+          data.variables = converted.variables;
+          data.images = converted.images;
+          data.compatSlots = [...converted.compatSlots];
+          if (converted.name) data.name = converted.name;
+          else delete data.name;
+        }
+        // ZIP無しは設定値だけ保持し表示は変えない。次回
+        // applyThemeZip の省略時既定にはしない（省略時は false）。
+        data.compatIcons = compatIcons;
+        await this.#saveExtensionTheme(extId);
+        return {
+          compatIcons: data.compatIcons,
+          slots: Object.keys(data.images),
+          compatSlots: [...data.compatSlots],
         };
       }
       case "ui.setThemeImages": {
@@ -1005,6 +1048,10 @@ export class ExtensionHost {
           );
         }
         data.images = images;
+        // 直接指定で上書きされたスロットは互換由来でなくなる
+        // （compatIcons 自体は変えない）。
+        const overwritten = new Set(Object.keys(added));
+        data.compatSlots = data.compatSlots.filter((slot) => !overwritten.has(slot));
         // マージ後はZIP再変換と一致しないため、解決済み結果を保存する。
         delete data.zip;
         await this.#saveExtensionTheme(extId);
@@ -1014,10 +1061,13 @@ export class ExtensionHost {
         assertExtensionThemeTarget(p);
         const data = await this.#loadExtensionTheme();
         // ZIP由来の色＋画像を解除する（setTheme / setIcons 分は残す）。
+        // 互換アイコン設定もZIPと一緒に解除する。
         delete data.zip;
         delete data.name;
         data.variables = {};
         data.images = {};
+        data.compatIcons = false;
+        data.compatSlots = [];
         await this.#saveExtensionTheme(extId);
         return null;
       }
@@ -1867,6 +1917,8 @@ export class ExtensionHost {
     updatedBy: string | null;
     updatedAt: number | null;
     hasData: boolean;
+    compatIcons: boolean;
+    compatSlots: string[];
   } {
     const data = this.#extensionTheme;
     return {
@@ -1874,6 +1926,8 @@ export class ExtensionHost {
       updatedBy: data?.updatedBy ?? null,
       updatedAt: data?.updatedAt ?? null,
       hasData: !!data && !extensionThemeDataIsEmpty(data),
+      compatIcons: data?.compatIcons ?? false,
+      compatSlots: [...(data?.compatSlots ?? [])],
     };
   }
 
@@ -1948,10 +2002,14 @@ export class ExtensionHost {
     saved: Record<string, unknown>,
   ): Promise<ExtensionThemeData> {
     const data = emptyExtensionThemeData();
-    const pkg = await this.#resolveSavedThemePackage(HOST_KV_ID, saved);
+    // 既存保存データに無ければ false（移行）。
+    data.compatIcons = saved.compatIcons === true;
+    const pkg = await this.#resolveSavedThemePackage(
+      HOST_KV_ID, saved, data.compatIcons);
     if (pkg) {
       data.variables = pkg.variables;
       data.images = pkg.images;
+      data.compatSlots = [...(pkg.compatSlots ?? [])];
       if (pkg.name) data.name = pkg.name;
       if (saved.zip instanceof Blob) data.zip = saved.zip;
     }
@@ -1987,10 +2045,13 @@ export class ExtensionHost {
         const saved = await this.#store.kvGet(record.id, "__themePackage");
         const entry = savedExtensionThemeEntry(saved);
         if (entry) {
-          const pkg = await this.#resolveSavedThemePackage(record.id, entry);
+          // 旧形式に互換アイコン設定は無いため false で再変換する。
+          const pkg = await this.#resolveSavedThemePackage(record.id, entry, false);
           if (pkg) {
             data.variables = pkg.variables;
             data.images = pkg.images;
+            data.compatIcons = false;
+            data.compatSlots = [...(pkg.compatSlots ?? [])];
             if (pkg.name) data.name = pkg.name;
             else delete data.name;
             if (entry.zip instanceof Blob) data.zip = entry.zip;
@@ -2032,15 +2093,18 @@ export class ExtensionHost {
   async #resolveSavedThemePackage(
     extId: string,
     data: Record<string, unknown>,
+    compatIcons = false,
   ): Promise<ThemePackage | null> {
     if (data.zip instanceof Blob && data.zip.size <= MAX_THEME_ZIP_BYTES) {
       try {
+        // 保存時の互換アイコン設定で再変換し、compatSlots も復元する。
         const converted = await convertThemeZip(
-          new Uint8Array(await data.zip.arrayBuffer()),
+          new Uint8Array(await data.zip.arrayBuffer()), { compatIcons },
         );
         return {
           variables: converted.variables,
           images: converted.images,
+          compatSlots: [...converted.compatSlots],
           ...(converted.name ? { name: converted.name } : {}),
         };
       } catch (e) {
@@ -2061,6 +2125,8 @@ export class ExtensionHost {
     return {
       variables,
       images,
+      // 再変換できなかった場合は保存済み compatSlots を復元する。
+      compatSlots: sanitizeCompatSlots(data.compatSlots, images),
       ...(typeof data.name === "string" && data.name
         ? { name: data.name.slice(0, 100) }
         : {}),
@@ -2149,6 +2215,8 @@ export function serializeExtensionThemeData(
     images: data.images,
     cssVariables: data.cssVariables,
     icons: data.icons,
+    compatIcons: data.compatIcons,
+    compatSlots: [...data.compatSlots],
     ...(data.updatedBy ? { updatedBy: data.updatedBy } : {}),
     ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
   };
@@ -2171,6 +2239,29 @@ export function savedExtensionThemeEntry(
   if ("light" in data || "dark" in data) return null;
   if ("zip" in data || "variables" in data || "images" in data) return data;
   return null;
+}
+
+/**
+ * 互換アイコン設定の検証。applyThemeZip は省略時 false、
+ * setThemeCompatIcons は boolean 必須。boolean 以外はエラー。
+ */
+export function parseCompatIcons(value: unknown, required: boolean): boolean {
+  if (value === undefined && !required) return false;
+  if (typeof value !== "boolean") {
+    throw new Error("compatIcons must be a boolean");
+  }
+  return value;
+}
+
+/** 保存済み compatSlots の検証（実在する画像スロットのみ残す）。 */
+export function sanitizeCompatSlots(
+  value: unknown,
+  images: Partial<Record<ThemeImageSlot, Blob>>,
+): string[] {
+  if (!Array.isArray(value)) return [];
+  const slots = new Set(Object.keys(images));
+  return [...new Set(value.filter(
+    (slot): slot is string => typeof slot === "string" && slots.has(slot)))];
 }
 
 /** ui.applyThemeZip の入力（Blob / ArrayBuffer / Uint8Array）を bytes 化。 */
