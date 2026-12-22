@@ -1800,12 +1800,21 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .square-create h2 { margin-top: 0; }
 /* Mobile: the list pane is width:100%/flex:none, so the create form
    beside it was squeezed off-screen (x=390, width 48 at 390px).
-   Fold the list away like an open room and give the form the width. */
+   Fold the list away like an open room and give the form the width.
+   The native cover (invite join screen) has the same right-pane
+   structure and the same squeeze (x=390, width 73), so it folds
+   the same way. The joined-Square cover overlay is inside a popup,
+   not a direct .split child, and is unaffected. */
 @media (max-width: 760px) {
-  .split:has(> .square-create) .list-pane { display: none; }
+  .split:has(> .square-create) .list-pane,
+  .split:has(> .square-cover) .list-pane { display: none; }
   .square-create {
     width: 100%; max-width: none; min-width: 0;
     padding: 18px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+  .split > .square-cover { width: 100%; min-width: 0; }
+  .split > .square-cover .square-cover-button-box {
+    padding-bottom: calc(21px + env(safe-area-inset-bottom, 0px));
   }
 }
 .square-create .field-check { flex-direction: row; align-items: center; gap: 8px; }
