@@ -28,16 +28,17 @@ describe("extension manifest", () => {
     expect(manifest.host_permissions).not.toContain("*://*/*");
     for (const pattern of manifest.host_permissions) {
       expect(pattern).toMatch(
-        /^https:\/\/(legy|legy-jp|legy-backup)\.line-apps\.com\/\*$|^https:\/\/gw\.line\.naver\.jp\/\*$|^https?:\/\/dl\.shop\.line\.naver\.jp\/\*$|^https:\/\/obs(-jp)?\.(line-apps\.com|line-scdn\.net)\/\*$|^https:\/\/(stickershop|profile)\.line-scdn\.net\/\*$|^https:\/\/(w|square-api)\.line\.me\/\*$/,
+        /^https:\/\/(legy|legy-jp|legy-backup)\.line-apps\.com\/\*$|^https?:\/\/dl\.shop\.line\.naver\.jp\/\*$|^https:\/\/obs(-jp)?\.(line-apps\.com|line-scdn\.net)\/\*$|^https:\/\/(stickershop|profile)\.line-scdn\.net\/\*$|^https:\/\/(w|square-api)\.line\.me\/\*$/,
       );
     }
     expect(manifest.host_permissions).toContain("https://legy-jp.line-apps.com/*");
     // LEGY /enc unified onto the legy host: gf is no longer used.
     expect(manifest.host_permissions).not.toContain("https://gf.line.naver.jp/*");
+    // gw unified onto the legy RPC host (same content).
+    expect(manifest.host_permissions).not.toContain("https://gw.line.naver.jp/*");
     // LEGY系 + OBS direct: every host the app talks to without CORS.
     for (const host of [
       "legy.line-apps.com", "legy-jp.line-apps.com", "legy-backup.line-apps.com",
-      "gw.line.naver.jp",
       "obs.line-apps.com", "obs-jp.line-apps.com", "obs.line-scdn.net",
     ]) {
       expect(manifest.host_permissions).toContain(`https://${host}/*`);
