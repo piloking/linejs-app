@@ -8,7 +8,7 @@
 // field, so this REST form is the only source.
 //
 // The vendored linejs does not have the getters yet: linejs
-// browser-standard d09b11c adds base.timeline.getHomeCover(homeId,
+// browser-standard f866ac9 adds base.timeline.getHomeCover(homeId,
 // options?) / getGroupCover(groupMid) -> Promise<HomeCover | null>
 // with HomeCover.url as the display URL, and the vendor refresh
 // lands at merge time. Until then they are received through an
@@ -54,7 +54,7 @@ interface ProfileCoverWire {
   url?: string;
 }
 
-/** HomeCover as returned by linejs (browser-standard d09b11c). */
+/** HomeCover as returned by linejs (browser-standard f866ac9). */
 interface HomeCoverWire {
   /** Display URL of the cover image. */
   url?: string;
@@ -63,7 +63,7 @@ interface HomeCoverWire {
 
 /**
  * Cover getters added to linejs Timeline after the vendor pin
- * (browser-standard d09b11c). Drop this intersection once
+ * (browser-standard f866ac9). Drop this intersection once
  * vendor/linejs is refreshed past that commit.
  */
 type CoverTimeline = Timeline & {
