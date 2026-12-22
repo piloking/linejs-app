@@ -2,8 +2,8 @@
   "manifestVersion": 1,
   "id": "theme",
   "name": "着せ替え（ローカルテーマ）",
-  "version": "1.3.1",
-  "description": "ローカルテーマ（色プリセット・テーマZIP）の適用・ランダム切替。LINE STORE商品URLからのダウンロード適用にも対応",
+  "version": "1.4.0",
+  "description": "ローカルテーマ（色プリセット・テーマZIP）の適用・ランダム切替。テーマZIPとLINE STORE商品URLからのダウンロード適用はライト用（標準）／ダーク用（ブラック）／拡張用の3スロットにそれぞれ設定可能。基本／ブラックはgithub.ioキャッシュからも適用可能",
   "author": "piloking",
   "ui": {
     "panel": {
@@ -22,7 +22,8 @@
     "network"
   ],
   "networkHosts": [
-    "dl.shop.line.naver.jp"
+    "dl.shop.line.naver.jp",
+    "piloking.github.io"
   ],
   "options": {
     "randomOnStart": {

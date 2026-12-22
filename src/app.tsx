@@ -41,7 +41,7 @@ import {
   type ProfileModalUser,
 } from "./ui/components";
 import { errText, tt } from "./ui/format";
-import { ExtensionHost, type LiffApprovalInput, type ThemePackage } from "./extensions/host";
+import { ExtensionHost, type LiffApprovalInput, type ThemeMode, type ThemePackage } from "./extensions/host";
 import {
   THEME_IMAGE_SLOTS,
   sliceVariablesForSlots,
@@ -116,7 +116,8 @@ export function App({ backend }: { backend: LineBackend }) {
   const panelContainerRef = useRef<HTMLDivElement>(null);
   const themeByExtRef = useRef(new Map<string, Record<string, string>>());
   // 着せ替えパッケージ（ui.themeImages）。ui.setTheme 変数より下の層。
-  const themePackageByExtRef = useRef(new Map<string, ThemePackage>());
+  const themePackageByExtRef = useRef(new Map<string, Partial<Record<ThemeMode, ThemePackage>>>());
+  const applyThemeRef = useRef<(() => void) | null>(null);
   const themeImageUrlBySlotRef = useRef(
     new Map<ThemeImageSlot, { blob: Blob; url: string }>(),
   );
@@ -237,6 +238,8 @@ export function App({ backend }: { backend: LineBackend }) {
   // Theme + title (unread breakdown).
   useEffect(() => {
     document.documentElement.dataset.theme = ui.theme;
+    // モード切替＝対応する着せ替えパッケージへの切替。
+    applyThemeRef.current?.();
   }, [ui.theme]);
   useEffect(() => {
     document.title = unreadTitle(talkUnreadTotal, squareUnreadTotal);
@@ -261,8 +264,10 @@ export function App({ backend }: { backend: LineBackend }) {
       setToasts((prev) => [...prev.slice(-4), { id, text, extName }]);
       setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4500);
     };
-    // 優先順位: デフォルト（styles.css）＜ 着せ替えパッケージ
-    // （ui.applyThemeZip / ui.setThemeImages）＜ 拡張 ui.setTheme。
+    // 優先順位: デフォルト（styles.css、ライト/ダーク配色）＜
+    // 現在モードの着せ替えパッケージ（light=標準 / dark=ブラック /
+    // extension=ユーザー拡張。ui.applyThemeZip / ui.setThemeImages）
+    // ＜ 拡張 ui.setTheme。モード切替はパッケージの切替そのもの。
     // 画像は --img-<slot> に blob: URL を入れ、存在するスロット一覧を
     // documentElement の data-line-theme-images（空白区切り）に出す
     // （CSS側は [data-line-theme-images~="bubble-own"] 等で判定できる）。
@@ -270,7 +275,9 @@ export function App({ backend }: { backend: LineBackend }) {
       const rootEl = document.documentElement;
       const packageImages = new Map<ThemeImageSlot, Blob>();
       const merged: Record<string, string> = {};
-      for (const pkg of themePackageByExtRef.current.values()) {
+      for (const packages of themePackageByExtRef.current.values()) {
+        const pkg = packages[uiRef.current.theme];
+        if (!pkg) continue;
         Object.assign(merged, pkg.variables);
         for (const [slot, blob] of Object.entries(pkg.images)) {
           if (blob) packageImages.set(slot as ThemeImageSlot, blob);
@@ -317,6 +324,7 @@ export function App({ backend }: { backend: LineBackend }) {
         delete rootEl.dataset.themeImages;
       }
     };
+    applyThemeRef.current = applyTheme;
     const applyTabs = () => {
       const hidden = new Set<string>();
       for (const visibility of tabsByExtRef.current.values()) {
@@ -375,8 +383,8 @@ export function App({ backend }: { backend: LineBackend }) {
           else themeByExtRef.current.delete(extId);
           applyTheme();
         },
-        applyThemePackage: (extId, pkg) => {
-          if (pkg) themePackageByExtRef.current.set(extId, pkg);
+        applyThemePackage: (extId, packages) => {
+          if (packages) themePackageByExtRef.current.set(extId, packages);
           else themePackageByExtRef.current.delete(extId);
           applyTheme();
         },
@@ -503,6 +511,7 @@ export function App({ backend }: { backend: LineBackend }) {
       themeImageUrlBySlotRef.current.clear();
       themeByExtRef.current.clear();
       themePackageByExtRef.current.clear();
+      applyThemeRef.current = null;
       delete rootEl.dataset.lineThemeImages;
       delete rootEl.dataset.themeImages;
       panelContainer.remove();

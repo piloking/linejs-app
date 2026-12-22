@@ -175,9 +175,12 @@ export const SDK_SOURCE = `
       // individual image slots ({slot: Blob}, PNG only; merged into
       // the current package). clearThemeImages removes the whole
       // package (zip colors + images). Resolves {name?, slots}.
-      applyThemeZip: (blob) => call("ui.applyThemeZip", { blob }),
-      setThemeImages: (images) => call("ui.setThemeImages", { images }),
-      clearThemeImages: () => call("ui.clearThemeImages"),
+      // options.mode ("light" | "dark" | "extension") selects the
+      // display mode the package belongs to; omitted = all modes.
+      // switching simply swaps which package is applied.
+      applyThemeZip: (blob, options) => call("ui.applyThemeZip", { blob, mode: options?.mode }),
+      setThemeImages: (images, options) => call("ui.setThemeImages", { images, mode: options?.mode }),
+      clearThemeImages: (options) => call("ui.clearThemeImages", { mode: options?.mode }),
       // Nav icon replacement (ui.theme): {friends|chats|squares|addFriend|settings: {off, on?}} data URLs.
       setIcons: (icons) => call("ui.setIcons", { icons }),
       clearIcons: () => call("ui.clearIcons"),

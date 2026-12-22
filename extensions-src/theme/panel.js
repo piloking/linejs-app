@@ -47,42 +47,79 @@ document.getElementById("random").addEventListener("click", async () => {
 });
 document.getElementById("clear").addEventListener("click", () => apply(THEMES[0]));
 
-const zipInput = document.getElementById("zip");
-const zipStatus = document.getElementById("zip-status");
+// ---- モード別テーマスロット（ライト=標準／ダーク=ブラック／拡張=ユーザー拡張） ----
+// 既存IDはライト側に残し、ダーク側は -dark、拡張側は -ext 接尾辞（既存QA互換）。
+// storageキーもモード別。旧 themeZipName はライトとして読む。
+const THEME_MODES = [
+  { mode: "light", label: "ライト用（標準）", suffix: "", storageKey: "themeZipNameLight" },
+  { mode: "dark", label: "ダーク用（ブラック）", suffix: "-dark", storageKey: "themeZipNameDark" },
+  { mode: "extension", label: "拡張用", suffix: "-ext", storageKey: "themeZipNameExtension" },
+];
 
-function setZipStatus(name) {
-  zipStatus.textContent = name ? "適用中: " + name : "";
+function slotElements(cfg) {
+  return {
+    zipInput: document.getElementById("zip" + cfg.suffix),
+    zipClearButton: document.getElementById("zip-clear" + cfg.suffix),
+    zipStatus: document.getElementById("zip-status" + cfg.suffix),
+    storeUrlInput: document.getElementById("store-url" + cfg.suffix),
+    storeInstallButton: document.getElementById("store-install" + cfg.suffix),
+    storeStatus: document.getElementById("store-status" + cfg.suffix),
+  };
 }
 
-zipInput.addEventListener("change", async () => {
-  const file = zipInput.files && zipInput.files[0];
-  zipInput.value = "";
-  if (!file) return;
-  try {
-    const result = await lineext.ui.applyThemeZip(file);
-    const name = (result && result.name) || file.name;
-    await lineext.storage.set("themeZipName", name);
-    setZipStatus(name);
-    await lineext.ui.toast("テーマZIP「" + name + "」を適用しました");
-  } catch (e) {
-    await lineext.ui.toast(
-      "テーマZIPを適用できませんでした: " + (e && e.message ? e.message : e),
-    );
-  }
-});
+function setZipStatus(els, name) {
+  els.zipStatus.textContent = name ? "適用中: " + name : "";
+}
 
-document.getElementById("zip-clear").addEventListener("click", async () => {
-  try {
-    await lineext.ui.clearThemeImages();
-    await lineext.storage.delete("themeZipName");
-    setZipStatus(null);
-    await lineext.ui.toast("テーマZIPを解除しました");
-  } catch (e) {
-    await lineext.ui.toast(
-      "テーマZIPを解除できませんでした: " + (e && e.message ? e.message : e),
-    );
-  }
-});
+async function saveThemeZipName(cfg, name) {
+  await lineext.storage.set(cfg.storageKey, name);
+  // 旧キーはライト扱いのため、ライト側の更新で残すと古い名前が復活する
+  if (cfg.mode === "light") await lineext.storage.delete("themeZipName");
+}
+
+async function loadThemeZipName(cfg) {
+  const name = await lineext.storage.get(cfg.storageKey);
+  if (name) return name;
+  if (cfg.mode === "light") return lineext.storage.get("themeZipName");
+  return null;
+}
+
+async function clearThemeZipName(cfg) {
+  await lineext.storage.delete(cfg.storageKey);
+  if (cfg.mode === "light") await lineext.storage.delete("themeZipName");
+}
+
+function setupZipSlot(cfg, els) {
+  els.zipInput.addEventListener("change", async () => {
+    const file = els.zipInput.files && els.zipInput.files[0];
+    els.zipInput.value = "";
+    if (!file) return;
+    try {
+      const result = await lineext.ui.applyThemeZip(file, { mode: cfg.mode });
+      const name = (result && result.name) || file.name;
+      await saveThemeZipName(cfg, name);
+      setZipStatus(els, name);
+      await lineext.ui.toast(cfg.label + "用テーマZIP「" + name + "」を適用しました");
+    } catch (e) {
+      await lineext.ui.toast(
+        cfg.label + "用テーマZIPを適用できませんでした: " + (e && e.message ? e.message : e),
+      );
+    }
+  });
+
+  els.zipClearButton.addEventListener("click", async () => {
+    try {
+      await lineext.ui.clearThemeImages({ mode: cfg.mode });
+      await clearThemeZipName(cfg);
+      setZipStatus(els, null);
+      await lineext.ui.toast(cfg.label + "用テーマZIPを解除しました");
+    } catch (e) {
+      await lineext.ui.toast(
+        cfg.label + "用テーマZIPを解除できませんでした: " + (e && e.message ? e.message : e),
+      );
+    }
+  });
+}
 
 // ---- LINE STOREからインストール ----
 // 商品URL（store.line.me/themeshop/product/<uuid>）またはUUID単体から
@@ -90,10 +127,6 @@ document.getElementById("zip-clear").addEventListener("click", async () => {
 // 最新バージョンでダウンロードして適用する。
 // https は証明書エラー（ERR_CERT_COMMON_NAME_INVALID）で死ぬため http で取得する。
 // http は HEAD が 405 になるので、存在確認も GET で行う。
-const storeUrlInput = document.getElementById("store-url");
-const storeInstallButton = document.getElementById("store-install");
-const storeStatus = document.getElementById("store-status");
-
 function extractProductId(input) {
   const text = String(input || "").trim();
   const uuid = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -145,28 +178,36 @@ async function findLatestStoreVersion(productId, onProgress) {
   return lo;
 }
 
-let storeInstalling = false;
+// スロット単位の排他（STOREインストールとキャッシュ適用の同時実行防止）
+const slotInstalling = { light: false, dark: false, extension: false };
 
-async function installFromStore() {
-  if (storeInstalling) return;
-  const productId = extractProductId(storeUrlInput.value);
+function base64ToZipBlob(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: "application/zip" });
+}
+
+async function installFromStore(cfg, els) {
+  if (slotInstalling[cfg.mode]) return;
+  const productId = extractProductId(els.storeUrlInput.value);
   if (!productId) {
-    storeStatus.textContent =
+    els.storeStatus.textContent =
       "失敗: 商品URL（https://store.line.me/themeshop/product/<productId>/ja）またはUUIDを入力してください";
     await lineext.ui.toast("LINE STOREの商品URLまたはUUIDを入力してください");
     return;
   }
-  storeInstalling = true;
-  storeInstallButton.disabled = true;
+  slotInstalling[cfg.mode] = true;
+  els.storeInstallButton.disabled = true;
   try {
-    storeStatus.textContent = "最新バージョンを探索中…";
+    els.storeStatus.textContent = "最新バージョンを探索中…";
     const version = await findLatestStoreVersion(productId, (v) => {
-      storeStatus.textContent = "最新バージョンを探索中…（version " + v + " を確認中）";
+      els.storeStatus.textContent = "最新バージョンを探索中…（version " + v + " を確認中）";
     });
     if (version === null) {
       throw new Error("テーマが見つかりませんでした（version 1 が存在しません）");
     }
-    storeStatus.textContent = "テーマをダウンロード中…（version " + version + "）";
+    els.storeStatus.textContent = "テーマをダウンロード中…（version " + version + "）";
     const res = await lineext.network.fetch(
       storeThemeBaseUrl(productId, version) + "theme.zip",
       { responseType: "base64" },
@@ -175,35 +216,133 @@ async function installFromStore() {
       throw new Error("ダウンロードに失敗しました（HTTP " + (res ? res.status : "不明") + "）");
     }
     if (!res.bodyBase64) throw new Error("ダウンロード結果を取得できませんでした");
-    const binary = atob(res.bodyBase64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    const blob = new Blob([bytes], { type: "application/zip" });
-    storeStatus.textContent = "テーマを適用中…（version " + version + "）";
-    const result = await lineext.ui.applyThemeZip(blob);
+    const blob = base64ToZipBlob(res.bodyBase64);
+    els.storeStatus.textContent = "テーマを適用中…（version " + version + "）";
+    const result = await lineext.ui.applyThemeZip(blob, { mode: cfg.mode });
     const name = (result && result.name) || "LINE STOREテーマ（version " + version + "）";
-    await lineext.storage.set("themeZipName", name);
-    setZipStatus(name);
-    storeStatus.textContent = "適用しました: " + name + "（version " + version + "）";
-    await lineext.ui.toast("テーマ「" + name + "」を適用しました");
+    await saveThemeZipName(cfg, name);
+    setZipStatus(els, name);
+    els.storeStatus.textContent = "適用しました: " + name + "（version " + version + "）";
+    await lineext.ui.toast(cfg.label + "用テーマ「" + name + "」を適用しました");
   } catch (e) {
     const message = e && e.message ? e.message : String(e);
-    storeStatus.textContent = "失敗: " + message;
+    els.storeStatus.textContent = "失敗: " + message;
     await lineext.ui.toast("LINE STOREからインストールできませんでした: " + message);
   } finally {
-    storeInstalling = false;
-    storeInstallButton.disabled = false;
+    slotInstalling[cfg.mode] = false;
+    els.storeInstallButton.disabled = false;
   }
 }
 
-storeInstallButton.addEventListener("click", installFromStore);
-storeUrlInput.addEventListener("keydown", (ev) => {
-  if (ev.key === "Enter") installFromStore();
-});
+// ---- github.ioキャッシュから適用（基本→ライト／ブラック→ダーク） ----
+// ブックマークレット形態では dl.shop.line.naver.jp の http 取得が
+// mixed content で死ぬため、基本／ブラックは https の github.io に
+// base64入りJSとしてキャッシュしてある:
+//   (globalThis.__linejsThemeCache ??= {})["basic"] =
+//     {id:"basic",name:"基本",productId:"...",version:5,zipBase64:"..."};
+// 取得したJSは eval せず、正規表現で zipBase64 等を抽出する。
+const THEME_CACHE = {
+  light: {
+    id: "basic",
+    name: "基本",
+    url: "https://piloking.github.io/linejs-app/theme-basic.js",
+    buttonId: "cache-basic",
+  },
+  dark: {
+    id: "black",
+    name: "ブラック",
+    url: "https://piloking.github.io/linejs-app/theme-black.js",
+    buttonId: "cache-black",
+  },
+};
+
+function extractThemeCache(text, cache) {
+  const idMatch = text.match(/\bid\s*:\s*"([^"]*)"/);
+  if (!idMatch || idMatch[1] !== cache.id) {
+    throw new Error("キャッシュの形式が不正です（idが一致しません）");
+  }
+  const zipMatch = text.match(/\bzipBase64\s*:\s*(["'])([A-Za-z0-9+/=\s]+?)\1/);
+  if (!zipMatch) throw new Error("キャッシュの形式が不正です（zipBase64がありません）");
+  const nameMatch = text.match(/\bname\s*:\s*"([^"]*)"/);
+  const versionMatch = text.match(/\bversion\s*:\s*(\d+)/);
+  return {
+    name: (nameMatch && nameMatch[1]) || cache.name,
+    version: versionMatch ? Number(versionMatch[1]) : null,
+    zipBase64: zipMatch[2].replace(/\s+/g, ""),
+  };
+}
+
+async function fetchThemeCacheText(url) {
+  try {
+    const res = await lineext.network.fetch(url, { responseType: "text" });
+    if (!res || res.status !== 200) {
+      throw new Error("ダウンロードに失敗しました（HTTP " + (res ? res.status : "不明") + "）");
+    }
+    if (!res.bodyText) throw new Error("ダウンロード結果を取得できませんでした");
+    return res.bodyText;
+  } catch (e) {
+    // network.fetch の text は2MB上限。超えたら base64（8MB上限）で取り直す
+    if (!e || !/too large/.test(e.message || "")) throw e;
+    const res = await lineext.network.fetch(url, { responseType: "base64" });
+    if (!res || res.status !== 200) {
+      throw new Error("ダウンロードに失敗しました（HTTP " + (res ? res.status : "不明") + "）");
+    }
+    if (!res.bodyBase64) throw new Error("ダウンロード結果を取得できませんでした");
+    const binary = atob(res.bodyBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+}
+
+async function applyThemeCache(cfg, els, cache, button) {
+  if (slotInstalling[cfg.mode]) return;
+  slotInstalling[cfg.mode] = true;
+  button.disabled = true;
+  try {
+    els.storeStatus.textContent = "キャッシュをダウンロード中…";
+    const text = await fetchThemeCacheText(cache.url);
+    const cached = extractThemeCache(text, cache);
+    const blob = base64ToZipBlob(cached.zipBase64);
+    els.storeStatus.textContent =
+      "テーマを適用中…" + (cached.version !== null ? "（version " + cached.version + "）" : "");
+    const result = await lineext.ui.applyThemeZip(blob, { mode: cfg.mode });
+    const name = (result && result.name) || cached.name;
+    await saveThemeZipName(cfg, name);
+    setZipStatus(els, name);
+    els.storeStatus.textContent =
+      "適用しました: " + name +
+      (cached.version !== null ? "（version " + cached.version + "）" : "");
+    await lineext.ui.toast(cfg.label + "用テーマ「" + name + "」を適用しました");
+  } catch (e) {
+    const message = e && e.message ? e.message : String(e);
+    els.storeStatus.textContent = "失敗: " + message;
+    await lineext.ui.toast("キャッシュから適用できませんでした: " + message);
+  } finally {
+    slotInstalling[cfg.mode] = false;
+    button.disabled = false;
+  }
+}
+
+const themeSlots = THEME_MODES.map((cfg) => ({ cfg, els: slotElements(cfg) }));
+for (const { cfg, els } of themeSlots) {
+  setupZipSlot(cfg, els);
+  const cache = THEME_CACHE[cfg.mode];
+  if (cache) {
+    const cacheButton = document.getElementById(cache.buttonId);
+    cacheButton.addEventListener("click", () => applyThemeCache(cfg, els, cache, cacheButton));
+  }
+  els.storeInstallButton.addEventListener("click", () => installFromStore(cfg, els));
+  els.storeUrlInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") installFromStore(cfg, els);
+  });
+}
 
 lineext.ready().then(async () => {
   render();
-  setZipStatus(await lineext.storage.get("themeZipName"));
+  for (const { cfg, els } of themeSlots) {
+    setZipStatus(els, await loadThemeZipName(cfg));
+  }
   const opts = await lineext.optionsApi.getAll();
   if (opts.randomOnStart) {
     const candidates = THEMES.filter((t) => t.vars);

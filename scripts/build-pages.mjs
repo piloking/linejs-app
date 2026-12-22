@@ -24,6 +24,9 @@
 //   docs/linejs-app-<ver>.crx + docs/linejs-app-extension-<ver>.zip
 //     Chrome extension downloads (copied from releases/, built by
 //     `npm run build:crx` first; old versions stay like bundles)
+//   docs/theme-basic.js / docs/theme-black.js
+//                            基本/ブラック着せ替えzipのbase64キャッシュ
+//                            (themes/ からコピー、ブックマークレット用)
 //   docs/lineextweb.js       web extension client (web/lineextweb.js);
 //                            extension pages load it and are installed
 //                            into linejs-app from their URL
@@ -66,6 +69,19 @@ copyFileSync(bundleSrc, join(outDir, bundleName));
 copyFileSync(bundleSrc, join(outDir, "linejs-app.js"));
 // Extension API type definitions (types/lineext.d.ts).
 copyFileSync(join(repoRoot, "types", "lineext.d.ts"), join(outDir, "lineext.d.ts"));
+// 基本/ブラック着せ替えのbase64キャッシュJS（themes/、生成は
+// scripts/fetch-theme-cache.mjs）。ブックマークレット形態が
+// mixed contentなしで https://piloking.github.io/linejs-app/
+// theme-basic.js / theme-black.js から読む。
+for (const name of ["theme-basic.js", "theme-black.js"]) {
+  const src = join(repoRoot, "themes", name);
+  if (!existsSync(src)) {
+    console.error(`${name} not found: run \`node scripts/fetch-theme-cache.mjs\` first`);
+    process.exit(1);
+  }
+  copyFileSync(src, join(outDir, name));
+  console.log(`copied ${name} (cached theme zip)`);
+}
 console.log("copied lineext.d.ts (extension API types)");
 console.log("copied linejs-app.js (fixed-name latest bundle)");
 

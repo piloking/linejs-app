@@ -19,7 +19,13 @@ export interface UiSettings {
   locale: string;
   sendKey: "enter" | "ctrl-enter";
   notifications: boolean;
-  theme: "light" | "dark";
+  /**
+   * 表示モード3状態。切替は対応する着せ替えパッケージの切替そのもの:
+   * light=標準（基本）着せ替え / dark=ブラック着せ替え /
+   * extension=ユーザー拡張着せ替え。パッケージ未設定のモードは
+   * 内蔵のライト/ダーク配色にフォールバックする。
+   */
+  theme: "light" | "dark" | "extension";
   /** URL preview cards in text messages (official isPreviewUrl). */
   urlPreview: boolean;
 }
@@ -75,7 +81,13 @@ export const loadSettings = (): ConnectionSettings => {
   return settings;
 };
 export const saveSettings = (s: ConnectionSettings) => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {} };
-export const loadUi = (): UiSettings => load(UI_KEY, DEFAULT_UI);
+export const loadUi = (): UiSettings => {
+  const ui = load(UI_KEY, DEFAULT_UI);
+  if (ui.theme !== "light" && ui.theme !== "dark" && ui.theme !== "extension") {
+    ui.theme = DEFAULT_UI.theme;
+  }
+  return ui;
+};
 export const saveUi = (s: UiSettings) => { try { localStorage.setItem(UI_KEY, JSON.stringify(s)); } catch {} };
 
 /** Effective RPC endpoint host (may include scheme/port for legy-mock-proxy). */

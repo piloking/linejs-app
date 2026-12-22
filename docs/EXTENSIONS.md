@@ -263,9 +263,11 @@ lineext.ui.toast(text)
 lineext.ui.confirm({ title, body })        // -> boolean
 lineext.ui.openPanel() / closePanel()
 lineext.ui.setTheme(cssVariables) / clearTheme()      // ui.theme
-lineext.ui.applyThemeZip(zipBlob)                     // ui.themeImages。公式テーマZIP
-lineext.ui.setThemeImages({ "room-bg": pngBlob })     // ui.themeImages。スロット別PNG
-lineext.ui.clearThemeImages()                         // ui.themeImages
+lineext.ui.applyThemeZip(zipBlob, { mode })           // ui.themeImages。公式テーマZIP
+lineext.ui.setThemeImages({ "room-bg": pngBlob }, { mode }) // ui.themeImages。スロット別PNG
+lineext.ui.clearThemeImages({ mode })                 // ui.themeImages
+  // mode: "light"（標準着せ替え）| "dark"（ブラック着せ替え）|
+  // "extension"（ユーザー拡張着せ替え）。省略時は全モード
 lineext.ui.setIcons({ chats: { off, on } }) / clearIcons()  // ui.theme
   // ナビアイコン差し替え。slot: friends|chats|squares|addFriend|settings
   // off/on は data:image/(png|jpeg|gif|webp);base64 URL（各512KB・合計2MBまで）
@@ -357,15 +359,19 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   本体の CSS 変数（`--green`, `--bg`, `--bg-room`, `--bubble-own` 等）を
   上書きする想定。適用状態は拡張ごとに保存され、再起動後も復元される。
 - テーマ画像（`ui.themeImages`）は Blob で渡す（URL文字列は受けない）。
-  `applyThemeZip(blob)` は公式テーマZIP（`theme.json` + `images/`）を
+  `applyThemeZip(blob, {mode})` は公式テーマZIP（`theme.json` + `images/`）を
   host が変換して色と画像をその拡張のテーマパッケージとして適用し、
-  永続化して再起動後も復元する（前のパッケージは置き換わる）。
+  永続化して再起動後も復元する（対象モードの前のパッケージは置き換わる）。
   対応していない `theme.json` のキーは無視される。戻り値は
-  `{name, slots, variables}`（テーマ名・適用スロット・色変数の数）。
-  `setThemeImages(images)` はスロット名→PNG Blob の対応を現在の
+  `{name, slots, variables, modes}`（テーマ名・適用スロット・色変数の数・対象モード）。
+  `setThemeImages(images, {mode})` はスロット名→PNG Blob の対応を現在の
   パッケージへマージする（ZIP適用後の部分差し替え可）。戻り値は
-  `{slots}`。パッケージは拡張ごとに保持され、無効化・削除で外れる。
-  `clearThemeImages()` はパッケージ全体（ZIPの色と画像）を解除する。
+  `{slots, modes}`。パッケージは拡張ごと・モードごとに保持され、無効化・削除で外れる。
+  `clearThemeImages({mode})` は対象モードのパッケージ（ZIPの色と画像）を解除する。
+  表示モードは設定で選ぶ3状態で、切替は対応パッケージの切替そのもの:
+  `light`=標準（基本）着せ替え / `dark`=ブラック着せ替え /
+  `extension`=ユーザー拡張着せ替え。`mode` 省略時は全モードが対象
+  （従来動作）。パッケージ未設定のモードは内蔵のライト/ダーク配色になる。
   `ui.setTheme` の色変数とは別枠で、そちらは `clearTheme()` で解除する。
 - テーマ画像スロット: `gnb-bg`, `badge-bg`, `badge-new`,
   `nav-friends` / `nav-friends-selected`, `nav-chats` / `nav-chats-selected`,

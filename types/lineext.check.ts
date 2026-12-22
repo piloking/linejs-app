@@ -69,6 +69,7 @@ async function check(): Promise<void> {
   await lineext.ui.setTheme({ "--green": "#06c755" });
   const applied = await lineext.ui.applyThemeZip(
     new Blob([], { type: "application/zip" }),
+    { mode: "dark" },
   );
   void applied.name;
   void applied.slots;
@@ -79,7 +80,7 @@ async function check(): Promise<void> {
     "room-bg": new Blob([], { type: "image/png" }),
   });
   void merged.slots;
-  await lineext.ui.clearThemeImages();
+  await lineext.ui.clearThemeImages({ mode: "extension" });
   await lineext.ui.clearTheme();
   const res = await lineext.network.fetch("https://example.com/");
   void res.bodyText;

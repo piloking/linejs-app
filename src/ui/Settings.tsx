@@ -170,11 +170,15 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
               <legend>{tt("setting.theme.title", "画面表示モード")}</legend>
               <label class="radio-row">
                 <input type="radio" name="theme" checked={ui.theme === "light"} onChange={() => onUiChange({ ...ui, theme: "light" })} />
-                {tt("setting.theme.mode.light", "ライトモード")}
+                {tt("setting.theme.mode.light.standard", "ライトモード（標準着せ替え）")}
               </label>
               <label class="radio-row">
                 <input type="radio" name="theme" checked={ui.theme === "dark"} onChange={() => onUiChange({ ...ui, theme: "dark" })} />
-                {tt("setting.theme.mode.dark", "ダークモード")}
+                {tt("setting.theme.mode.dark.black", "ダークモード（ブラック着せ替え）")}
+              </label>
+              <label class="radio-row">
+                <input type="radio" name="theme" checked={ui.theme === "extension"} onChange={() => onUiChange({ ...ui, theme: "extension" })} />
+                {tt("setting.theme.mode.extension", "拡張着せ替え")}
               </label>
             </fieldset>
             <label class="check-row">

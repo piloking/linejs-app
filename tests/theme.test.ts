@@ -3,7 +3,7 @@
 // フィクスチャは実テーマZIPの theme.json 抜粋（色・画像名のみ）。
 import { describe, expect, it, vi } from "vitest";
 import type { LineBackend } from "../src/backend/types";
-import { ExtensionHost, type HostUi, type ThemePackage } from "../src/extensions/host";
+import { ExtensionHost, type HostUi, type ThemeMode, type ThemePackage } from "../src/extensions/host";
 import { MemoryExtensionStore } from "../src/extensions/store";
 import type { GuestTransport } from "../src/extensions/types";
 import { createZip } from "../src/extensions/zip";
@@ -249,17 +249,17 @@ describe("theme convert", () => {
 
 // ------------------------------------------------------------- host API --
 
-function fakeUi(): HostUi & { packages: (ThemePackage | null)[] } {
+function fakeUi(): HostUi & { packages: (Partial<Record<ThemeMode, ThemePackage>> | null)[] } {
   const ui = {
-    packages: [] as (ThemePackage | null)[],
+    packages: [] as (Partial<Record<ThemeMode, ThemePackage>> | null)[],
     toast: vi.fn(),
     confirm: async () => true,
     openPanel: vi.fn(),
     closePanel: vi.fn(),
     applyTheme: vi.fn(),
     applyIcons: vi.fn(),
-    applyThemePackage: (_id: string, pkg: ThemePackage | null) => {
-      ui.packages.push(pkg);
+    applyThemePackage: (_id: string, packages: Partial<Record<ThemeMode, ThemePackage>> | null) => {
+      ui.packages.push(packages);
     },
     applyTabsVisibility: vi.fn(),
     clipboardWriteText: vi.fn(async () => {}),
@@ -315,13 +315,15 @@ describe("theme extension API", () => {
     }) as { name: string; slots: string[] };
     expect(result.name).toBe("FixtureTheme");
     expect(result.slots).toContain("bubble-own");
-    expect(ui.packages.at(-1)?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(ui.packages.at(-1)?.light?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(ui.packages.at(-1)?.dark?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(ui.packages.at(-1)?.extension?.variables["--bubble-own"]).toBe("#fadf96");
 
     // 部分差し替えはマージされ、ZIPの色・他スロットは残る。
     await host.callApi("theme-ext", "ui.setThemeImages", {
       images: { "room-bg": pngBlob() },
     });
-    const merged = ui.packages.at(-1)!;
+    const merged = ui.packages.at(-1)!.light!;
     expect(merged.variables["--bubble-own"]).toBe("#fadf96");
     expect(merged.images["bubble-own"]).toBeDefined();
     expect(merged.images["room-bg"]).toBeDefined();
@@ -354,15 +356,71 @@ describe("theme extension API", () => {
     await host.setEnabled("theme-ext", false);
     expect(ui.packages.at(-1)).toBeNull();
     await host.setEnabled("theme-ext", true);
-    expect(ui.packages.at(-1)?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(ui.packages.at(-1)?.light?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(ui.packages.at(-1)?.dark?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(ui.packages.at(-1)?.extension?.variables["--bubble-own"]).toBe("#fadf96");
 
     const { host: host2, ui: ui2 } = await makeHost(store);
     await host2.restoreUiState();
-    expect(ui2.packages.at(-1)?.variables["--bubble-own"]).toBe("#fadf96");
-    expect(ui2.packages.at(-1)?.images["nav-friends"]).toBeDefined();
+    expect(ui2.packages.at(-1)?.light?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(ui2.packages.at(-1)?.light?.images["nav-friends"]).toBeDefined();
 
     await host2.uninstall("theme-ext");
     expect(ui2.packages.at(-1)).toBeNull();
     expect(await store.kvGet("theme-ext", "__themePackage")).toBeUndefined();
+  });
+
+  it("keeps light/dark/extension packages separate; clear is per-mode", async () => {
+    const store = new MemoryExtensionStore();
+    const { host, ui } = await makeHost(store);
+    await installThemeExt(host);
+    const dark = await host.callApi("theme-ext", "ui.applyThemeZip", {
+      blob: themeZipBlob(), mode: "dark",
+    }) as { modes: string[] };
+    expect(dark.modes).toEqual(["dark"]);
+    expect(ui.packages.at(-1)?.dark?.variables["--bubble-own"]).toBe("#fadf96");
+    expect(ui.packages.at(-1)?.light).toBeUndefined();
+    expect(ui.packages.at(-1)?.extension).toBeUndefined();
+
+    await host.callApi("theme-ext", "ui.setThemeImages", {
+      images: { "room-bg": pngBlob() }, mode: "extension",
+    });
+    expect(ui.packages.at(-1)?.extension?.images["room-bg"]).toBeDefined();
+    expect(ui.packages.at(-1)?.extension?.variables["--bubble-own"]).toBeUndefined();
+    // dark package untouched by extension merge
+    expect(ui.packages.at(-1)?.dark?.variables["--bubble-own"]).toBe("#fadf96");
+
+    await host.callApi("theme-ext", "ui.clearThemeImages", { mode: "dark" });
+    expect(ui.packages.at(-1)?.dark).toBeUndefined();
+    expect(ui.packages.at(-1)?.extension?.images["room-bg"]).toBeDefined();
+
+    await expect(host.callApi("theme-ext", "ui.applyThemeZip", {
+      blob: themeZipBlob(), mode: "sepia",
+    })).rejects.toThrow(/invalid theme mode/);
+
+    // persisted per-mode packages restore on restart
+    const { host: host2, ui: ui2 } = await makeHost(store);
+    await host2.restoreUiState();
+    expect(ui2.packages.at(-1)?.dark).toBeUndefined();
+    expect(ui2.packages.at(-1)?.extension?.images["room-bg"]).toBeDefined();
+  });
+
+  it("migrates legacy single package to all modes", async () => {
+    const store = new MemoryExtensionStore();
+    const { host, ui } = await makeHost(store);
+    await installThemeExt(host);
+    await store.kvSet("theme-ext", "__themePackage", {
+      variables: { "--bubble-own": "#123456" }, images: {}, name: "Legacy",
+    });
+    await host.restoreUiState();
+    expect(ui.packages.at(-1)?.light?.variables["--bubble-own"]).toBe("#123456");
+    expect(ui.packages.at(-1)?.dark?.variables["--bubble-own"]).toBe("#123456");
+    expect(ui.packages.at(-1)?.extension?.variables["--bubble-own"]).toBe("#123456");
+    // clearing one mode keeps the others, persisted in new format
+    await host.callApi("theme-ext", "ui.clearThemeImages", { mode: "extension" });
+    const saved = await store.kvGet("theme-ext", "__themePackage") as Record<string, unknown>;
+    expect(saved.light).toBeDefined();
+    expect(saved.dark).toBeDefined();
+    expect(saved.extension).toBeUndefined();
   });
 });
