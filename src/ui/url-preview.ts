@@ -1,4 +1,5 @@
 import { effectiveEndpoint, loadSettings, loadUi } from "../state/settings";
+import { appFetch, isLocalOrPrivateUrl } from "../fetch-router";
 import { tokenizeLinks } from "./links";
 
 /**
@@ -57,10 +58,14 @@ export function fetchUrlPreview(url: string): Promise<UrlPreviewData | null> {
   let pending = cache.get(key);
   if (!pending) {
     pending = (async () => {
-      const target = pageInfoUrl(effectiveEndpoint(loadSettings()), url);
+      const endpoint = effectiveEndpoint(loadSettings());
+      const target = pageInfoUrl(endpoint, url);
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const res = await fetch(target, { headers: { "Accept-Language": locale } });
+          const res = await appFetch(target, { headers: { "Accept-Language": locale } }, {
+            // User-configured (mock) endpoint: private-host exception.
+            allowPrivateHost: isLocalOrPrivateUrl(endpoint),
+          });
           if (!res.ok) {
             if (NO_RETRY_STATUS.has(res.status) || attempt === 2) return null;
           } else {

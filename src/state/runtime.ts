@@ -1,11 +1,25 @@
-// Runtime form detection: Chrome extension page vs bookmarklet / web page.
+// Runtime form detection: Chrome extension page vs userscript (GM
+// bridge) vs bookmarklet / web page.
 //
 // The extension build runs on a chrome-extension:// origin with
 // host_permissions for the LINE hosts (see extension/manifest.json), so
 // fetch to obs.line-apps.com is not subject to CORS and OBS "direct" mode
-// works there. The bookmarklet runs on a legy error page (same-origin RPC
-// only); cross-origin OBS fetch stays CORS-blocked, so OBS there remains
-// disabled / user-proxy only.
+// works there. The userscript form runs on the legy error page like the
+// bookmarklet (same origin, same storage), but its loader hands the
+// bundle a GM_xmlhttpRequest bridge, so cross-origin fetch through the
+// fetch router (src/fetch-router.ts) escapes CORS / mixed content and
+// OBS "direct" / theme STORE http work there too. The plain bookmarklet
+// and web forms have neither: cross-origin OBS fetch stays CORS-blocked,
+// so OBS there remains disabled / user-proxy only.
+//
+// What the GM form deliberately does NOT change: device default and
+// LIFF display form stay non-extension (no LIFF bridge / UA spoofing is
+// possible from a userscript), and PUSH stays same-origin (pool
+// rotation is pinned; see backend.ts).
+
+import { gmRedirectOptionSupported, gmScriptHandler, hasGmBridge } from "../fetch-router";
+
+export { gmRedirectOptionSupported, gmScriptHandler, hasGmBridge };
 
 interface ChromeRuntimeLike {
   runtime?: { id?: string };
@@ -23,6 +37,41 @@ export function isExtensionRuntime(): boolean {
       location.protocol.startsWith("chrome-extension");
   } catch {
     return false;
+  }
+}
+
+/**
+ * True in the userscript form: page origin (legy) plus a GM bridge from
+ * the loader. An extension page never counts, even if a bridge global
+ * somehow existed there.
+ */
+export function isUserscriptGmRuntime(): boolean {
+  return !isExtensionRuntime() && hasGmBridge();
+}
+
+export type RuntimeForm = "extension" | "userscript-gm" | "page";
+
+export function runtimeForm(): RuntimeForm {
+  if (isExtensionRuntime()) return "extension";
+  if (hasGmBridge()) return "userscript-gm";
+  return "page";
+}
+
+/**
+ * True when cross-origin fetch is not CORS/mixed-content bound:
+ * extension host_permissions, or the userscript GM bridge. This is the
+ * gate for OBS "direct" and theme STORE http downloads.
+ */
+export function hasCrossOriginFetch(): boolean {
+  return isExtensionRuntime() || isUserscriptGmRuntime();
+}
+
+/** Human-readable form name for approval dialogs and notices. */
+export function runtimeLabel(): string {
+  switch (runtimeForm()) {
+    case "extension": return "Chrome拡張版";
+    case "userscript-gm": return "userscript版（GM）";
+    default: return "ブックマークレット版";
   }
 }
 

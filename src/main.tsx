@@ -1,3 +1,6 @@
+// Capture + delete any GM bridge globals at startup (fetch-router
+// module evaluation does the handoff; normally absent in this form).
+import "./fetch-router";
 import { render } from "preact";
 import { App } from "./app";
 import { loadSettings, loadUi } from "./state/settings";

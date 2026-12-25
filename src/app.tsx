@@ -57,7 +57,8 @@ import {
 } from "./theme/convert";
 import type { ThemeIconSet, ThemeIconSlot } from "./extensions/types";
 import { LIFF_SCOPE_DESCRIPTIONS } from "./extensions/liff";
-import { isExtensionRuntime } from "./state/runtime";
+import { isExtensionRuntime, runtimeLabel } from "./state/runtime";
+import { appFetch } from "./fetch-router";
 import { logEvent } from "./debug/log";
 import { createExtensionStore, type ExtensionStore } from "./extensions/store";
 import { createBrowserTransportFactory, setPanelVisible } from "./extensions/runtime";
@@ -100,7 +101,7 @@ async function loadBuiltinTheme(
 ): Promise<ThemePackage | null> {
   const kvKey = `__builtinTheme:${builtin.id}`;
   try {
-    const res = await fetch(builtin.url);
+    const res = await appFetch(builtin.url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     const match = /"zipBase64":"([A-Za-z0-9+/=]+)"/.exec(text);
@@ -434,7 +435,7 @@ export function App({ backend }: { backend: LineBackend }) {
     };
     const host = new ExtensionHost({
       backend,
-      runtimeLabel: isExtensionRuntime() ? "Chrome拡張版" : "ブックマークレット版",
+      runtimeLabel: runtimeLabel(),
       store: extStore,
       createTransport: createBrowserTransportFactory(() => {
         const container = panelContainerRef.current;

@@ -6,6 +6,9 @@
 // (bookmarklet/loader.txt) cache-busts the bundle URL on every click so the
 // bundle re-executes; cross-execution state (original body nodes, dispose
 // callback) therefore lives on `window`, not in module scope.
+// Capture + delete the userscript loader's GM bridge globals before
+// anything else runs (fetch-router module evaluation does the handoff).
+import "./fetch-router";
 import { h, render } from "preact";
 import { App } from "./app";
 import { MockBackend } from "./backend/mock";

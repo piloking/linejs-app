@@ -23,12 +23,21 @@
 //  - OBS transfer progress/cancel: the backend installs a control object
 //    for the duration of an upload/download. Uploads then go through
 //    XMLHttpRequest (fetch has no upload progress), downloads count bytes
-//    off the response body. The AbortSignal cancels either.
+//    off the response body. The AbortSignal cancels either. On the
+//    userscript GM path XHR would be CORS-blocked cross-origin and GM
+//    upload progress is not available (Tampermonkey documents none), so
+//    GM uploads report an indeterminate "uploading" phase instead.
+//  - The final send goes through the app fetch router
+//    (src/fetch-router.ts): same-origin stays native fetch (PUSH
+//    streaming intact), cross-origin uses the GM bridge when present.
+//    A user-configured mock endpoint on a local/private host is the one
+//    private-host exception this layer claims.
 //  - Everything else passes through untouched (same-origin bookmarklet RPC,
 //    LEGY /enc, sticker CDN, ...).
 
 import type { ConnectionSettings, MediaTransferProgress } from "../types";
 import { logEvent } from "../../debug/log";
+import { appFetch, hasGmBridge, isLocalOrPrivateUrl } from "../../fetch-router";
 
 export interface ResolvedEndpoint {
   /** Value passed as BaseClient `endpoint` (host or host:port, no scheme). */
@@ -54,7 +63,7 @@ export class ObsDisabledError extends Error {
   constructor() {
     super(
       "OBS（メディアのダウンロード/アップロード）は設定で無効化されています。" +
-        "Chrome拡張版では設定画面で OBS モードを direct に、" +
+        "Chrome拡張版・userscript版では設定画面で OBS モードを direct に、" +
         "ブックマークレット版では proxy（自前プロキシ）に変更してください。",
     );
     this.name = "ObsDisabledError";
@@ -225,7 +234,7 @@ export function createLineFetch(
     try {
       url = new URL(request.url);
     } catch {
-      return globalThis.fetch(request);
+      return appFetch(request);
     }
 
     if (OBS_HOSTS.has(url.hostname)) {
@@ -255,12 +264,30 @@ export function createLineFetch(
       }
 
       const isUpload = request.method !== "GET" && request.method !== "HEAD";
+      // Mock-endpoint exception for the router's private-host block:
+      // direct OBS rewritten onto a user-configured local mock origin.
+      const allowPrivateHost = settings.obsMode === "direct" &&
+        endpoint.rewriteOrigin !== null &&
+        isLocalOrPrivateUrl(endpoint.rewriteOrigin);
+      // Cross-origin GM upload: no XHR (CORS) and no GM upload
+      // progress, so the phase is indeterminate (no loaded/total).
+      const gmCrossOrigin = hasGmBridge() && (() => {
+        try {
+          return new URL(target).origin !== location.origin;
+        } catch {
+          return false;
+        }
+      })();
       const sendOnce = async (headers: Headers): Promise<Response> => {
-        if (isUpload && control.onProgress && typeof XMLHttpRequest !== "undefined") {
+        if (isUpload && control.onProgress && !gmCrossOrigin &&
+          typeof XMLHttpRequest !== "undefined") {
           return xhrUpload(request, target, control, headers);
         }
+        if (isUpload && gmCrossOrigin) {
+          control.onProgress?.({ phase: "uploading" });
+        }
         const rewritten = await rewriteRequest(request, target, control.signal, headers);
-        return globalThis.fetch(rewritten);
+        return appFetch(rewritten, undefined, { allowPrivateHost });
       };
 
       // Headers pass through untouched: linejs base.obs already put
@@ -276,12 +303,16 @@ export function createLineFetch(
     }
 
     if (endpoint.rewriteOrigin && url.origin === `https://${endpoint.host}`) {
-      return globalThis.fetch(
+      return appFetch(
         await rewriteRequest(request, `${endpoint.rewriteOrigin}${url.pathname}${url.search}`),
+        undefined,
+        // User-configured mock endpoint (e.g. http://127.0.0.1:PORT):
+        // the established private-host exception on the GM path.
+        { allowPrivateHost: isLocalOrPrivateUrl(endpoint.rewriteOrigin) },
       );
     }
 
-    return globalThis.fetch(request);
+    return appFetch(request);
   };
   // RPC summary log: method + host/path + status + duration only.
   // Headers, query and bodies (tokens, E2EE) are never logged.
