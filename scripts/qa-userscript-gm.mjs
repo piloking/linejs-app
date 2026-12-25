@@ -11,7 +11,7 @@
 //   piloking.github.io     builtin theme (404; GM routing is the point)
 //   obs-proxy.qa.example   OBS user-proxy target, forwarded to the mock
 //   dl.shop.line.naver.jp  theme STORE http (icon checks + theme.zip)
-//   w.line.me              liff.fetch poll target (token echo for scrub)
+//   w.line.me              noliff poll target (token header echo)
 // Anything else external is aborted and recorded as a failure.
 //
 // Phases:
@@ -24,8 +24,9 @@
 //    succeeds through GM.
 //  C Tampermonkey + mock backend: theme STORE http install via
 //    network.fetch->GM, network.fetch error shape (TypeError),
-//    liff.fetch with redirect:"error" passed to GM, token scrubbed.
-//  D Violentmonkey: liff.fetch fails closed before any GM call.
+//    noliff token (requestToken) + network.fetch redirect:"error"
+//    passed to GM.
+//  D Violentmonkey: credential network.fetch fails closed before GM.
 //
 // Usage: npm run build:bookmarklet && node scripts/qa-userscript-gm.mjs [legyMockBaseUrl]
 // Requires legy-mock-proxy mock on 8917 (or the given base URL).
@@ -207,8 +208,7 @@ await page.route("http://dl.shop.line.naver.jp/**", async (route) => {
   }
 });
 
-// liff.fetch poll target: echoes the token header so the host-side
-// scrub can be verified.
+// noliff poll target: echoes the token header the extension attached.
 await page.route("https://w.line.me/**", async (route) => {
   const req = route.request();
   if (req.method() === "OPTIONS") {
@@ -445,7 +445,7 @@ try {
     obsProxyRequests.some((r) => r.startsWith("POST /r/")),
     obsProxyRequests.join(" | "));
 
-  // ---- Phase C: mock backend, theme STORE http + liff.fetch (TM) ---
+  // ---- Phase C: mock backend, theme STORE http + noliff token (TM) ---
   await launchOnSn({
     scriptHandler: "Tampermonkey",
     settings: { obsMode: "direct", backendKind: "mock" },
@@ -525,41 +525,62 @@ try {
     netError?.name === "TypeError" && /Failed to fetch/.test(netError.message),
     JSON.stringify(netError));
 
-  // liff.fetch under Tampermonkey: redirect:"error" reaches GM.
+  // noliff under Tampermonkey: requestToken hands the token to the
+  // extension, which attaches it via network.fetch redirect:"error".
   await installBundled("noliff");
-  const liffCall = page.evaluate(async () => {
+  const tokenCall = page.evaluate(async () => {
     try {
-      const result = await window.__lineextHost.callApi("noliff", "liff.fetch", {
+      const result = await window.__lineextHost.callApi("noliff", "liff.requestToken", {
         liffId: "1477715170-Pl2JnXpR",
-        url: "https://w.line.me/poll/ajax/qa",
-        method: "GET",
+        scopes: ["profile", "openid"],
       });
       return { ok: true, result };
     } catch (e) {
       return { ok: false, name: e?.name ?? "", message: String(e?.message ?? e) };
     }
   });
-  await page.waitForSelector("text=LIFF APIプロキシの利用", { timeout: 15000 });
+  await page.waitForSelector("text=LIFFトークンの要求", { timeout: 15000 });
   const dialogText = await page.locator("body").innerText();
   check("C approval dialog labels userscript GM form",
     dialogText.includes("userscript版（GM）"));
-  await page.locator("button", { hasText: "承認して利用" }).click();
-  const liffResult = await liffCall;
-  check("C liff.fetch succeeds via GM (TM)",
+  check("C approval dialog says token is handed to the extension",
+    dialogText.includes("accessToken"));
+  await page.locator("button", { hasText: "承認して渡す" }).click();
+  const tokenResult = await tokenCall;
+  check("C requestToken returns accessToken to the extension",
+    tokenResult.ok === true && typeof tokenResult.result?.accessToken === "string" &&
+      tokenResult.result.accessToken.length > 0,
+    JSON.stringify(tokenResult).slice(0, 200));
+  const liffResult = await page.evaluate(async (accessToken) => {
+    try {
+      const result = await window.__lineextHost.callApi("noliff", "network.fetch", {
+        url: "https://w.line.me/poll/ajax/qa",
+        init: {
+          method: "GET",
+          headers: { "X-Liff-Token": `Bearer ${accessToken}` },
+          redirect: "error",
+        },
+      });
+      return { ok: true, result };
+    } catch (e) {
+      return { ok: false, name: e?.name ?? "", message: String(e?.message ?? e) };
+    }
+  }, tokenResult.result?.accessToken ?? "");
+  check("C noliff network.fetch succeeds via GM (TM)",
     liffResult.ok === true && liffResult.result?.status === 200,
     JSON.stringify(liffResult).slice(0, 200));
-  check("C liff.fetch token scrubbed from result",
+  check("C extension-attached token header reached the API",
     typeof liffResult.result?.bodyText === "string" &&
-      liffResult.result.bodyText.includes("[redacted]") &&
-      !/Bearer [A-Za-z0-9]/.test(liffResult.result.bodyText),
+      liffResult.result.bodyText.includes(
+        `Bearer ${tokenResult.result?.accessToken ?? ""}`),
     liffResult.result?.bodyText ?? "");
   calls = await gmCalls();
   const liffGm = calls.filter((c) => c.url.startsWith("https://w.line.me/"));
-  check("C liff.fetch GM details carry redirect:error",
+  check("C network.fetch GM details carry redirect:error",
     liffGm.length === 1 && liffGm[0].redirect === "error",
     JSON.stringify(liffGm.map((c) => `${c.method} ${c.url} redirect=${c.redirect}`)));
 
-  // ---- Phase D: Violentmonkey liff.fetch fails closed ---------------
+  // ---- Phase D: Violentmonkey credential fetch fails closed ----------
   await launchOnSn({
     scriptHandler: "Violentmonkey",
     settings: { obsMode: "direct", backendKind: "mock" },
@@ -569,25 +590,28 @@ try {
   await page.waitForFunction(
     () => window.__lineextHost?.records().some((r) => r.id === "noliff"),
     null, { timeout: 15000 });
-  const vmCall = page.evaluate(async () => {
+  const vmResult = await page.evaluate(async () => {
     try {
-      const result = await window.__lineextHost.callApi("noliff", "liff.fetch", {
-        liffId: "1477715170-Pl2JnXpR",
+      const result = await window.__lineextHost.callApi("noliff", "network.fetch", {
         url: "https://w.line.me/poll/ajax/qa-vm",
-        method: "GET",
+        init: {
+          method: "GET",
+          headers: { "X-Liff-Token": "Bearer qa-dummy" },
+          redirect: "error",
+        },
       });
       return { ok: true, result };
     } catch (e) {
       return { ok: false, name: e?.name ?? "", message: String(e?.message ?? e) };
     }
   });
-  // Fail-closed happens before the approval dialog / token issuance.
-  const vmResult = await vmCall;
-  check("D Violentmonkey liff.fetch fails closed",
+  // The fetch router fails closed before any GM call (VM always
+  // follows redirects, so the token header could leak).
+  check("D Violentmonkey credential network.fetch fails closed",
     vmResult.ok === false && /redirect/.test(vmResult.message),
     JSON.stringify(vmResult).slice(0, 200));
   calls = await gmCalls();
-  check("D no GM call was made for the liff.fetch target",
+  check("D no GM call was made for the poll target",
     !calls.some((c) => c.url.startsWith("https://w.line.me/")),
     calls.map((c) => c.url).join(" | "));
 
