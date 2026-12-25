@@ -131,7 +131,7 @@ LIFF宣言（`liff.token` スコープ）: manifest に
   allow-forms は panel 内 `<form>` の submit イベントを発火させるためだけ
   （文書CSPの `form-action 'none'` で実送信・遷移は遮断）。Chrome拡張版では
   manifest の sandbox CSP にも allow-forms が必要（無いと blob guest 文書で
-  form が再ブロックされ、mid-tools の検索等が無反応になる）。
+  form が再ブロックされ、mid-tools のmid入力等が無反応になる）。
   Chrome拡張版ではMV3の `script-src 'self'` がsrcdoc内インライン
   scriptとblob Workerを止めるため、manifestのsandboxページ
   （`ext-sandbox.html`）経由で文書をblobとして読み込む

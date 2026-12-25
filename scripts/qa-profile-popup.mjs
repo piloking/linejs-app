@@ -256,11 +256,10 @@ async function openPanelFromRoom(chatMid = "c-group-dev") {
   await gotoHash(`#/chats/${chatMid}`, ".talk-room");
   const labels = await page.evaluate(() =>
     [...document.querySelectorAll(".room-actions button")].map((b) => b.textContent.trim()));
-  const label = labels.includes("mid入力") ? "mid入力"
-    : labels.includes("mid検索") ? "mid検索" : null;
-  assert(label, `chatHeader has no mid入力/mid検索 button: ${labels.join("|")}`);
+  const label = labels.includes("mid入力") ? "mid入力" : null;
+  assert(label, `chatHeader has no mid入力 button: ${labels.join("|")}`);
   await clickExact(".room-actions", label, EXT_NAME);
-  await waitPanel(/mid入力|mid検索/);
+  await waitPanel(/mid入力/);
   return label;
 }
 

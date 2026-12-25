@@ -35,7 +35,7 @@ const sandboxFile = fileURLToPath(new URL("../extension/ext-sandbox.html", impor
 const APP_CSP = "script-src 'self'; object-src 'self'";
 // Mirrors extension/manifest.json content_security_policy.sandbox.
 // allow-forms is required there (and on the panel iframe) or the blob
-// guest document re-blocks panel <form> submits (mid-tools search).
+// guest document re-blocks panel <form> submits (mid-tools mid入力).
 const SANDBOX_CSP = "sandbox allow-scripts allow-forms; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; object-src 'self'";
 const MIME = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
@@ -76,7 +76,7 @@ const BUNDLED = [
   ["hide-read", "既読を隠す"],
   ["liff-sample", "LIFFトークン サンプル"],
   ["markdown", "Markdown有効化"],
-  ["mid-tools", "midコピー / mid検索"],
+  ["mid-tools", "midコピー / mid入力"],
   ["noliff", "noliff"],
   ["raw-thrift", "生thriftデータ表示"],
   ["read-users", "既読ユーザーの表示"],
@@ -440,7 +440,7 @@ try {
       page.locator('.friendlist-item[data-mid="u-ken"]').first(), ".list-menu-overlay");
     assert(menu.includes("midコピー"), `menu: ${menu.replace(/\n/g, "|")}`);
     const since = await toastCount();
-    await clickExact(".list-menu-overlay", "midコピー", "midコピー / mid検索");
+    await clickExact(".list-menu-overlay", "midコピー", "midコピー / mid入力");
     try {
       return await waitToast(/midをコピーしました: u-ken/, since, 5000);
     } catch {
@@ -497,7 +497,7 @@ try {
       await rightClickMenu(
         page.locator('.friendlist-item[data-mid="u-aoi"]').first(), ".list-menu-overlay");
       const since = await toastCount();
-      await clickExact(".list-menu-overlay", "midコピー", "midコピー / mid検索");
+      await clickExact(".list-menu-overlay", "midコピー", "midコピー / mid入力");
       const text = await waitPanel("mid-tools", /コピーできませんでした/);
       const value = await page.frameLocator('.ext-panel[data-ext-id="mid-tools"] iframe')
         .locator('input[aria-label="mid"]').inputValue();
@@ -528,7 +528,7 @@ try {
 
   await attempt("mid-tools", "chatHeader mid (copy chat mid)", async () => {
     const since = await toastCount();
-    await clickExact(".room-actions", "mid", "midコピー / mid検索");
+    await clickExact(".room-actions", "mid", "midコピー / mid入力");
     try {
       return await waitToast(/midをコピーしました: c-group-dev/, since, 5000);
     } catch {
@@ -538,14 +538,20 @@ try {
   });
   await closePanel("mid-tools");
 
-  await attempt("mid-tools", "chatHeader mid検索 -> panel search u-ken", async () => {
-    await clickExact(".room-actions", "mid検索", "midコピー / mid検索");
-    await waitPanel("mid-tools", /mid検索/);
+  await attempt("mid-tools", "chatHeader mid入力 -> panel profilePopup u-ken", async () => {
+    await clickExact(".room-actions", "mid入力", "midコピー / mid入力");
+    await waitPanel("mid-tools", /mid入力/);
     const frame = page.frameLocator('.ext-panel[data-ext-id="mid-tools"] iframe');
     await frame.locator("#mid").fill("u-ken");
     await frame.locator('button[type="submit"]').click();
-    const text = await waitPanel("mid-tools", /鈴木 健/);
-    assert(text.includes("u-ken"), "search result missing mid");
+    await page.waitForFunction(
+      () => document.querySelector(".profile-modal")?.getAttribute("data-mid") === "u-ken",
+      null, { timeout: 8000 });
+    const text = await page.locator(".profile-modal").innerText();
+    assert(text.includes("鈴木 健"), "profile modal missing name");
+    assert(text.includes("u-ken"), "profile modal missing mid");
+    await page.locator(".profile-modal .profile-close").first().click();
+    await page.waitForFunction(() => !document.querySelector(".profile-modal"), null, { timeout: 8000 });
     return text.replace(/\s+/g, " ").slice(0, 140);
   });
   await closePanel("mid-tools");
@@ -580,7 +586,7 @@ try {
   await attempt("mid-tools", "messageMenu 送信者midコピー", async () => {
     await rightClickMenu(textMsg(), ".msg-menu-overlay");
     const since = await toastCount();
-    await clickExact(".msg-menu-overlay", "送信者midコピー", "midコピー / mid検索");
+    await clickExact(".msg-menu-overlay", "送信者midコピー", "midコピー / mid入力");
     try {
       return await waitToast(/midをコピーしました: u-ken/, since, 5000);
     } catch {
@@ -712,7 +718,7 @@ try {
     await gotoHash("#/friends", ".friendlist-item");
     await rightClickMenu(page.locator('.friendlist-item[data-mid="u-ken"]').first(), ".list-menu-overlay");
     const since = await toastCount();
-    await clickExact(".list-menu-overlay", "midコピー", "midコピー / mid検索");
+    await clickExact(".list-menu-overlay", "midコピー", "midコピー / mid入力");
     try {
       return await waitToast(/midをコピーしました: u-ken/, since, 5000);
     } catch {

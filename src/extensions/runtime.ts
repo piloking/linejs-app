@@ -6,7 +6,7 @@ import { parseWebExtensionUrl, webManifestApprovalError } from "./web";
 // Browser transports: ui.panel -> sandbox iframe (allow-scripts +
 // allow-forms, opaque origin, kept alive while hidden); otherwise ->
 // Worker. allow-forms only lets panel <form> submit events fire (e.g.
-// mid-tools search); the guest document CSP meta (form-action 'none')
+// mid-tools mid入力); the guest document CSP meta (form-action 'none')
 // still blocks any actual form submission/navigation. The extension
 // sandbox CSP in the manifest must carry allow-forms too, or the
 // sandbox page's CSP re-blocks forms in the blob guest document.

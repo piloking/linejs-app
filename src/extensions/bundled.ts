@@ -106,7 +106,7 @@ export const BUNDLED_EXTENSIONS: BundledExtension[] = [
     "manifest.json": markdownManifest,
     "main.js": markdownMain,
   }),
-  bundled("mid-tools", "midコピー / mid検索", "midのコピーと、midによるユーザー検索", {
+  bundled("mid-tools", "midコピー / mid入力", "midのコピーと、mid入力によるプロフィール表示", {
     "manifest.json": midToolsManifest,
     "panel.html": midToolsPanelHtml,
     "panel.css": midToolsPanelCss,

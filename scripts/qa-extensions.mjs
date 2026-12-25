@@ -72,7 +72,7 @@ async function installBundled(page, name) {
     // Install all bundled extensions through the approval UI.
     for (const name of [
       "既読ユーザーの表示", "既読を隠す", "送信取り消し無効化", "表示名変更",
-      "タブ管理", "送信操作確認", "Markdown有効化", "midコピー / mid検索",
+      "タブ管理", "送信操作確認", "Markdown有効化", "midコピー / mid入力",
       "スタンプをgifコピー", "着せ替え（ローカルテーマ）",
     ]) {
       const modal = await installBundled(page, name);

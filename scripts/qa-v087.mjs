@@ -80,7 +80,7 @@ const panelState = () => page.evaluate(() => {
 try {
   await login();
   await installBundled("生thriftデータ表示");
-  await installBundled("midコピー / mid検索");
+  await installBundled("midコピー / mid入力");
 
   // Reload: extension host restarts from IndexedDB while the app goes
   // boot -> ready. This is the reported "button shows, click does
