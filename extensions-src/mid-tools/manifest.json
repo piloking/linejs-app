@@ -1,22 +1,22 @@
 {
   "manifestVersion": 1,
   "id": "mid-tools",
-  "name": "midコピー / mid検索",
-  "version": "1.0.2",
-  "description": "midをコピーしたり、midでユーザーを検索します（K2ge3Air同梱）",
+  "name": "midコピー / mid入力",
+  "version": "1.1.0",
+  "description": "midをコピーしたり、midを入力してプロフィールを表示します（K2ge3Air同梱）",
   "author": "piloking",
   "ui": {
-    "panel": { "entry": "panel.html", "title": "mid検索", "width": 380, "height": 420 },
+    "panel": { "entry": "panel.html", "title": "mid入力", "width": 380, "height": 420 },
     "buttons": [
       { "id": "copy-mid-friend", "location": "friendMenu", "label": "midコピー" },
       { "id": "copy-mid-message", "location": "messageMenu", "label": "送信者midコピー" },
       { "id": "copy-mid-chat", "location": "chatHeader", "label": "mid" },
-      { "id": "search-mid", "location": "chatHeader", "label": "mid検索" },
+      { "id": "input-mid", "location": "chatHeader", "label": "mid入力" },
       { "id": "copy-mid-user", "location": "userMenu", "label": "midコピー" },
       { "id": "copy-mid-chatlist", "location": "chatListItem", "label": "midコピー" },
       { "id": "copy-mid-square", "location": "squareMenu", "label": "midコピー" },
       { "id": "copy-mid-squarechat", "location": "squareChatMenu", "label": "midコピー" }
     ]
   },
-  "scopes": ["ui.button", "ui.panel", "clipboard.write", "friends.read", "ui.toast"]
+  "scopes": ["ui.button", "ui.panel", "clipboard.write", "ui.toast", "ui.profilePopup"]
 }

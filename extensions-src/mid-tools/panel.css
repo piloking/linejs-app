@@ -3,4 +3,5 @@ h1 { font-size: 16px; margin: 0 0 8px; }
 form { display: flex; gap: 8px; }
 input { flex: 1; min-height: 44px; padding: 8px; font-size: 16px; min-width: 0; box-sizing: border-box; }
 button { min-height: 44px; padding: 8px 14px; }
-.muted { color: #767b82; word-break: break-all; }
+#result { margin-top: 10px; word-break: break-all; }
+#result input { width: 100%; margin-top: 6px; }
