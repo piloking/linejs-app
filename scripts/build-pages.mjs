@@ -28,6 +28,12 @@
 //                            ライト（標準）/ブラック着せ替えzipの
 //                            base64キャッシュ (themes/ からコピー、
 //                            ブックマークレット用)
+//   docs/linejs-app.user.js  Tampermonkey/Violentmonkey userscript
+//                            loader (bookmarklet/make-userscript.mjs);
+//                            auto-starts on legy-jp /sn and hands the
+//                            bundle a GM_xmlhttpRequest bridge
+//   docs/linejs-app.meta.js  userscript metadata only (@updateURL
+//                            target for update checks)
 //   docs/lineextweb.js       web extension client (web/lineextweb.js);
 //                            extension pages load it and are installed
 //                            into linejs-app from their URL
@@ -38,6 +44,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFi
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildLoader, defaultBundleUrl } from "../bookmarklet/make-loader.mjs";
+import { buildUserscript, buildUserscriptMeta } from "../bookmarklet/make-userscript.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -143,6 +150,14 @@ console.log("wrote updates.xml (policy install / self-hosted update)");
 // Main loader / loader.txt: always-latest (fixed-name bundle URL).
 const loader = buildLoader(bundleUrl);
 writeFileSync(join(outDir, "loader.txt"), loader + "\n");
+
+// Userscript loader + update-check metadata. @version is the package
+// version (mechanical sync); the loader body injects the same
+// fixed-name latest bundle as the bookmarklet loader, so installed
+// userscripts pick up new releases without an update of their own.
+writeFileSync(join(outDir, "linejs-app.user.js"), buildUserscript({ version, bundleUrl }));
+writeFileSync(join(outDir, "linejs-app.meta.js"), buildUserscriptMeta({ version, bundleUrl }));
+console.log(`wrote linejs-app.user.js + linejs-app.meta.js (userscript loader, version ${version})`);
 
 const escapeAttr = (s) =>
   s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
