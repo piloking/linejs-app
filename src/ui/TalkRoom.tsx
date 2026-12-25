@@ -1107,6 +1107,16 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       if (bottom) setPendingNew(0);
     },
   });
+  // Stable ref callback: an inline ref is re-invoked by Preact on
+  // every render (null, then the same element), and virtual.scrollRef
+  // treated each call as initialization, snapping slow upward
+  // scrolling back to the bottom while stickBottomRef was still true
+  // (2026-12-25). virtual.scrollRef itself is useCallback-stable.
+  const virtualScrollRef = virtual.scrollRef;
+  const roomScrollRef = useCallback((el: HTMLDivElement | null) => {
+    scrollElRef.current = el;
+    virtualScrollRef(el);
+  }, [virtualScrollRef]);
 
   const appendOwn = (m: MessageDto) => {
     stickBottomRef.current = true;
@@ -1436,6 +1446,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       offset - container.clientHeight / 2 + virtual.heightOf(rowIndex) / 2,
     );
     logScrollDebug("talk", container, `jump-offset id=${targetId} row=${rowIndex}`, beforeJump);
+    // Render the target window now; do not rely on the scroll event
+    // (or a per-render ref sync, which the stable ref removed).
+    virtual.syncScrollState();
     let tries = 0;
     const retry = () => {
       const rendered = findEl();
@@ -2334,7 +2347,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         </div>
       )}
 
-      <div class="room-scroll content-area" ref={(el) => { scrollElRef.current = el; virtual.scrollRef(el); }} role="log" aria-label={`${title}のメッセージ`}>
+      <div class="room-scroll content-area" ref={roomScrollRef} role="log" aria-label={`${title}のメッセージ`}>
         {error && <ErrorBox message={error} onRetry={() => void load()} />}
         {messages === null && <Spinner />}
         {cursor && (

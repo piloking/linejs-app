@@ -10,11 +10,21 @@
 // the user scrolls: an upward gesture (wheel / touch drag / scrollbar
 // drag / keys) detaches synchronously, before the scroll itself, and
 // scrolling more than STICK_BOTTOM_PX away from the bottom detaches
-// in the scroll handler (also synchronous, not rAF). Follow resumes
-// only when scrolling back down to within STICK_BOTTOM_PX of the
-// bottom. While detached, appends / re-renders / resizes never move
-// scrollTop. Callers may still force the flag (initial load, own
-// send, scroll-down button, jump/loadOlder clearing it).
+// in the scroll handler (also synchronous, not rAF). Touch detach is
+// judged by cumulative travel from touchstart, so a slow drag in
+// sub-threshold steps still detaches. Follow resumes only when
+// scrolling back down to within STICK_BOTTOM_PX of the bottom. While
+// detached, appends / re-renders / resizes never move scrollTop.
+// Callers may still force the flag (initial load, own send,
+// scroll-down button, jump/loadOlder clearing it).
+//
+// The initial bottom landing (scrollRef-init-bottom) fires only on
+// the first attach of a container element, never on a re-attach of
+// the same element and never mid-gesture: an inline ref callback is
+// re-invoked by Preact on every render (null, then the same element),
+// and treating that as initialization snapped slow upward scrolling
+// (touch / scrollbar drag, < STICK_BOTTOM_PX per step) back to the
+// bottom before detach could ever fire (2026-12-25).
 //
 // The pure range/offset math is exported for unit tests.
 
@@ -123,6 +133,14 @@ export interface VirtualList {
   /** Ref callback for each rendered item wrapper. */
   measureRef: (key: string) => (el: HTMLElement | null) => void;
   scrollToBottom: () => void;
+  /**
+   * Re-read container scrollTop/clientHeight into state. Call after
+   * moving scrollTop programmatically outside this hook (jump to a
+   * message): the rendered window must follow without waiting for
+   * the scroll event. (Previously an inline scrollRef re-invoked on
+   * every render happened to sync this; the ref is stable now.)
+   */
+  syncScrollState: () => void;
   /** Height currently assumed for an item (measured or estimated). */
   heightOf: (index: number) => number;
 }
@@ -130,6 +148,11 @@ export interface VirtualList {
 export function useVirtualList(options: VirtualListOptions): VirtualList {
   const { keys, estimateHeight, overscanPx = 600, stickBottomRef, onNearTop, nearTopPx = 240, anchorPrepend = true, debugLabel } = options;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  // Element the initial bottom landing already ran for. Kept across
+  // the synchronous null -> same-element sequence of an inline ref
+  // re-invocation; cleared on a later microtask if the container
+  // really unmounted, so a genuine remount initializes again.
+  const initElRef = useRef<HTMLDivElement | null>(null);
   const measuredRef = useRef(new Map<string, number>());
   const [measureVersion, setMeasureVersion] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
@@ -146,14 +169,24 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
     el.scrollHeight - el.scrollTop - el.clientHeight;
 
   // Programmatic scrollTop assignment with [scroll-debug] logging.
+  // Also syncs the scrollTop state so the rendered window follows
+  // immediately, without waiting for the scroll event.
   const setScrollTopDebug = useCallback(
     (el: HTMLDivElement, value: number, tag: string) => {
       const before = el.scrollTop;
       el.scrollTop = value;
+      if (containerRef.current === el) setScrollTop(el.scrollTop);
       if (debugLabel) logScrollDebug(debugLabel, el, tag, before);
     },
     [debugLabel],
   );
+
+  const syncScrollState = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    setViewportHeight(el.clientHeight);
+    setScrollTop(el.scrollTop);
+  }, []);
 
   // Set follow state and notify onScrollState when it flips.
   const setStick = useCallback((el: HTMLDivElement, stick: boolean) => {
@@ -315,10 +348,24 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
 
   const scrollRef = useCallback((el: HTMLDivElement | null) => {
     containerRef.current = el;
-    if (!el) return;
+    if (!el) {
+      // Inline-ref churn re-attaches the same element synchronously;
+      // only a container still gone on the next microtask counts as
+      // unmounted and may initialize again on remount.
+      queueMicrotask(() => {
+        if (!containerRef.current) initElRef.current = null;
+      });
+      return;
+    }
     setViewportHeight(el.clientHeight);
     setScrollTop(el.scrollTop);
-    if (optionsRef.current.stickBottomRef?.current) {
+    // Initial bottom landing only for a newly attached element and
+    // never while the user is dragging: re-attaching the same
+    // element (inline ref re-invoked per render) must not snap a
+    // slow upward scroll back to the bottom.
+    const isNewEl = initElRef.current !== el;
+    initElRef.current = el;
+    if (isNewEl && !interactingRef.current && optionsRef.current.stickBottomRef?.current) {
       setScrollTopDebug(el, el.scrollHeight, "scrollRef-init-bottom");
     }
   }, [setScrollTopDebug]);
@@ -364,19 +411,20 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY < 0) detachOnGesture();
     };
-    let touchY: number | null = null;
+    // Cumulative travel from touchstart, not per-event delta: a slow
+    // drag in 2px steps must still detach once it adds up past 4px.
+    let touchStartY: number | null = null;
     const onTouchStart = (e: TouchEvent) => {
       interactingRef.current = true;
-      touchY = e.touches[0]?.clientY ?? null;
+      touchStartY = e.touches[0]?.clientY ?? null;
     };
     const onTouchMove = (e: TouchEvent) => {
       const y = e.touches[0]?.clientY;
-      if (y !== undefined && touchY !== null && y - touchY > 4) detachOnGesture();
-      if (y !== undefined) touchY = y;
+      if (y !== undefined && touchStartY !== null && y - touchStartY > 4) detachOnGesture();
     };
     const settleGesture = () => {
       interactingRef.current = false;
-      touchY = null;
+      touchStartY = null;
       if (!hasStick()) return;
       // Respect where the user left the viewport: a drag/touch that
       // ends away from the very bottom stays detached (momentum
@@ -413,9 +461,7 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
         prevClientHeight = el.clientHeight;
         setViewportHeight(el.clientHeight);
         if (optionsRef.current.stickBottomRef?.current && !interactingRef.current) {
-          const before = el.scrollTop;
-          el.scrollTop = el.scrollHeight;
-          if (label) logScrollDebug(label, el, "container-resize-bottom", before);
+          setScrollTopDebug(el, el.scrollHeight, "container-resize-bottom");
         }
       });
       resizeObserver.observe(el);
@@ -434,7 +480,7 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
       cancelAnimationFrame(raf);
       resizeObserver?.disconnect();
     };
-  }, [keys.length > 0, setStick]);
+  }, [keys.length > 0, setStick, setScrollTopDebug]);
 
   useEffect(
     () => () => {
@@ -448,6 +494,7 @@ export function useVirtualList(options: VirtualListOptions): VirtualList {
     range,
     measureRef,
     scrollToBottom,
+    syncScrollState,
     heightOf: (index) => heights[index] ?? estimateHeight(index),
   };
 }
