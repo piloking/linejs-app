@@ -125,8 +125,13 @@ async function installBundled(page, name) {
       const btn = [...document.querySelectorAll(".msg-menu button")].find((b) => b.textContent.trim() === "送信取消");
       btn?.click();
     });
-    await page.waitForSelector(".ext-unsent-kept", { timeout: 10000 });
-    const keptText = await page.locator(".ext-unsent-kept").last().innerText();
+    await page.waitForFunction(
+      () => [...document.querySelectorAll(".ext-unsent-kept")]
+        .some((e) => e.textContent.includes("太字")),
+      null, { timeout: 10000 });
+    const keptText = await page.evaluate(() =>
+      [...document.querySelectorAll(".ext-unsent-kept")]
+        .map((e) => e.textContent).find((t) => t.includes("太字")) ?? "");
     check("unsend-keep preserves text with badge", keptText.includes("取消済") && keptText.includes("太字"), keptText.replace(/\n/g, " "));
 
     // Send another message and wait for the mock peers' read receipts.
@@ -136,8 +141,10 @@ async function installBundled(page, name) {
     if (confirm2) await page.locator(".popup[role=dialog]").getByRole("button", { name: "OK" }).click();
     await page.waitForTimeout(3500);
 
-    // read-users panel via chat header button.
-    await page.getByRole("button", { name: "既読", exact: true }).click();
+    // read-users panel via chatMenu (⋯ menu) button.
+    await page.locator('button[aria-label="その他の操作"]').first().click();
+    await page.waitForSelector(".room-header-menu", { timeout: 8000 });
+    await page.locator(".room-header-menu").getByRole("menuitem", { name: "既読", exact: true }).click();
     await page.waitForSelector('.ext-panel[data-ext-id="read-users"]:not([hidden])', { timeout: 10000 });
     check("read-users panel opens", true);
     const panelText = await page.frameLocator('.ext-panel[data-ext-id="read-users"] iframe')
@@ -241,8 +248,10 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 800 }
     check(`${tag}: send + markdown`, true);
     await page.screenshot({ path: `${shotDir}/ext-mobile-${viewport.width}-room.png` });
 
-    // Extension panel = bottom sheet.
-    await page.getByRole("button", { name: "既読", exact: true }).click();
+    // Extension panel = bottom sheet (read-users via ⋯ menu).
+    await page.locator('button[aria-label="その他の操作"]').first().click();
+    await page.waitForSelector(".room-header-menu", { timeout: 8000 });
+    await page.locator(".room-header-menu").getByRole("menuitem", { name: "既読", exact: true }).click();
     await page.waitForSelector('.ext-panel[data-ext-id="read-users"]:not([hidden])');
     const panelBox = await page.locator('.ext-panel[data-ext-id="read-users"]').boundingBox();
     check(`${tag}: panel bottom sheet full width`,

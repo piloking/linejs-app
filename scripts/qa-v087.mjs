@@ -107,7 +107,7 @@ try {
   const menuText = await page.locator(".list-menu-overlay").innerText().catch(() => "");
   check("chat right-click overlay shows", menuText.length > 0, menuText.replace(/\n/g, " | ").slice(0, 160));
   check("overlay has raw-thrift button", menuText.includes("生データ"));
-  check("overlay has mid copy button", menuText.includes("midをコピー"));
+  check("overlay has mid copy button", menuText.includes("midコピー"));
 
   let rawBtn = page.locator(".list-menu-overlay button", { hasText: "生データ" }).first();
   if (!(await rawBtn.count())) {
