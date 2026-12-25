@@ -25,6 +25,7 @@ export const SCOPES = [
   "ui.panel",
   "ui.toast",
   "ui.confirm",
+  "ui.profilePopup",
   "ui.theme",
   "ui.themeImages",
   "ui.tabs",
@@ -42,7 +43,7 @@ export type Scope = (typeof SCOPES)[number];
 
 export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "profile.read": "自分のプロフィールを取得する",
-  "friends.read": "友だち一覧・mid検索（midを含む）",
+  "friends.read": "友だち一覧・友だち検索（midを含む）",
   "talk.read": "トーク一覧・履歴・メンバーを取得する",
   "talk.write": "メッセージ送信・既読・リアクション・送信取り消し",
   "talk.events": "新着・既読・取り消し等のトークイベントを受け取る",
@@ -59,6 +60,7 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "ui.panel": "独自パネルを表示する",
   "ui.toast": "トースト通知を表示する",
   "ui.confirm": "確認ダイアログを表示する",
+  "ui.profilePopup": "本体のプロフィールポップアップを表示する（友だちでないユーザー・オープンチャットメンバー・Bot 含む）",
   "ui.theme": "テーマ（色・アイコン画像）を変更する",
   "ui.themeImages": "テーマ画像・フォント・着せ替えZIPを適用する（背景・吹き出し・アイコン等の画像差し替え、フォント変更）",
   "ui.tabs": "タブの表示/非表示を変更する",

@@ -157,7 +157,7 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 | スコープ | 内容 |
 | --- | --- |
 | `profile.read` | 自分のプロフィール取得 |
-| `friends.read` | 友だち一覧・ユーザー検索（mid含む） |
+| `friends.read` | 友だち一覧・友だち検索（mid含む） |
 | `talk.read` | トーク一覧・履歴・メンバー取得、スタンプ画像取得 |
 | `talk.write` | 送信・既読・リアクション・送信取り消し |
 | `talk.events` | 新着・既読・取り消し等のイベント購読 |
@@ -170,6 +170,7 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 | `ui.button` | 独自ボタン追加（manifest宣言） |
 | `ui.panel` | panel 表示 |
 | `ui.toast` / `ui.confirm` | トースト・確認ダイアログ表示 |
+| `ui.profilePopup` | 本体のプロフィールポップアップ表示（友だちでないユーザー・オープンチャットメンバー・Bot含む。プロフィールデータは拡張へ返らない） |
 | `ui.themeImages` | 拡張着せ替えデータへのテーマ画像・フォント適用（公式テーマZIP／スロット別PNG／フォントファイル） |
 | `ui.theme` | 拡張着せ替えデータへのテーマ適用（CSS変数・ナビアイコン画像。拡張着せ替え表示中のみ有効） |
 | `ui.tabs` | タブ表示/非表示の変更（設定タブは隠せない） |
@@ -249,7 +250,8 @@ lineext.note.like(scope, id) / unlike(scope, id)
   // list / get の戻りは NoteDto。コメントは NoteDto.comments に
   // 埋め込まれて返る（コメント一覧取得APIは無い）。ノートの
   // media本体は含まれず、NoteDto.hasMedia（boolean）のみ。
-lineext.friends.list() / searchByMid(mid) / search(query)
+lineext.friends.list() / search(query)   // friends.read
+lineext.friends.profilePopup(mid)       // ui.profilePopup。-> { mid, kind, opened: true }
 lineext.profile.me()
 
 // storage（拡張専用）
@@ -362,8 +364,21 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
 - raw operation / PUSH は公開しない。イベントは上記の正規化イベントのみ。
   `message.read` の readerMid/messageId は、linejs backend では
   operation の param からの best-effort 対応付け（実サーバー未検証）。
-- `friends.searchByMid` は友だち一覧と自分の中から探す。友だちでない
-  ユーザーの mid 検索は adapter に API が無いため未対応（null を返す）。
+- `friends.profilePopup(mid)`（`ui.profilePopup` スコープ）は、mid の
+  プロフィールを本体のプロフィールポップアップ（ProfileModal）で開く。
+  対応は `u…`（ユーザー。友だちでないユーザー・自分・公式アカウント含む）/
+  `p…`（オープンチャットメンバー）/ `v…`（オープンチャット Bot）のみで、
+  `c…`/`r…`（グループ／ルーム）・`s…`（オープンチャット）・`m…`/`t…`
+  （オープンチャットトーク）は理由付きエラーになる。戻り値は表示開始の
+  確認 `{ mid, kind, opened: true }`（kind は `user` / `squareMember` /
+  `squareBot`）だけで、名前等のプロフィールデータは拡張へ返らない
+  （名前が要る場合は `friends.list` / `friends.search`）。取得完了＋
+  表示開始で解決し、ポップアップを閉じるまでは待たない（閉じたことの
+  通知も無い）。取得失敗・形式不正の mid では何も開かず reject する
+  （host はトーストを出さないので、呼び出し側が表示する）。パネル表示中に
+  開くとポップアップがパネルの上に重なり、閉じればパネルに戻る。
+  表示内容・操作は本体の既存プロフィール表示と同一（トークボタンは
+  `u…` のみ・自分は Keepメモ、友だち追加／ブロックは無い）。
 - テーマ変数は `--[a-z][a-z0-9-]*` のみ、値に `url()` 等は不可。
   本体の CSS 変数（`--green`, `--bg`, `--bg-room`, `--bubble-own` 等）を
   上書きする想定。`setTheme` の色変数は本体保持の拡張着せ替えデータの
@@ -553,7 +568,7 @@ const res = await lineext.network.fetch("https://w.line.me/poll/ajax/...", {
 | 操作確認（送信時人数条件） | `send-confirm`（Worker） | talk.hook.send, ui.confirm | 送信のみ。通話確認は通話自体が無いため対象外 |
 | スタンプをgifコピー | `sticker-gif`（Worker） | ui.button, clipboard.write, talk.read, ui.toast | APNGを自前でGIF変換（フレーム合成+減色+LZW）。clipboard の image/gif 書込み可否はブラウザ依存で、失敗時はPNGコピーにフォールバックして通知 |
 | Markdown有効化 | `markdown`（Worker） | ui.render | 描画は host 側サブセット |
-| midコピー / midでユーザー検索 | `mid-tools`（panel） | ui.button, ui.panel, clipboard.write, friends.read, ui.toast | 検索は友だち+自分のみ |
+| midコピー / mid入力 | `mid-tools`（panel） | ui.button, ui.panel, clipboard.write, ui.toast, ui.profilePopup | mid入力で本体のプロフィールポップアップ表示（友だちでないユーザー・メンバー・Bot含む） |
 | 生thriftデータ表示 | `raw-thrift`（panel） | ui.button, ui.panel, debug.raw, clipboard.write, ui.toast | 全locationの追加メニューから起動。JSONツリー・検索・コピー・DL、binary hex/base64切替 |
 | LIFFトークン サンプル | `liff-sample`（panel） | ui.panel, ui.customTab, liff.token, ui.toast | カスタムタブ実演込み。liffId指定可（既定1656508316-k7jNojXm、`"*"`宣言でidごと実行時承認）、実ページは本体オーバーレイ表示（lineext.liff.open） |
 | 予約送信（ローカルタイマー） | `scheduled-send`（panel） | talk.read, talk.write, square.read, square.write, storage, ui.button, ui.panel, ui.toast | 宛先（トーク／オープンチャット）・本文・日時を指定して予約。アプリ起動中のみ送信し、閉じている間に過ぎた分は「期限超過」として表示して自動送信しない（今すぐ送信／破棄をユーザーが選ぶ）。送信中状態を送信前に永続化して二重送信を防ぎ、失敗時は理由を残して再送可。トーク／オープンチャットのメニュー「予約送信」から宛先プリセットで開ける |

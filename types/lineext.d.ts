@@ -31,7 +31,7 @@ declare namespace LineExt {
     | "square.read" | "square.write" | "square.events"
     | "note.read" | "note.write"
     | "storage"
-    | "ui.button" | "ui.panel" | "ui.toast" | "ui.confirm"
+    | "ui.button" | "ui.panel" | "ui.toast" | "ui.confirm" | "ui.profilePopup"
     | "ui.theme" | "ui.themeImages" | "ui.tabs" | "ui.render" | "ui.customTab"
     | "clipboard.write" | "network" | "notifications"
     | "debug.raw" | "debug.logs" | "liff.token";
@@ -506,8 +506,21 @@ declare namespace LineExt {
     friends: {
       /** friends.read */
       list(): Promise<Contact[]>;
-      searchByMid(mid: string): Promise<Contact | null>;
       search(query: string): Promise<Contact[]>;
+      /**
+       * ui.profilePopup. Show the host profile popup (ProfileModal)
+       * for a u… (user, incl. non-friends / self / official
+       * accounts), p… (open-chat member) or v… (open-chat bot) mid.
+       * Resolves once the profile is fetched and display has
+       * started; it does not wait for the popup to close and no
+       * profile data is returned. Fetch failure / unsupported
+       * prefix (c…/r…/s…/m…/t…) rejects without opening anything.
+       */
+      profilePopup(mid: string): Promise<{
+        mid: string;
+        kind: "user" | "squareMember" | "squareBot";
+        opened: true;
+      }>;
     };
     talk: {
       /** talk.read */

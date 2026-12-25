@@ -306,3 +306,79 @@ describe("MockBackend square bot seed", () => {
     }
   });
 });
+
+describe("SquareBotResolver.fetchBotProfile (profile popup)", () => {
+  it("fresh contacts record is returned without an RPC", async () => {
+    const now = 1_700_000_000_000;
+    const { api, getSquareBot } = fakeApi();
+    const { db, resolver } = makeResolver(api, () => now);
+    await db.putContact({
+      mid: BOT, displayName: "保存済みBot", isFriend: false, isBot: true,
+      updatedAt: now,
+    });
+    await expect(resolver.fetchBotProfile(BOT)).resolves.toMatchObject({
+      mid: BOT, displayName: "保存済みBot", isBot: true,
+    });
+    expect(getSquareBot).not.toHaveBeenCalled();
+  });
+
+  it("stale record: direct await fetches, persists, and bypasses the failed-attempt gate", async () => {
+    const now = 1_700_000_000_000;
+    let fail = true;
+    const { api, getSquareBot } = fakeApi(async ({ botMid }) => {
+      if (fail) throw new Error("boom");
+      return { squareBot: { botMid, displayName: "取得Bot", profileImageObsHash: "h" } };
+    });
+    const { db, resolver } = makeResolver(api, () => now);
+    await db.putContact({
+      mid: BOT, displayName: "旧Bot", isFriend: false, isBot: true, updatedAt: 0,
+    });
+    // Background failure records an attempt (gates fetchBot)…
+    await resolver.fetchBot(BOT, CHAT);
+    expect(getSquareBot).toHaveBeenCalledTimes(1);
+    // …but the explicit popup fetch still goes to the server.
+    fail = false;
+    await expect(resolver.fetchBotProfile(BOT)).resolves.toMatchObject({
+      mid: BOT, displayName: "取得Bot", isBot: true,
+    });
+    expect(getSquareBot).toHaveBeenCalledTimes(2);
+    expect((await db.getContact(BOT))?.displayName).toBe("取得Bot");
+    expect((await db.getContact(BOT))?.updatedAt).toBe(now);
+  });
+
+  it("fetch failure throws the not-found wording (stale record not shown)", async () => {
+    const { api } = fakeApi(async () => {
+      throw new Error("BOT_NOT_FOUND");
+    });
+    const { db, resolver } = makeResolver(api);
+    await db.putContact({
+      mid: BOT, displayName: "旧Bot", isFriend: false, isBot: true, updatedAt: 0,
+    });
+    await expect(resolver.fetchBotProfile(BOT)).rejects.toThrow(
+      "profilePopup: Botを取得できませんでした（存在しないmidか、取得できないBotです）",
+    );
+  });
+
+  it("empty / mismatched response is a not-found error", async () => {
+    const { api } = fakeApi(async () => ({
+      squareBot: { botMid: "v-other", displayName: "別Bot" },
+    }));
+    const { resolver } = makeResolver(api);
+    await expect(resolver.fetchBotProfile(BOT)).rejects.toThrow(
+      /Botを取得できませんでした/,
+    );
+  });
+
+  it("no squareBot service: held record shows, absent record is unsupported", async () => {
+    const { db, resolver } = makeResolver(undefined);
+    await expect(resolver.fetchBotProfile(BOT)).rejects.toThrow(
+      "profilePopup: このビルドではBotプロフィールの取得が未対応です",
+    );
+    await db.putContact({
+      mid: BOT, displayName: "追加Bot", isFriend: false, isBot: true, updatedAt: 0,
+    });
+    await expect(resolver.fetchBotProfile(BOT)).resolves.toMatchObject({
+      mid: BOT, displayName: "追加Bot", isBot: true,
+    });
+  });
+});

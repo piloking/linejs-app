@@ -17,7 +17,11 @@
 // path here degrades to the AddBot display name / mid placeholder
 // instead of throwing.
 
-import type { UserDto } from "../types";
+import {
+  PROFILE_POPUP_BOT_UNSUPPORTED,
+  PROFILE_POPUP_NOT_FOUND,
+  type UserDto,
+} from "../types";
 import { squareBotToUserDto, type SquareBotWire } from "./dto";
 import { isStale, type ContactRecord } from "./db";
 import type { SquareBotEvent } from "./square-sync";
@@ -203,6 +207,65 @@ export class SquareBotResolver {
       }
     })();
     return entry.promise;
+  }
+
+  /**
+   * Direct-await profile fetch for the profile popup
+   * (friends.profilePopup, v… mid). Unlike fetchBot (background,
+   * failures swallowed, retry suppressed for a TTL), this reports
+   * the outcome: a fresh contacts record is returned as-is,
+   * otherwise getSquareBot is awaited now -- the failed-attempt
+   * gate does not apply to an explicit user action -- persisted,
+   * and returned. Failure throws PROFILE_POPUP_NOT_FOUND.squareBot
+   * so the caller opens nothing. A build whose vendored linejs
+   * lacks squareBot can still show a held record (even stale);
+   * with no record it throws PROFILE_POPUP_BOT_UNSUPPORTED
+   * instead of opening a placeholder profile.
+   */
+  async fetchBotProfile(botMid: string): Promise<UserDto> {
+    const db = await this.#deps.db();
+    const prev = await db.getContact(botMid);
+    const now = this.#now();
+    if (prev?.isBot && prev.displayName
+      && !isStale(prev.updatedAt, this.#deps.ttlMs, now)) {
+      const { updatedAt: _updated, ...dto } = prev;
+      return dto;
+    }
+    const api = this.#deps.api();
+    if (!api?.getSquareBot) {
+      if (prev?.isBot && prev.displayName) {
+        const { updatedAt: _updated, ...dto } = prev;
+        return dto;
+      }
+      throw new Error(PROFILE_POPUP_BOT_UNSUPPORTED);
+    }
+    let dto: UserDto;
+    try {
+      const res = await api.getSquareBot({ botMid });
+      if (!res?.squareBot?.botMid || res.squareBot.botMid !== botMid) {
+        throw new Error("getSquareBot: empty response");
+      }
+      dto = squareBotToUserDto(res.squareBot);
+    } catch {
+      // Record the attempt so background fetches do not hammer
+      // /BP1 right after this explicit failure.
+      this.#attemptedAt.set(botMid, this.#now());
+      throw new Error(PROFILE_POPUP_NOT_FOUND.squareBot);
+    }
+    const fetchedAt = this.#now();
+    const user: UserDto = {
+      mid: botMid,
+      // Same no-wipe rule as fetchBot for name-less responses.
+      displayName: dto.displayName || prev?.displayName || "",
+      statusMessage: prev?.statusMessage,
+      pictureUrl: dto.pictureUrl ?? prev?.pictureUrl,
+      isFriend: false,
+      isBot: true,
+    };
+    await db.putContact({ ...user, updatedAt: fetchedAt });
+    this.#attemptedAt.delete(botMid);
+    this.#freshUntil.set(botMid, fetchedAt + this.#deps.ttlMs);
+    return user;
   }
 
   /**

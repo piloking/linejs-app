@@ -13,6 +13,7 @@ import {
   DEFAULT_SETTINGS,
   NOTE_PAGE_SIZE,
   noteHomeId,
+  PROFILE_POPUP_NOT_FOUND,
   type AlbumDto,
   type AlbumInput,
   type AlbumMediaDto,
@@ -99,6 +100,44 @@ const FRIENDS: UserDto[] = [
   { mid: "u-daisuke", displayName: "渡辺 大輔", statusMessage: "出張中", isFriend: true },
   { mid: "u-yui", displayName: "山本 結衣", isFriend: true },
   { mid: "u-yuma", displayName: "中村 悠真", statusMessage: "ゲーム中", isFriend: true },
+];
+
+/**
+ * Profile-popup-only seeds (getProfileByMid): reachable by mid
+ * lookup, absent from the friend / chat / member lists, so the
+ * non-friend user and the joined p… member displays can be
+ * checked without disturbing list QA. The own p… entry carries
+ * isSelf (the registry seeds reuse the u… self mid instead).
+ */
+const PROFILE_ONLY_USERS: UserDto[] = [
+  {
+    mid: "u-stranger",
+    displayName: "非友達ユーザー（モック）",
+    statusMessage: "友だち一覧にはいません",
+    isFriend: false,
+  },
+  {
+    mid: "u-official",
+    displayName: "公式アカウント（モック）",
+    statusMessage: "公式アカウントからのお知らせ",
+    isFriend: false,
+    isOfficial: true,
+  },
+  {
+    mid: "p-mock-member",
+    displayName: "オープンチャットメンバー（モック）",
+    isFriend: false,
+    role: "MEMBER",
+    membershipState: "JOINED",
+  },
+  {
+    mid: "p-mock-self",
+    displayName: SELF.displayName,
+    isFriend: false,
+    isSelf: true,
+    role: "MEMBER",
+    membershipState: "JOINED",
+  },
 ];
 
 const REPLY_TEXTS = [
@@ -933,6 +972,42 @@ export class MockBackend implements LineBackend {
   async listFriends(): Promise<UserDto[]> {
     this.requireReady();
     return clone(FRIENDS);
+  }
+
+  /**
+   * Profile popup lookup (friends.profilePopup): self / friends /
+   * profile-only seeds (non-friend, official, p… member, own p…),
+   * Square registry entries (pending / banned / left included --
+   * fetched profiles display as-is) and the Square bot. Unknown
+   * u…/p…/v… mids throw the same not-found wording as the real
+   * backend; other prefixes are the host's to reject.
+   */
+  async getProfileByMid(mid: string): Promise<UserDto> {
+    this.requireReady();
+    if (mid === this.profile.mid) {
+      return clone({ ...this.profile, isFriend: false, isSelf: true });
+    }
+    const seed = PROFILE_ONLY_USERS.find((u) => u.mid === mid)
+      ?? FRIENDS.find((f) => f.mid === mid);
+    if (seed) return clone(seed);
+    if (mid.startsWith("p")) {
+      for (const members of this.squareRegistry.values()) {
+        const found = members.find((m) => m.mid === mid);
+        if (found) return clone(found);
+      }
+      throw new Error(PROFILE_POPUP_NOT_FOUND.squareMember);
+    }
+    if (mid.startsWith("v")) {
+      for (const members of this.squareMembers.values()) {
+        const found = members.find((m) => m.mid === mid && m.isBot);
+        if (found) return clone(found);
+      }
+      throw new Error(PROFILE_POPUP_NOT_FOUND.squareBot);
+    }
+    if (mid.startsWith("u")) {
+      throw new Error(PROFILE_POPUP_NOT_FOUND.user);
+    }
+    throw new Error("profilePopup: mid の形式が不正です");
   }
 
   async listChats(): Promise<ChatDto[]> {

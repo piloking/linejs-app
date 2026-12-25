@@ -4,7 +4,9 @@ import {
   type LineBackend,
   type MessageDto,
   parseNoteScope,
+  type ProfilePopupKind,
   type RawTarget,
+  type UserDto,
 } from "../backend/types";
 import { logEvent, logStore } from "../debug/log";
 import { appFetch, type AppFetch } from "../fetch-router";
@@ -91,6 +93,14 @@ export interface HostUi {
   /** Show the LIFF page in the host overlay (liff.open). The overlay
    * issues its own token; nothing is handed to the extension. */
   openLiff?(input: { liffId: string; contextMid?: string }): void;
+  /**
+   * Show the host profile popup (ProfileModal) for an already
+   * fetched profile (friends.profilePopup, ui.profilePopup scope).
+   * One popup at a time; a later call replaces the current one.
+   * Absent in runtimes without the app UI: the call then rejects
+   * instead of reporting opened.
+   */
+  openProfile?(user: UserDto): void;
   openPanel(extId: string): void;
   closePanel(extId: string): void;
   /**
@@ -213,7 +223,7 @@ interface Running {
 const METHOD_SCOPES: Record<string, Scope | null> = {
   "profile.me": "profile.read",
   "friends.list": "friends.read",
-  "friends.searchByMid": "friends.read",
+  "friends.profilePopup": "ui.profilePopup",
   "friends.search": "friends.read",
   "talk.listChats": "talk.read",
   "talk.listMessages": "talk.read",
@@ -285,6 +295,40 @@ const str = (v: unknown, name: string): string => {
   return v;
 };
 
+/**
+ * friends.profilePopup mid validation (PROFILE-POPUP-SPEC §2/§4):
+ * trim, then dispatch on the prefix only -- no strict mid regex, so
+ * mock mids (u-ken / p-pending-1 / v-mock-bot) keep working and the
+ * real format check is left to the server response. Whitespace /
+ * control characters inside, or an overlong value, are format
+ * errors. c/r/s/m/t are known-but-unsupported in v1 and say so.
+ */
+function profilePopupTarget(value: unknown): { mid: string; kind: ProfilePopupKind } {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("parameter mid (string) is required");
+  }
+  const mid = value.trim();
+  if (mid.length > 128 || /[\s\u0000-\u001f\u007f]/.test(mid)) {
+    throw new Error("profilePopup: mid の形式が不正です");
+  }
+  switch (mid[0]) {
+    case "u": return { mid, kind: "user" };
+    case "p": return { mid, kind: "squareMember" };
+    case "v": return { mid, kind: "squareBot" };
+    case "c":
+      throw new Error("profilePopup: グループのmidはプロフィール表示未対応です");
+    case "r":
+      throw new Error("profilePopup: ルームのmidはプロフィール表示未対応です");
+    case "s":
+      throw new Error("profilePopup: オープンチャットのmidはプロフィール表示未対応です");
+    case "m":
+    case "t":
+      throw new Error("profilePopup: オープンチャットトークのmidはプロフィール表示未対応です");
+    default:
+      throw new Error("profilePopup: mid の形式が不正です");
+  }
+}
+
 export class ExtensionHost {
   #backend: LineBackend;
   #store: ExtensionStore;
@@ -313,6 +357,10 @@ export class ExtensionHost {
   #nameCache = new Map<string, string>();
   #renderCache = new Map<string, RenderMessageResult>();
   openPanelId: string | null = null;
+  /** friends.profilePopup fetches in flight, by mid (dedupe). */
+  #profilePopupInFlight = new Map<string, Promise<{
+    mid: string; kind: ProfilePopupKind; opened: true;
+  }>>();
   #dynamicTabs = new Map<string, ExtCustomTab[]>();
   #tabBadges = new Map<string, number>();
   /** 拡張着せ替えデータ（本体保持の単一データ）。未読込は null。 */
@@ -828,14 +876,7 @@ export class ExtensionHost {
     switch (method) {
       case "profile.me": return toLineProfile(await backend.getProfile());
       case "friends.list": return (await backend.listFriends()).map(toLineContact);
-      case "friends.searchByMid": {
-        const mid = str(p.mid, "mid");
-        const found = (await backend.listFriends()).find((f) => f.mid === mid);
-        if (found) return toLineContact(found);
-        const profile = await backend.getProfile().catch(() => null);
-        if (profile?.mid === mid) return toLineContact({ ...profile, isFriend: false });
-        return null;
-      }
+      case "friends.profilePopup": return this.#profilePopup(p.mid);
       case "friends.search": {
         const query = str(p.query, "query").toLowerCase();
         return (await backend.listFriends())
@@ -1150,6 +1191,43 @@ export class ExtensionHost {
   }
 
 
+  /**
+   * friends.profilePopup (ui.profilePopup): fetch the profile via
+   * the backend, then hand it to the host UI. Resolves
+   * {mid, kind, opened:true} once display has started -- profile
+   * data itself never reaches the extension, and closing the
+   * popup is not reported. Fetch failure rejects without opening
+   * anything (and without a host toast: the caller displays the
+   * error). Concurrent calls for the same mid share one fetch.
+   */
+  async #profilePopup(value: unknown): Promise<{
+    mid: string; kind: ProfilePopupKind; opened: true;
+  }> {
+    const { mid, kind } = profilePopupTarget(value);
+    const running = this.#profilePopupInFlight.get(mid);
+    if (running) return running;
+    const run = (async () => {
+      const backend = this.#backend;
+      if (!backend.getProfileByMid) {
+        throw new Error("profilePopup is not supported by this backend");
+      }
+      if (!this.#ui.openProfile) {
+        throw new Error("profilePopup is not available in this runtime");
+      }
+      const user = await backend.getProfileByMid(mid);
+      this.#ui.openProfile(user);
+      return { mid, kind, opened: true as const };
+    })();
+    this.#profilePopupInFlight.set(mid, run);
+    try {
+      return await run;
+    } finally {
+      if (this.#profilePopupInFlight.get(mid) === run) {
+        this.#profilePopupInFlight.delete(mid);
+      }
+    }
+  }
+
   async #getRaw(target: RawTarget): Promise<unknown> {
     if (!target || typeof target !== "object" || typeof target.kind !== "string") {
       throw new Error("parameter target (RawTarget) is required");
@@ -1164,7 +1242,7 @@ export class ExtensionHost {
       case "user": {
         const found = (await backend.listFriends()).find((f) => f.mid === target.mid);
         if (found) return sanitizeRaw(toLineContact(found));
-        // Own profile is not a friend entry (same as friends.searchByMid).
+        // Own profile is not a friend entry.
         const profile = await backend.getProfile().catch(() => null);
         if (profile?.mid === target.mid) {
           return sanitizeRaw(toLineContact({ ...profile, isFriend: false }));

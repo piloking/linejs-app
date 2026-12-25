@@ -12,7 +12,7 @@ const manifest: LineExt.Manifest = {
     buttons: [{ id: "b", location: "chatMenu", label: "x" }],
     customTabs: [{ id: "t", label: "T" }],
   },
-  scopes: ["talk.read", "liff.token", "ui.theme", "ui.themeImages", "uri.hook"],
+  scopes: ["talk.read", "liff.token", "ui.theme", "ui.themeImages", "uri.hook", "ui.profilePopup"],
   liff: { apps: [{ liffId: "*", scopes: ["profile", "openid"] }] },
   options: { flag: { type: "boolean", label: "flag", default: true } },
 };
@@ -66,6 +66,12 @@ async function check(): Promise<void> {
   void value?.a;
   const ok: boolean = await lineext.ui.confirm({ title: "t" });
   void ok;
+  const popup = await lineext.friends.profilePopup("u1");
+  void popup.mid;
+  void popup.kind;
+  void popup.opened;
+  // @ts-expect-error プロフィールデータは返らない
+  void popup.displayName;
   // 着せ替えAPIの操作対象は本体保持の拡張着せ替えデータのみ。
   // setTheme / setIcons は拡張着せ替え表示中のみ有効。
   await lineext.ui.setTheme({ "--green": "#06c755" });

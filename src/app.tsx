@@ -174,6 +174,11 @@ export function App({ backend }: { backend: LineBackend }) {
   const [hiddenTabs, setHiddenTabs] = useState<Set<string>>(new Set());
   const [themeIcons, setThemeIcons] = useState<ThemeIconSet>({});
   const [ownProfileOpen, setOwnProfileOpen] = useState(false);
+  // Extension-requested profile popup (friends.profilePopup): one
+  // app-level ProfileModal, replaced by a later call. seq remounts
+  // it per open so cover/refresh effects rerun for the same mid.
+  const [profilePopup, setProfilePopup] =
+    useState<{ user: UserDto; seq: number } | null>(null);
   const [customTabsOpen, setCustomTabsOpen] = useState(false);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [liffLaunch, setLiffLaunch] = useState<{ launch: LiffLaunch; chatMid?: string; seq: number; autoIssue?: boolean } | null>(null);
@@ -517,6 +522,11 @@ export function App({ backend }: { backend: LineBackend }) {
           seq: Date.now(),
           autoIssue: true,
         }),
+        // lineext.friends.profilePopup: the profile is already
+        // fetched by the host; show it over any open panel (the
+        // panel stays mounted underneath, input intact).
+        openProfile: (user) =>
+          setProfilePopup((prev) => ({ user, seq: (prev?.seq ?? 0) + 1 })),
         openPanel: (extId) => setPanelVisible(panelContainerRef.current, extId),
         closePanel: () => setPanelVisible(panelContainerRef.current, null),
         applyExtensionTheme: (data) => {
@@ -1343,6 +1353,23 @@ export function App({ backend }: { backend: LineBackend }) {
           onClose={() => setOwnProfileOpen(false)}
           extHost={extHost}
           onEditProfile={() => setProfileEditOpen(true)}
+        />
+      )}
+      {profilePopup && (
+        <ProfileModal
+          key={profilePopup.seq}
+          user={{
+            ...profilePopup.user,
+            displayName: nameOverrides.get(profilePopup.user.mid)
+              ?? profilePopup.user.displayName,
+          }}
+          onClose={() => setProfilePopup(null)}
+          extHost={extHost}
+          // Own u… profile only, matching the own-profile modal;
+          // an own p… member profile gets no edit button.
+          onEditProfile={profilePopup.user.mid === profile.mid
+            ? () => setProfileEditOpen(true)
+            : undefined}
         />
       )}
       {profileEditOpen && (

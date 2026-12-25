@@ -749,6 +749,25 @@ export class LiffConsentRequiredError extends Error {
   }
 }
 
+/** Profile popup target kind, by mid prefix (u…/p…/v…). */
+export type ProfilePopupKind = "user" | "squareMember" | "squareBot";
+
+/**
+ * Fetch-failure wording for getProfileByMid / friends.profilePopup.
+ * "Does not exist" and "not allowed to fetch" are deliberately not
+ * distinguished: a missing entry in the server response cannot tell
+ * them apart, and the message must not sharpen existence checks.
+ */
+export const PROFILE_POPUP_NOT_FOUND: Record<ProfilePopupKind, string> = {
+  user: "profilePopup: プロフィールを取得できませんでした（存在しないmidか、取得できないユーザーです）",
+  squareMember: "profilePopup: メンバーを取得できませんでした（存在しないmidか、取得が許可されていないメンバーです）",
+  squareBot: "profilePopup: Botを取得できませんでした（存在しないmidか、取得できないBotです）",
+};
+
+/** v… fetch path absent (vendored linejs without squareBot). */
+export const PROFILE_POPUP_BOT_UNSUPPORTED =
+  "profilePopup: このビルドではBotプロフィールの取得が未対応です";
+
 export interface LineBackend {
   readonly kind: "linejs" | "mock";
   applySettings(settings: ConnectionSettings): Promise<void>;
@@ -771,6 +790,21 @@ export interface LineBackend {
   /** Upload own profile image (OBS talk/p/<mid>; upload itself is the commit). */
   uploadProfileImage?(file: Blob): Promise<ProfileDto>;
   listFriends(): Promise<UserDto[]>;
+  /**
+   * Profile for one mid, for the profile popup
+   * (lineext.friends.profilePopup). Only u… (user, incl.
+   * non-friends / self / official accounts), p… (open-chat
+   * member) and v… (open-chat bot) are accepted; the host rejects
+   * other prefixes before calling. A fresh contacts-store record
+   * (24h TTL) is used as-is, otherwise the profile is fetched
+   * (u: getContactsV3 -> getContacts, p: getSquareMembers,
+   * v: getSquareBot) and persisted. isFriend is never overwritten
+   * by the fetch result; isSelf is set for the own u…/p… mid.
+   * Unfetchable mids throw PROFILE_POPUP_NOT_FOUND[kind] (the
+   * popup must not open); a build without the v… fetch path
+   * throws PROFILE_POPUP_BOT_UNSUPPORTED when no record is held.
+   */
+  getProfileByMid?(mid: string): Promise<UserDto>;
   listChats(): Promise<ChatDto[]>;
   /** Members of a talk chat (incl. self when known). Optional: extension API. */
   listChatMembers?(chatMid: string): Promise<UserDto[]>;

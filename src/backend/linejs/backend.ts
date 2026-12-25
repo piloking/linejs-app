@@ -22,6 +22,7 @@ import {
   isQrCodeTimeoutError,
   LiffConsentRequiredError,
   normalizeTimestampMs,
+  PROFILE_POPUP_NOT_FOUND,
   updateChatWithMessage,
 } from "../types";
 import type {
@@ -1547,6 +1548,66 @@ export class LinejsBackend implements LineBackend {
    */
   refreshContactOnOpen(mid: string): void {
     if (mid.startsWith("u")) this.#scheduleContactRefresh([mid]);
+  }
+
+  /**
+   * Profile for one mid (friends.profilePopup; see LineBackend).
+   * u… via the existing #fetchContacts chain (getContactsV3 ->
+   * getContacts -- the same path that already resolves non-friend
+   * group members and 1:1 peers), p… via #fetchSquareMembers
+   * (getSquareMembers), v… via the bot resolver's direct-await
+   * path. A fresh contacts record (24h TTL) is shown as-is
+   * instead of refetching on every open; fetched profiles are
+   * persisted like the other contact paths. isFriend comes from
+   * the stored record, never from the fetch (which reports
+   * isFriend:false); isSelf is added to the returned copy only.
+   * A mid the server does not return (or returns nameless) throws
+   * PROFILE_POPUP_NOT_FOUND so no popup opens.
+   */
+  async getProfileByMid(mid: string): Promise<UserDto> {
+    this.#requireReady();
+    const isUser = mid.startsWith("u");
+    if (!isUser && !mid.startsWith("p") && !mid.startsWith("v")) {
+      // The host rejects other prefixes before calling; keep the
+      // backend contract total for direct callers.
+      throw new Error("profilePopup: mid の形式が不正です");
+    }
+    if (isUser) {
+      const profile = await this.getProfile();
+      if (profile.mid === mid) {
+        return { ...profile, isFriend: false, isSelf: true };
+      }
+    }
+    // Account-verified DB for every kind, the bot resolver's
+    // contacts reads included.
+    const db = await this.#ensureDbReady();
+    if (mid.startsWith("v")) return this.#squareBots.fetchBotProfile(mid);
+    const existing = await db.getContact(mid);
+    const markSelf = (user: UserDto): UserDto =>
+      !isUser
+        && [...this.#squareSync.selfMember.values()].includes(mid)
+        ? { ...user, isSelf: true }
+        : user;
+    if (existing?.displayName && existing.displayName !== mid
+      && !isStale(existing.updatedAt, CONTACT_TTL_MS)) {
+      return markSelf(contactRecordToDto(existing));
+    }
+    const fetched = isUser
+      ? (await this.#fetchContacts([mid])).get(mid)
+      : (await this.#fetchSquareMembers([mid])).get(mid);
+    const displayName = fetched?.displayName || existing?.displayName;
+    if (!fetched || !displayName || displayName === mid) {
+      throw new Error(
+        PROFILE_POPUP_NOT_FOUND[isUser ? "user" : "squareMember"],
+      );
+    }
+    const user: UserDto = {
+      ...fetched,
+      displayName,
+      isFriend: isUser ? existing?.isFriend ?? false : false,
+    };
+    await db.putContact({ ...user, updatedAt: Date.now() });
+    return markSelf(user);
   }
 
   // -------------------------------------------------------------- friends ---

@@ -288,7 +288,11 @@
     profile: { me: () => call("profile.me") },
     friends: {
       list: () => call("friends.list"),
-      searchByMid: (mid) => call("friends.searchByMid", { mid }),
+      // ui.profilePopup scope: show the host profile popup for a
+      // u…/p…/v… mid (non-friends included). Resolves
+      // {mid, kind, opened:true} once fetched and shown; no
+      // profile data is returned.
+      profilePopup: (mid) => call("friends.profilePopup", { mid }),
       search: (query) => call("friends.search", { query }),
     },
     talk: {
