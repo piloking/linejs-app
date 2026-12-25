@@ -641,3 +641,81 @@ describe("MockBackend OBS / settings", () => {
     expect(uploaded.kind).toBe("image");
   });
 });
+
+describe("MockBackend getProfileByMid (profile popup seeds)", () => {
+  it("friend / self / official resolve with seed isFriend/isSelf", async () => {
+    const b = make();
+    await loginQr(b);
+    const friend = await b.getProfileByMid("u-aoi");
+    expect(friend.displayName).toBe("佐藤 葵");
+    expect(friend.isFriend).toBe(true);
+    const self = await b.getProfileByMid("u-self");
+    expect(self.isSelf).toBe(true);
+    expect(self.displayName).toBe("自分（モック）");
+    const official = await b.getProfileByMid("u-official");
+    expect(official.isOfficial).toBe(true);
+    expect(official.isFriend).toBe(false);
+  });
+
+  it("non-friend u-stranger: lookup only, absent from friends/chats, has cover", async () => {
+    const b = make();
+    await loginQr(b);
+    expect((await b.listFriends()).map((f) => f.mid)).not.toContain("u-stranger");
+    expect((await b.listChats()).map((c) => c.mid)).not.toContain("u-stranger");
+    const stranger = await b.getProfileByMid("u-stranger");
+    expect(stranger.displayName).toBe("非友達ユーザー（モック）");
+    expect(stranger.statusMessage).toBeTruthy();
+    expect(stranger.isFriend).toBe(false);
+    expect(await b.getUserCover("u-stranger")).toContain("mock-stranger-cover");
+    // Profile -> トーク: not-yet-created 1:1 members resolve the name.
+    const members = await b.listChatMembers("u-stranger");
+    expect(members.map((m) => m.displayName)).toContain("非友達ユーザー（モック）");
+  });
+
+  it("normal p member / own p member / registry p seeds resolve", async () => {
+    const b = make();
+    await loginQr(b);
+    const member = await b.getProfileByMid("p-mock-member");
+    expect(member.displayName).toBe("オープンチャットメンバー（モック）");
+    expect(member.membershipState).toBe("JOINED");
+    expect(member.isSelf).toBeUndefined();
+    const selfMember = await b.getProfileByMid("p-mock-self");
+    expect(selfMember.isSelf).toBe(true);
+    expect(selfMember.membershipState).toBe("JOINED");
+    // Existing registry seeds (approval queue etc.) still resolve.
+    expect((await b.getProfileByMid("p-pending-1")).membershipState).toBe("JOIN_REQUESTED");
+    expect((await b.getProfileByMid("p-banned-1")).membershipState).toBe("BANNED");
+    expect((await b.getProfileByMid("p-left-1")).membershipState).toBe("LEFT");
+  });
+
+  it("bot v-mock-bot resolves as isBot", async () => {
+    const b = make();
+    await loginQr(b);
+    const bot = await b.getProfileByMid("v-mock-bot");
+    expect(bot.displayName).toBe("お知らせBot（モック）");
+    expect(bot.isBot).toBe(true);
+    expect(bot.isFriend).toBe(false);
+  });
+
+  it("unknown u/p/v and unsupported prefixes reject with spec wording", async () => {
+    const b = make();
+    await loginQr(b);
+    await expect(b.getProfileByMid("u-unknown")).rejects.toThrow(/プロフィールを取得できませんでした/);
+    await expect(b.getProfileByMid("p-unknown")).rejects.toThrow(/メンバーを取得できませんでした/);
+    await expect(b.getProfileByMid("v-unknown")).rejects.toThrow(/Botを取得できませんでした/);
+    await expect(b.getProfileByMid("c-group-dev")).rejects.toThrow(/mid の形式が不正です/);
+    await expect(b.getProfileByMid("x-unknown")).rejects.toThrow(/mid の形式が不正です/);
+  });
+
+  it("returned DTOs are copies (mutation does not leak into seeds)", async () => {
+    const b = make();
+    await loginQr(b);
+    (await b.getProfileByMid("u-stranger")).displayName = "書き換え";
+    (await b.getProfileByMid("p-mock-member")).displayName = "書き換え";
+    (await b.getProfileByMid("v-mock-bot")).displayName = "書き換え";
+    expect((await b.getProfileByMid("u-stranger")).displayName).toBe("非友達ユーザー（モック）");
+    expect((await b.getProfileByMid("p-mock-member")).displayName)
+      .toBe("オープンチャットメンバー（モック）");
+    expect((await b.getProfileByMid("v-mock-bot")).displayName).toBe("お知らせBot（モック）");
+  });
+});

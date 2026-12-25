@@ -103,26 +103,35 @@ const FRIENDS: UserDto[] = [
 ];
 
 /**
- * Profile-popup-only seeds (getProfileByMid): reachable by mid
- * lookup, absent from the friend / chat / member lists, so the
- * non-friend user and the joined p… member displays can be
- * checked without disturbing list QA. The own p… entry carries
- * isSelf (the registry seeds reuse the u… self mid instead).
+ * Non-friend user: absent from listFriends / listChats, resolvable
+ * only by mid lookup (getProfileByMid, the mock counterpart of the
+ * real backend's getContactsV3 -> getContacts chain). Profile-popup
+ * QA for the 「友だち一覧にいません」 display.
  */
-const PROFILE_ONLY_USERS: UserDto[] = [
-  {
-    mid: "u-stranger",
-    displayName: "非友達ユーザー（モック）",
-    statusMessage: "友だち一覧にはいません",
-    isFriend: false,
-  },
-  {
-    mid: "u-official",
-    displayName: "公式アカウント（モック）",
-    statusMessage: "公式アカウントからのお知らせ",
-    isFriend: false,
-    isOfficial: true,
-  },
+const NON_FRIEND_USER: UserDto = {
+  mid: "u-stranger",
+  displayName: "非友達ユーザー（モック）",
+  statusMessage: "友だち一覧にはいないモックユーザー",
+  isFriend: false,
+};
+
+/** Official account: 1:1 chat peer, not in the friend list. */
+const OFFICIAL_USER: UserDto = {
+  mid: "u-official",
+  displayName: "公式アカウント（モック）",
+  statusMessage: "モックの公式アカウント",
+  isFriend: false,
+  isOfficial: true,
+};
+
+/**
+ * Square members resolvable only by mid lookup (getProfileByMid).
+ * The joined-member lists (squareMembers / squareRegistry) reuse
+ * u… mids and only carry p… seeds for JOIN_REQUESTED / BANNED /
+ * LEFT, so a normal JOINED p… member (and own p… member) live
+ * here instead of changing those lists (existing QA counts them).
+ */
+const PROFILE_SQUARE_MEMBERS: UserDto[] = [
   {
     mid: "p-mock-member",
     displayName: "オープンチャットメンバー（モック）",
@@ -139,6 +148,19 @@ const PROFILE_ONLY_USERS: UserDto[] = [
     membershipState: "JOINED",
   },
 ];
+
+/**
+ * Square bot (v… mid): not a SquareMember on the real server;
+ * name/icon come from getSquareBot and it rides in the members
+ * list for sender/mention/member-list resolution (isBot).
+ */
+const MOCK_BOT: UserDto = {
+  mid: "v-mock-bot",
+  displayName: "お知らせBot（モック）",
+  pictureUrl: "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='104' height='104'%3E%3Crect width='104' height='104' fill='%237c3aed'/%3E%3Ctext x='52' y='66' font-size='44' text-anchor='middle' fill='white'%3EB%3C/text%3E%3C/svg%3E",
+  isFriend: false,
+  isBot: true,
+};
 
 const REPLY_TEXTS = [
   "了解！",
@@ -179,6 +201,8 @@ const mockCoverUrl = (label: string, from: string, to: string) =>
 const MOCK_USER_COVERS: Record<string, string> = {
   "u-aoi": mockCoverUrl("mock-user-cover", "#f59e0b", "#ef4444"),
   [SELF.mid]: mockCoverUrl("mock-self-cover", "#06c755", "#0ea5e9"),
+  // Non-friend cover: profile popup shows it like a friend's.
+  [NON_FRIEND_USER.mid]: mockCoverUrl("mock-stranger-cover", "#0ea5e9", "#7c3aed"),
 };
 const MOCK_GROUP_COVERS: Record<string, string> = {
   "c-group-dev": mockCoverUrl("mock-group-cover", "#7c3aed", "#db2777"),
@@ -326,7 +350,7 @@ export class MockBackend implements LineBackend {
       { mid: "c-group-family", type: "group", name: "家族", memberCount: 4, unreadCount: 0,
         invitationTicket: "mock-ticket-group-family" },
       { mid: "c-room-lunch", type: "room", name: "ランチ調整", memberCount: 3, unreadCount: 0 },
-      { mid: "u-official", type: "user", name: "公式アカウント（モック）", unreadCount: 1, isOfficial: true },
+      { mid: OFFICIAL_USER.mid, type: "user", name: OFFICIAL_USER.displayName, unreadCount: 1, isOfficial: true },
     ];
     this.chatPeers.set("c-aoi", ["u-aoi"]);
     this.chatPeers.set(SELF.mid, [SELF.mid]);
@@ -553,16 +577,7 @@ export class MockBackend implements LineBackend {
     ];
     const byMid = (mid: string) => FRIENDS.find((f) => f.mid === mid)!;
     const selfUser: UserDto = { mid: SELF.mid, displayName: SELF.displayName, isFriend: false };
-    // Square bot (v… mid): not a SquareMember on the real server;
-    // name/icon come from getSquareBot and it rides in the members
-    // list for sender/mention/member-list resolution (isBot).
-    const botUser: UserDto = {
-      mid: "v-mock-bot",
-      displayName: "お知らせBot（モック）",
-      pictureUrl: "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='104' height='104'%3E%3Crect width='104' height='104' fill='%237c3aed'/%3E%3Ctext x='52' y='66' font-size='44' text-anchor='middle' fill='white'%3EB%3C/text%3E%3C/svg%3E",
-      isFriend: false,
-      isBot: true,
-    };
+    const botUser: UserDto = clone(MOCK_BOT);
     this.squareMembers.set("m-hobby-talk", [selfUser, byMid("u-aoi"), byMid("u-sho"), byMid("u-yui"), botUser]);
     this.squareMembers.set("m-hobby-photo", [selfUser, byMid("u-misaki"), byMid("u-rin")]);
     this.squareMembers.set("t-dev-qa", [selfUser, byMid("u-ken"), byMid("u-daisuke"), byMid("u-yuma")]);
@@ -974,38 +989,50 @@ export class MockBackend implements LineBackend {
     return clone(FRIENDS);
   }
 
+  /** Seed user by u… mid: friend, non-friend, or official account. */
+  private knownUser(mid: string): UserDto | undefined {
+    return FRIENDS.find((f) => f.mid === mid)
+      ?? [NON_FRIEND_USER, OFFICIAL_USER].find((f) => f.mid === mid);
+  }
+
   /**
-   * Profile popup lookup (friends.profilePopup): self / friends /
-   * profile-only seeds (non-friend, official, p… member, own p…),
-   * Square registry entries (pending / banned / left included --
-   * fetched profiles display as-is) and the Square bot. Unknown
-   * u…/p…/v… mids throw the same not-found wording as the real
-   * backend; other prefixes are the host's to reject.
+   * Profile by arbitrary mid (profile popup): u… user (self /
+   * friend / non-friend / official), p… Square member, v… Square
+   * bot. Unknown mids throw the spec §4.5 wording; other prefixes
+   * are rejected by the host before reaching the backend, and the
+   * mock mirrors that with the format error. isFriend comes from
+   * the seed (friend list membership), never from the lookup.
    */
   async getProfileByMid(mid: string): Promise<UserDto> {
     this.requireReady();
-    if (mid === this.profile.mid) {
-      return clone({ ...this.profile, isFriend: false, isSelf: true });
+    const target = mid.trim();
+    if (target === SELF.mid) {
+      return { ...clone(this.profile), isFriend: false, isSelf: true };
     }
-    const seed = PROFILE_ONLY_USERS.find((u) => u.mid === mid)
-      ?? FRIENDS.find((f) => f.mid === mid);
-    if (seed) return clone(seed);
-    if (mid.startsWith("p")) {
-      for (const members of this.squareRegistry.values()) {
-        const found = members.find((m) => m.mid === mid);
-        if (found) return clone(found);
+    if (target.startsWith("u")) {
+      const user = this.knownUser(target);
+      if (!user) {
+throw new Error(PROFILE_POPUP_NOT_FOUND.user);
       }
-      throw new Error(PROFILE_POPUP_NOT_FOUND.squareMember);
+      return clone(user);
     }
-    if (mid.startsWith("v")) {
-      for (const members of this.squareMembers.values()) {
-        const found = members.find((m) => m.mid === mid && m.isBot);
-        if (found) return clone(found);
+    if (target.startsWith("p")) {
+      const member = PROFILE_SQUARE_MEMBERS.find((m) => m.mid === target)
+        ?? [...this.squareRegistry.values()].flat().find((m) => m.mid === target)
+        ?? [...this.squareMembers.values()].flat().find((m) => m.mid === target);
+      if (!member) {
+throw new Error(PROFILE_POPUP_NOT_FOUND.squareMember);
       }
-      throw new Error(PROFILE_POPUP_NOT_FOUND.squareBot);
+      return clone(member);
     }
-    if (mid.startsWith("u")) {
-      throw new Error(PROFILE_POPUP_NOT_FOUND.user);
+    if (target.startsWith("v")) {
+      const bot = target === MOCK_BOT.mid
+        ? MOCK_BOT
+        : [...this.squareMembers.values()].flat().find((m) => m.mid === target && m.isBot);
+      if (!bot) {
+throw new Error(PROFILE_POPUP_NOT_FOUND.squareBot);
+      }
+      return clone(bot);
     }
     throw new Error("profilePopup: mid の形式が不正です");
   }
@@ -1026,10 +1053,11 @@ export class MockBackend implements LineBackend {
     const peers = this.chatPeers.get(chatMid)
       ?? (chatMid.startsWith("u") && chatMid !== SELF.mid ? [chatMid] : undefined);
     if (!peers) throw new Error(`chat not found: ${chatMid} (mock)`);
-    const byMid = new Map(FRIENDS.map((f) => [f.mid, f]));
     return clone([
       { ...SELF, isFriend: false },
-      ...peers.map((mid) => byMid.get(mid) ?? { mid, displayName: mid, isFriend: false }),
+      // Non-friend / official peers resolve by seed too (profile
+      // popup -> トーク opens a not-yet-created 1:1 with them).
+      ...peers.map((mid) => this.knownUser(mid) ?? { mid, displayName: mid, isFriend: false }),
     ]);
   }
 
@@ -1050,12 +1078,12 @@ export class MockBackend implements LineBackend {
     const existing = this.chats.find((c) => c.mid === chatMid);
     if (existing) return existing;
     if (!chatMid.startsWith("u")) return this.requireChat(chatMid);
-    const friend = FRIENDS.find((f) => f.mid === chatMid);
+    const peer = this.knownUser(chatMid);
     const chat: ChatDto = {
       mid: chatMid,
       type: "user",
-      name: friend?.displayName ?? chatMid,
-      pictureUrl: friend?.pictureUrl,
+      name: peer?.displayName ?? chatMid,
+      pictureUrl: peer?.pictureUrl,
       unreadCount: 0,
     };
     this.chats.push(chat);
