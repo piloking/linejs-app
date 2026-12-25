@@ -23,13 +23,12 @@ async function copyMid(mid) {
 }
 
 lineext.on("button.clicked", async ({ buttonId, context }) => {
-  if (buttonId === "search-mid") {
-    // Clear any stale clipboard-fallback display from a previous copy.
-    document.getElementById("result").textContent = "";
+  if (buttonId === "input-mid") {
+    // Keep any manual-copy fallback display; submit overwrites it.
     try {
       await lineext.ui.openPanel();
     } catch (e) {
-      try { await lineext.ui.toast("mid検索を開けませんでした: " + e.message); } catch {}
+      try { await lineext.ui.toast("mid入力を開けませんでした: " + e.message); } catch {}
     }
     return;
   }
@@ -41,28 +40,28 @@ lineext.on("button.clicked", async ({ buttonId, context }) => {
   await copyMid(mid);
 });
 
+let showing = false;
 document.getElementById("form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (showing) return;
   const mid = document.getElementById("mid").value.trim();
   const result = document.getElementById("result");
-  result.textContent = "検索中...";
+  if (!mid) {
+    result.textContent = "midを入力してください";
+    return;
+  }
+  const submit = document.getElementById("submit");
+  showing = true;
+  submit.disabled = true;
+  result.textContent = "表示中…";
   try {
-    const found = await lineext.friends.searchByMid(mid);
+    await lineext.friends.profilePopup(mid);
+    // The profile modal opens above the panel; keep the input for reuse.
     result.textContent = "";
-    if (!found) {
-      result.textContent = "友だち一覧・自分の中に見つかりませんでした（友だちでないユーザーのmid検索はAPI未対応です）。";
-      return;
-    }
-    const name = document.createElement("p");
-    name.textContent = found.displayName;
-    const midEl = document.createElement("p");
-    midEl.className = "muted";
-    midEl.textContent = found.mid;
-    const copy = document.createElement("button");
-    copy.textContent = "midコピー";
-    copy.addEventListener("click", () => copyMid(found.mid));
-    result.append(name, midEl, copy);
   } catch (e) {
-    result.textContent = "検索できませんでした: " + e.message;
+    result.textContent = (e && e.message) || String(e);
+  } finally {
+    showing = false;
+    submit.disabled = false;
   }
 });
