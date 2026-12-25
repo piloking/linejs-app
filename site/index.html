@@ -33,6 +33,27 @@
 <code>javascript:</code> URL）をコピーして、ブックマークのURL欄に貼り付けてください。</p>
 <textarea rows="5" readonly onclick="this.select()">__LOADER_HREF__</textarea>
 
+<h2>ユーザースクリプト版（自動起動）</h2>
+<p>Tampermonkey等のユーザースクリプトマネージャがあれば、
+ブックマークをクリックしなくても
+<code>https://legy-jp.line-apps.com/sn</code> を開くだけで
+自動起動します。OBSやテーマ取得などのクロスオリジン通信も
+マネージャ経由で直接行えます。</p>
+<p><a class="drag" href="linejs-app.user.js">linejs-app.user.js をインストール</a></p>
+<ul>
+  <li>先にTampermonkey（またはViolentmonkey）を入れてから、
+      上のリンクを開いてインストールしてください。</li>
+  <li>Chrome: バージョン138以降は拡張機能の詳細で
+      「Allow User Scripts」をオン、138未満は開発者モードを
+      オンにする必要があります。</li>
+  <li>Firefox: Android版でも使えます。</li>
+  <li>Safari: Tampermonkeyは有料です。</li>
+  <li>元のページに戻すときは、マネージャでこのスクリプトを
+      無効にして再読み込みしてください。</li>
+</ul>
+<p class="note">マネージャが無い環境では、上のブックマークレットを
+そのまま使ってください。保存データはブックマークレットと共通です。</p>
+
 <h2>固定版（切り戻し・固定用）</h2>
 <p>特定のバージョンに固定したい場合や、最新版で問題が出て
 切り戻したい場合は、こちらを使ってください。固定版は

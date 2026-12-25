@@ -2,7 +2,7 @@ import { useMemo, useState } from "preact/hooks";
 import type { ConnectionSettings, DeviceKind, LegyMode, LineBackend, LoginV3Mode, ObsMode, ProfileDto } from "../backend/types";
 import { LOCALES } from "../i18n";
 import { effectiveEndpoint, saveSettings, type UiSettings } from "../state/settings";
-import { isExtensionRuntime, requestHostPermissionsFor } from "../state/runtime";
+import { hasCrossOriginFetch, isExtensionRuntime, isUserscriptGmRuntime, requestHostPermissionsFor } from "../state/runtime";
 import type { SettingsTab } from "./router";
 import { chatPath, navigate } from "./router";
 import { Avatar } from "./components";
@@ -64,9 +64,12 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
   };
 
   const extension = isExtensionRuntime();
+  const userscriptGm = isUserscriptGmRuntime();
   // The extension build talks to legy/LEGY/push/Square/note/OBS hosts
   // directly under host_permissions, so launchHost != endpoint is fine
-  // there. The bookmarklet is same-origin only and keeps the warning.
+  // there. The userscript GM form reaches a cross-origin endpoint via
+  // GM_xmlhttpRequest for RPC, but PUSH cannot stream through GM, so it
+  // keeps a (different) warning. The bookmarklet is same-origin only.
   const corsMismatch = useMemo(() => {
     if (extension || !draft.endpoint.trim()) return false;
     return hostOf(draft.endpoint) !== hostOf(draft.launchHost);
@@ -308,7 +311,9 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
             {corsMismatch && (
               <div class="warning-box" role="alert">
                 ⚠ launchHost（{hostOf(draft.launchHost)}）とendpoint（{hostOf(draft.endpoint)}）が食い違っています。
-                起動ページと異なるオリジンへのRPCはCORSでブロックされる可能性があります。
+                {userscriptGm
+                  ? "RPCはGM経由で届きますが、PUSHは別オリジンでは受信できません（同一オリジンのendpointを推奨）。"
+                  : "起動ページと異なるオリジンへのRPCはCORSでブロックされる可能性があります。"}
               </div>
             )}
 
@@ -344,15 +349,17 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
               <select value={draft.obsMode} onChange={(e) => set("obsMode", (e.currentTarget as HTMLSelectElement).value as ObsMode)}>
                 <option value="disabled">disabled（メディア送受信なし）</option>
                 <option value="proxy">proxy（自前proxy経由）</option>
-                <option value="direct" disabled={!isExtensionRuntime()}>
-                  direct（OBSへ直接通信{isExtensionRuntime() ? "、拡張版の既定" : "、Chrome拡張版のみ"}）
+                <option value="direct" disabled={!hasCrossOriginFetch()}>
+                  direct（OBSへ直接通信{extension ? "、拡張版の既定" : userscriptGm ? "、userscript版の既定" : "、Chrome拡張版・userscript版のみ"}）
                 </option>
               </select>
             </label>
             <p class="muted">
-              {isExtensionRuntime()
+              {extension
                 ? "Chrome拡張版では host_permissions によりOBSへ直接通信できます（CORS回避）。TalkのE2EEメディアは暗号化した上でアップロードされます。"
-                : "ブックマークレット版ではOBSへの直接通信はCORSでブロックされるため direct は使えません。自前proxyを指定するか、Chrome拡張版を使ってください。"}
+                : userscriptGm
+                  ? "userscript版では GM_xmlhttpRequest 経由でOBSへ直接通信できます（CORS回避）。アップロード進捗は表示されません（不定表示）。TalkのE2EEメディアは暗号化した上でアップロードされます。"
+                  : "ブックマークレット版ではOBSへの直接通信はCORSでブロックされるため direct は使えません。自前proxyを指定するか、Chrome拡張版・userscript版を使ってください。"}
             </p>
             {draft.obsMode === "proxy" && (
               <>

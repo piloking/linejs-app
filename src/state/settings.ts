@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS, type ConnectionSettings } from "../backend/types";
-import { isExtensionRuntime } from "./runtime";
+import { hasCrossOriginFetch, isExtensionRuntime, isUserscriptGmRuntime } from "./runtime";
 
 const KEY = "linejs-app:settings";
 const UI_KEY = "linejs-app:ui";
@@ -9,6 +9,13 @@ const UI_KEY = "linejs-app:ui";
 // flip those to "direct" once. A configured user proxy is kept, and the
 // bookmarklet form is untouched (OBS stays disabled/proxy there).
 const OBS_DIRECT_MIGRATED_KEY = "linejs-app:obs-direct-migrated-v1";
+// Same one-time flip for the userscript (GM bridge) form, which shares
+// storage with the bookmarklet on the legy origin: a stored "disabled"
+// from the bookmarklet era becomes "direct" once, because GM fetch
+// reaches OBS without CORS. Separate key so the bookmarklet form (which
+// downgrades direct in memory only, never persisting it) and a later
+// explicit "disabled" choice in the GM form are both left alone.
+const OBS_DIRECT_GM_MIGRATED_KEY = "linejs-app:obs-direct-gm-migrated-v1";
 // One-time migration (2026-12-20): LEGY /enc unified onto the legy
 // (RPC) host; the old gf.line.naver.jp/enc default is cleared so the
 // endpoint follows the RPC host. Explicitly re-entering it later in
@@ -41,14 +48,17 @@ function load<T>(key: string, fallback: T): T {
 
 export const loadSettings = (): ConnectionSettings => {
   const extension = isExtensionRuntime();
+  const userscriptGm = isUserscriptGmRuntime();
   const defaults: ConnectionSettings = {
     ...DEFAULT_SETTINGS,
-    // Extension: OBS direct by default. Bookmarklet/web: disabled
+    // Extension / userscript-GM: OBS direct by default (host_permissions
+    // resp. GM_xmlhttpRequest avoid CORS). Bookmarklet/web: disabled
     // (cross-origin OBS fetch is CORS-blocked there).
-    obsMode: extension ? "direct" : "disabled",
+    obsMode: hasCrossOriginFetch() ? "direct" : "disabled",
     // Extension has no same-origin constraint: a Token V3 device with
-    // LEGY encryption to the legy host /enc is usable as-is. The bookmarklet keeps
-    // IOSIPAD (legacy token, direct same-origin RPC) as its default.
+    // LEGY encryption to the legy host /enc is usable as-is. The bookmarklet
+    // and the userscript form keep IOSIPAD (legacy token, direct
+    // same-origin RPC) as their default.
     device: extension ? "DESKTOPWIN" : "IOSIPAD",
   };
   const settings = load(KEY, defaults);
@@ -61,10 +71,13 @@ export const loadSettings = (): ConnectionSettings => {
       }
     }
   } catch { /* storage unavailable: default already follows RPC host */ }
-  if (extension) {
+  if (extension || userscriptGm) {
     try {
-      if (!localStorage.getItem(OBS_DIRECT_MIGRATED_KEY)) {
-        localStorage.setItem(OBS_DIRECT_MIGRATED_KEY, "1");
+      const migratedKey = extension
+        ? OBS_DIRECT_MIGRATED_KEY
+        : OBS_DIRECT_GM_MIGRATED_KEY;
+      if (!localStorage.getItem(migratedKey)) {
+        localStorage.setItem(migratedKey, "1");
         if (settings.obsMode === "disabled") {
           settings.obsMode = "direct";
           saveSettings(settings);
@@ -72,10 +85,13 @@ export const loadSettings = (): ConnectionSettings => {
       }
     } catch { /* storage unavailable: defaults already direct */ }
   } else if (settings.obsMode === "direct" && !/^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(settings.endpoint.trim())) {
-    // Direct cannot work outside the extension (CORS); do not pretend.
-    // Keep a configured proxy usable, otherwise fall back to disabled.
-    // Exception: a local legy-mock-proxy endpoint, where OBS requests are
-    // rewritten onto the mock origin (development/QA).
+    // Direct cannot work without host_permissions / a GM bridge (CORS);
+    // do not pretend. Keep a configured proxy usable, otherwise fall
+    // back to disabled. Exception: a local legy-mock-proxy endpoint,
+    // where OBS requests are rewritten onto the mock origin
+    // (development/QA). The downgrade is in-memory only, so the stored
+    // "direct" still applies when the same origin is opened in the
+    // userscript form.
     settings.obsMode = settings.obsProxyUrl.trim() ? "proxy" : "disabled";
   }
   return settings;

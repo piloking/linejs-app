@@ -49,6 +49,7 @@ import {
 } from "./types";
 import { buildDecorationMetadata, textDecorations } from "./linejs/dto";
 import { BrowserStorage } from "./linejs/storage";
+import { appFetch } from "../fetch-router";
 
 export interface MockBackendOptions {
   /** Delay before the QR login PIN is shown. Default 1200ms. */
@@ -272,7 +273,7 @@ export class MockBackend implements LineBackend {
     this.qrExpireTimesLeft =
       options.qrExpireTimes ?? (options.qrExpireDelayMs !== undefined ? 1 : 0);
     this.nowFn = options.now ?? (() => Date.now());
-    this.fetchFn = options.fetchFn ?? ((...args) => globalThis.fetch(...args));
+    this.fetchFn = options.fetchFn ?? appFetch;
 
     const now = this.nowFn();
     this.chats = [

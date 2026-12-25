@@ -24,6 +24,7 @@
 // equivalent). The eviction decision is the pure planEviction() below.
 
 import { useEffect, useState } from "preact/hooks";
+import { appFetch } from "../fetch-router";
 
 export const MEDIA_CACHE_NAME = "linejs-app-media-v1";
 export const MEDIA_CACHE_MAX_BYTES = 500 * 1024 * 1024;
@@ -492,7 +493,9 @@ export function cacheRemoteUrl(
     try {
       if (url.startsWith("blob:")) return false;
       if (await getCachedBlob(key)) return true;
-      const response = await fetch(url, { referrerPolicy: "no-referrer" });
+      // Router: cross-origin DTO URLs use GM in the userscript form;
+      // local/private DTO hosts stay blocked there (SSRF guard).
+      const response = await appFetch(url, { referrerPolicy: "no-referrer" });
       if (!response.ok) return false;
       const blob = await response.blob();
       if (blob.size === 0 || startedIn !== generation) return false;

@@ -16,7 +16,7 @@ import {
   MessageMedia, SaveAsDialog, saveMedia, saveMediaAs, seedLocalMedia,
   type MediaActions, type MediaSelection,
 } from "./Media";
-import { isExtensionRuntime } from "../state/runtime";
+import { hasCrossOriginFetch } from "../state/runtime";
 import { loadLocalMutedChats, toggleLocalMutedChat } from "../state/local-mute";
 import { FlexMessageView } from "./FlexMessage";
 import { navigate, notePath, notesPath } from "./router";
@@ -1107,6 +1107,16 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       if (bottom) setPendingNew(0);
     },
   });
+  // Stable ref callback: an inline ref is re-invoked by Preact on
+  // every render (null, then the same element), and virtual.scrollRef
+  // treated each call as initialization, snapping slow upward
+  // scrolling back to the bottom while stickBottomRef was still true
+  // (2026-12-25). virtual.scrollRef itself is useCallback-stable.
+  const virtualScrollRef = virtual.scrollRef;
+  const roomScrollRef = useCallback((el: HTMLDivElement | null) => {
+    scrollElRef.current = el;
+    virtualScrollRef(el);
+  }, [virtualScrollRef]);
 
   const appendOwn = (m: MessageDto) => {
     stickBottomRef.current = true;
@@ -1436,6 +1446,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       offset - container.clientHeight / 2 + virtual.heightOf(rowIndex) / 2,
     );
     logScrollDebug("talk", container, `jump-offset id=${targetId} row=${rowIndex}`, beforeJump);
+    // Render the target window now; do not rely on the scroll event
+    // (or a per-render ref sync, which the stable ref removed).
+    virtual.syncScrollState();
     let tries = 0;
     const retry = () => {
       const rendered = findEl();
@@ -1667,9 +1680,9 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     const list = [...files].filter((f) => f.size > 0);
     if (!list.length) return;
     if (!obsEnabled) {
-      setNotice(isExtensionRuntime()
+      setNotice(hasCrossOriginFetch()
         ? "OBSが無効です。設定 > 接続設定で obsMode を direct にしてください。"
-        : "ブックマークレット版ではOBS直接取得はCORSでブロックされます。設定 > 接続設定で自前proxyを指定するか、Chrome拡張版を使ってください。");
+        : "ブックマークレット版ではOBS直接取得はCORSでブロックされます。設定 > 接続設定で自前proxyを指定するか、Chrome拡張版・userscript版を使ってください。");
       return;
     }
     setPendingFiles((prev) => [...prev, ...list]);
@@ -2334,7 +2347,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
         </div>
       )}
 
-      <div class="room-scroll content-area" ref={(el) => { scrollElRef.current = el; virtual.scrollRef(el); }} role="log" aria-label={`${title}のメッセージ`}>
+      <div class="room-scroll content-area" ref={roomScrollRef} role="log" aria-label={`${title}のメッセージ`}>
         {error && <ErrorBox message={error} onRetry={() => void load()} />}
         {messages === null && <Spinner />}
         {cursor && (
@@ -2759,7 +2772,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           <button type="button" class="btn btn-ghost composer-btn button-action button-attach"
             aria-label={tt("setting.shortcut.send.file", "ファイルを送信")}
             title={obsEnabled ? "画像・動画・音声・ファイルを送信" : "OBS無効（設定 > 接続設定）"}
-            onClick={() => { if (obsEnabled) fileInputRef.current?.click(); else setNotice(isExtensionRuntime() ? "OBSが無効です。設定 > 接続設定で obsMode を direct にしてください。" : "ブックマークレット版ではOBS直接取得はCORSでブロックされます。設定 > 接続設定で自前proxyを指定するか、Chrome拡張版を使ってください。"); }}>
+            onClick={() => { if (obsEnabled) fileInputRef.current?.click(); else setNotice(hasCrossOriginFetch() ? "OBSが無効です。設定 > 接続設定で obsMode を direct にしてください。" : "ブックマークレット版ではOBS直接取得はCORSでブロックされます。設定 > 接続設定で自前proxyを指定するか、Chrome拡張版・userscript版を使ってください。"); }}>
             <Icon name="sendFile" size={24} />
           </button>
           <input
@@ -2884,11 +2897,16 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                   {uploadState && !uploadState.error && i === 0 && (
                     <span class="upload-progress" role="status">
                       <span class="upload-progress-label">{phaseLabel(uploadState.progress)}</span>
-                      <progress
-                        class="upload-progress-bar"
-                        max={uploadState.progress?.total ?? 1}
-                        value={uploadState.progress?.loaded ?? 0}
-                      />
+                      {uploadState.progress?.loaded === undefined ? (
+                        // No byte counts (e.g. GM upload): indeterminate.
+                        <progress class="upload-progress-bar" />
+                      ) : (
+                        <progress
+                          class="upload-progress-bar"
+                          max={uploadState.progress?.total ?? 1}
+                          value={uploadState.progress?.loaded ?? 0}
+                        />
+                      )}
                     </span>
                   )}
                 </span>

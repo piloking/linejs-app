@@ -3,10 +3,13 @@
 // back to the bottom. Real backend path (linejs) against
 // legy-mock-proxy; dist/ served as-is with non-static paths proxied
 // to the mock (same harness shape as qa-events.mjs).
-// Checks: initial bottom, small-step wheel-up escapes and stays,
-// incoming message while detached keeps position, viewport resize
-// while detached keeps position, returning to bottom resumes follow,
-// own send jumps to bottom, loadOlder still works.
+// Checks: initial bottom, slow touch drag (2px x20) and pointerdown
+// hold (scrollbar-drag equivalent) escape without scrollRef-init-
+// bottom re-firing (2026-12-25 inline-ref bug), small-step wheel-up
+// escapes and stays, incoming message while detached keeps position,
+// viewport resize while detached keeps position, returning to bottom
+// resumes follow, own send jumps to bottom, loadOlder prepend keeps
+// position. Square room: initial bottom + wheel/pointer escape.
 // Usage: node scripts/qa-scroll.mjs [mockPort]. No screenshots.
 import { createServer, request as httpRequest } from "node:http";
 import { spawn } from "node:child_process";
@@ -93,6 +96,16 @@ const inject = async (body) => {
 const { browser, page } = await launchQaBrowser();
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
+// scrollRef-init-bottom must fire only on initial mount, never while
+// the user is scrolling up slowly (inline-ref re-invocation bug).
+let initBottomCount = 0;
+const scrollDebugLog = [];
+page.on("console", (msg) => {
+  const text = msg.text();
+  if (!text.includes("[scroll-debug]")) return;
+  scrollDebugLog.push(text);
+  if (text.includes("scrollRef-init-bottom")) initBottomCount++;
+});
 
 const pos = () => page.evaluate(() => {
   const el = document.querySelector(".room-scroll");
@@ -135,6 +148,54 @@ const checkBlank = async (name) => {
   }
 };
 
+// Slow upward touch drag: synthetic TouchEvents (2px per move, below
+// the old per-event detach threshold) with scrollTop linked, the
+// exact shape that used to be snapped back by scrollRef-init-bottom.
+const slowTouchUp = (steps, stepPx) => page.evaluate(async ({ steps, stepPx }) => {
+  const el = document.querySelector(".room-scroll");
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const fire = (type, y) => {
+    const touch = new Touch({ identifier: 1, target: el, clientX: 200, clientY: y });
+    el.dispatchEvent(new TouchEvent(type, {
+      bubbles: true, cancelable: true,
+      touches: type === "touchend" ? [] : [touch],
+      changedTouches: [touch],
+    }));
+  };
+  let y = 400;
+  fire("touchstart", y);
+  for (let i = 0; i < steps; i++) {
+    y += stepPx;
+    fire("touchmove", y);
+    el.scrollTop -= stepPx;
+    await wait(60);
+  }
+  fire("touchend", y);
+  await wait(300);
+}, { steps, stepPx });
+// Scrollbar-drag equivalent: pointer held down while scrollTop moves
+// up in small steps (interacting, but no wheel/touch detach).
+const pointerHoldUp = (steps, stepPx) => page.evaluate(async ({ steps, stepPx }) => {
+  const el = document.querySelector(".room-scroll");
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1 }));
+  for (let i = 0; i < steps; i++) {
+    el.scrollTop -= stepPx;
+    await wait(60);
+  }
+  const held = Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);
+  window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1 }));
+  await wait(300);
+  return held;
+}, { steps, stepPx });
+const returnToBottom = async () => {
+  await page.evaluate(() => {
+    const el = document.querySelector(".room-scroll");
+    el.scrollTop = el.scrollHeight;
+  });
+  await page.waitForTimeout(600);
+};
+
 try {
   await page.goto(`${appBase}/`);
   await page.evaluate((endpoint) => {
@@ -161,6 +222,52 @@ try {
   check("room is scrollable", !!p && p.scrollHeight > p.clientHeight + 600,
     `scrollHeight=${p?.scrollHeight} clientHeight=${p?.clientHeight}`);
   await checkBlank("no blank below last item (initial)");
+  const initBottomBaseline = initBottomCount;
+  console.log(`init-bottom count after initial mount=${initBottomBaseline}`);
+
+  // Slow touch drag 2px x20 from the bottom: distBottom must grow to
+  // ~40 and stay (cumulative detach), never snapped back to 0, and
+  // scrollRef-init-bottom must not fire again.
+  await slowTouchUp(20, 2);
+  p = await pos();
+  console.log(`after slow touch 2px x20 ${JSON.stringify(p)} init-bottom=${initBottomCount}`);
+  check("slow touch drag escapes bottom (not snapped back)",
+    !!p && p.distBottom >= 30, `distBottom=${p?.distBottom}`);
+  check("no scrollRef-init-bottom during slow touch",
+    initBottomCount === initBottomBaseline,
+    `count ${initBottomBaseline}->${initBottomCount}`);
+
+  // Pointerdown hold (scrollbar drag) 4px x10 from the bottom.
+  await returnToBottom();
+  p = await pos();
+  check("back at bottom before pointer hold", !!p && p.distBottom <= 48,
+    `distBottom=${p?.distBottom}`);
+  const heldDist = await pointerHoldUp(10, 4);
+  p = await pos();
+  console.log(`after pointer hold 4px x10 heldDist=${heldDist} ${JSON.stringify(p)} init-bottom=${initBottomCount}`);
+  check("pointerdown hold scroll-up not snapped back",
+    heldDist >= 30 && !!p && p.distBottom >= 30,
+    `heldDist=${heldDist} distBottom=${p?.distBottom}`);
+  check("no scrollRef-init-bottom during pointer hold",
+    initBottomCount === initBottomBaseline,
+    `count ${initBottomBaseline}->${initBottomCount}`);
+
+  // Small wheel steps from the bottom (10px x10).
+  await returnToBottom();
+  const roomBox = await page.locator(".room-scroll").boundingBox();
+  await page.mouse.move(roomBox.x + roomBox.width / 2, roomBox.y + roomBox.height / 2);
+  for (let i = 0; i < 10; i++) {
+    await page.mouse.wheel(0, -10);
+    await page.waitForTimeout(70);
+  }
+  await page.waitForTimeout(600);
+  p = await pos();
+  console.log(`after wheel -10 x10 ${JSON.stringify(p)} init-bottom=${initBottomCount}`);
+  check("small-step wheel-up escapes bottom", !!p && p.distBottom >= 60,
+    `distBottom=${p?.distBottom}`);
+  check("no scrollRef-init-bottom during small wheel",
+    initBottomCount === initBottomBaseline,
+    `count ${initBottomBaseline}->${initBottomCount}`);
 
   // Small-step wheel up: each step stays inside the old 80px atBottom
   // threshold, which is exactly how a trackpad user got pulled back.
@@ -242,9 +349,20 @@ try {
 
   // loadOlder: jump near top, older page prepends, no snap to bottom.
   const beforeOlder = await pos();
-  await page.evaluate(() => {
+  // Capture the message at the viewport top before the prepend
+  // resolves; after anchoring it must sit at the same offset.
+  // (Pixel equality on scrollTop/distBottom does not hold: prepended
+  // rows are estimated first, then measure-anchor corrects.)
+  const anchorBefore = await page.evaluate(async () => {
     const el = document.querySelector(".room-scroll");
     el.scrollTop = 0;
+    await new Promise((r) => setTimeout(r, 200));
+    const top = el.getBoundingClientRect().top;
+    for (const row of document.querySelectorAll(".room-scroll .msg-row")) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom > top) return { id: row.dataset.messageId, offset: Math.round(rect.top - top) };
+    }
+    return null;
   });
   await page.waitForTimeout(2500);
   p = await pos();
@@ -252,6 +370,18 @@ try {
   check("loadOlder prepends without snapping to bottom",
     !!p && p.scrollHeight > beforeOlder.scrollHeight && p.distBottom > 600,
     `scrollHeight ${beforeOlder.scrollHeight}->${p?.scrollHeight} distBottom=${p?.distBottom}`);
+  // Prepend anchoring keeps the previously-top message at the same
+  // viewport offset (load-older button removal may shift it a bit).
+  console.log(scrollDebugLog.filter((l) => l.includes("prepend-anchor")).join("\n"));
+  const anchorAfter = await page.evaluate((id) => {
+    const el = document.querySelector(".room-scroll");
+    const row = document.querySelector(`.room-scroll .msg-row[data-message-id="${id}"]`);
+    if (!el || !row) return null;
+    return Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top);
+  }, anchorBefore?.id);
+  check("loadOlder prepend keeps position (anchor message offset)",
+    !!anchorBefore && anchorAfter !== null && Math.abs(anchorAfter - anchorBefore.offset) < 100,
+    `anchor offset ${anchorBefore?.offset}->${anchorAfter}`);
   // Back to bottom after loadOlder + resize: still no blank.
   await page.evaluate(() => {
     const el = document.querySelector(".room-scroll");
@@ -267,6 +397,14 @@ try {
   await checkBlank("no blank below last item (after loadOlder + resize)");
   await page.setViewportSize(vp2);
   await page.waitForTimeout(500);
+  // Whole talk-room session (scrolling, incoming, own send,
+  // loadOlder, resizes): init-bottom fired only at initial mount.
+  check("no scrollRef-init-bottom after initial mount (talk room)",
+    initBottomCount === initBottomBaseline,
+    `count ${initBottomBaseline}->${initBottomCount}`);
+  if (initBottomCount !== initBottomBaseline) {
+    console.log(scrollDebugLog.filter((l) => l.includes("scrollRef-init-bottom")).join("\n"));
+  }
 
   // Image room (ken): bottom blank + wheel escape.
   await page.evaluate(() => { location.hash = "#/chats"; });
@@ -311,6 +449,18 @@ try {
     p = await pos();
     check("square room wheel-up escapes and stays", !!p && p.distBottom > 200,
       `distBottom=${p?.distBottom}`);
+    // Same TalkRoom component: pointer-hold slow scroll must not
+    // snap back in the square room either.
+    const squareInitBaseline = initBottomCount;
+    await returnToBottom();
+    const squareHeld = await pointerHoldUp(10, 4);
+    p = await pos();
+    check("square room pointer hold not snapped back",
+      squareHeld >= 30 && !!p && p.distBottom >= 30,
+      `heldDist=${squareHeld} distBottom=${p?.distBottom}`);
+    check("no scrollRef-init-bottom during square pointer hold",
+      initBottomCount === squareInitBaseline,
+      `count ${squareInitBaseline}->${initBottomCount}`);
   }
 
   check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));

@@ -7,6 +7,8 @@ import {
   type RawTarget,
 } from "../backend/types";
 import { logEvent, logStore } from "../debug/log";
+import { appFetch, type AppFetch } from "../fetch-router";
+import { gmRedirectOptionSupported, isUserscriptGmRuntime } from "../state/runtime";
 import {
   buildLiffContext,
   hasLiffGrant,
@@ -180,7 +182,10 @@ export interface HostOptions {
   clickTimeoutMs?: number;
   /** "Chrome拡張版" / "ブックマークレット版" for approval dialogs. */
   runtimeLabel?: string;
-  /** fetch implementation for network scope / sticker images (tests). */
+  /** fetch implementation for network scope / sticker images (tests).
+   * Defaults to the app fetch router, so cross-origin requests use the
+   * GM bridge in the userscript form (network.fetch arbitrary declared
+   * hosts, theme STORE http, sticker CDN). */
   fetchFn?: typeof fetch;
 }
 
@@ -297,7 +302,7 @@ export class ExtensionHost {
   #retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** guest-lost restart timestamps, to cap reload loops. */
   #lostRestarts = new Map<string, number[]>();
-  #fetchFn: typeof fetch;
+  #fetchFn: AppFetch;
   #runtimeLabel: string;
   #unsubscribeLog: (() => void) | null = null;
   #records = new Map<string, InstalledExtension>();
@@ -324,7 +329,7 @@ export class ExtensionHost {
     this.#maxStartAttempts = options.maxStartAttempts ?? 5;
     this.#startRetryDelayMs = options.startRetryDelayMs ?? 1000;
     this.#clickTimeoutMs = options.clickTimeoutMs ?? 5000;
-    this.#fetchFn = options.fetchFn ?? ((...args) => fetch(...args));
+    this.#fetchFn = options.fetchFn ?? appFetch;
     this.#runtimeLabel = options.runtimeLabel ?? "linejs-app";
   }
 
@@ -1429,6 +1434,12 @@ export class ExtensionHost {
       body: method === "GET" || method === "HEAD" ? undefined : init.body,
       credentials: "omit",
       redirect,
+    }, {
+      // Established exception to the router's private-host block:
+      // network.fetch has always allowed http://localhost / 127.0.0.1
+      // for declared hosts (local development extensions). The
+      // networkHosts declaration + approval above still gate it.
+      allowPrivateHost: isLocalhost && url.protocol === "http:",
     });
     const headers: Record<string, string> = {};
     res.headers.forEach((v, k) => { headers[k] = v; });

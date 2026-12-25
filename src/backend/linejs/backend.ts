@@ -85,6 +85,7 @@ import {
   resolveEndpoint,
   type ObsTransferControl,
 } from "./fetch";
+import { isUserscriptGmRuntime } from "../../state/runtime";
 import { NoteAdapter } from "./note";
 import { CoverAdapter } from "./cover";
 import { AlbumAdapter, type MoaLike } from "./album";
@@ -393,6 +394,19 @@ export class LinejsBackend implements LineBackend {
         endpoint: settings.legyEndpoint.trim() || undefined,
       },
     });
+    if (isUserscriptGmRuntime()) {
+      // Userscript GM form: pin the endpoint pool to the configured
+      // host. linejs would otherwise rotate legy-jp -> legy-backup on
+      // connection failure, making RPC cross-origin (fine via GM) but
+      // PUSH cross-origin too, and GM has no streaming request body,
+      // so PUSH would break. Keeping the launch origin trades RPC
+      // fallback continuity for a working PUSH subscription. A
+      // host:port mock endpoint is filtered out by EndpointPool
+      // itself, which leaves rotation inert there as before.
+      try {
+        base.request.endpointPool.setCandidates([base.request.endpoint]);
+      } catch { /* pool shape is linejs-internal; never block startup */ }
+    }
     base.on("qrcall", (url: string) => this.#loginEvents?.events.onQrUrl?.(url));
     base.on("pincall", (pin: string) => this.#loginEvents?.events.onPin?.(pin));
     base.on("update:authtoken", (token: string) => {
