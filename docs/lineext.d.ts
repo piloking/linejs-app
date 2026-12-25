@@ -305,34 +305,6 @@ declare namespace LineExt {
     scopes?: string[];
     context?: LiffContextRequest;
   }
-  interface LiffFetchOptions {
-    /** Must be declared in manifest liff.apps (or covered by "*"). */
-    liffId: string;
-    /** Subset of the declared scopes. */
-    scopes?: string[];
-    context?: {
-      /** Talk context (chat). */
-      chatMid?: string;
-      /** Open-chat context (squareChat). */
-      squareChatMid?: string;
-      /** Open-chat (Square) context. */
-      squareMid?: string;
-    };
-    /**
-     * Destination URL. Only w.line.me/poll/ajax/* and
-     * square-api.line.me (/smw/*, /sm/api/*, /smsm/*) are allowed.
-     */
-    url: string;
-    method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
-    headers?: Record<string, string>;
-    body?: string;
-  }
-  interface LiffFetchResult {
-    status: number;
-    ok: boolean;
-    headers: Record<string, string>;
-    bodyText: string;
-  }
 
   // ------------------------------------------------------------ events --
   interface ButtonContext {
@@ -476,6 +448,12 @@ declare namespace LineExt {
      * downloads such as images/archives, up to 8MB).
      */
     responseType?: "text" | "base64";
+    /**
+     * Redirect handling. Default "follow". Pass "error" when the
+     * request carries credential headers (e.g. a LIFF accessToken)
+     * so a redirect cannot carry them to another origin.
+     */
+    redirect?: "follow" | "error" | "manual";
   }
   interface NetworkFetchResult {
     status: number;
@@ -794,16 +772,6 @@ declare namespace LineExt {
        * Tokens are not returned.
        */
       open(options?: LiffOpenOptions): Promise<{ liffId: string; opened: true }>;
-      /**
-       * liff.token (shared scope; manifest liff.apps declaration
-       * required; runtime approval applies). The host issues a
-       * LIFF token for liffId/scopes/context, injects the auth
-       * header itself and performs the request; the token is
-       * never handed to the extension.
-       * Allowed destinations only: w.line.me/poll/ajax/* and
-       * square-api.line.me (/smw/*, /sm/api/*, /smsm/*).
-       */
-      fetch(options: LiffFetchOptions): Promise<LiffFetchResult>;
     };
   }
 }
