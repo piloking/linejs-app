@@ -113,7 +113,7 @@ referrerpolicy=no-referrer、省略/失敗時は頭文字表示）で左サイ�
 LIFF宣言（`liff.token` スコープ）: manifest に
 `liff: {apps: [{liffId, scopes: ["profile","openid",...]}]}` を
 宣言する（インストール承認に表示）。実行時API
-（`liff.requestToken` / `liff.open` / `liff.fetch`）の引数はこの宣言の
+（`liff.requestToken` / `liff.open`）の引数はこの宣言の
 範囲内でのみ有効（宣言外の liffId / スコープは拒否）。
 `liffId: "*"` は任意の liffId を許可する宣言で、スコープ上限だけを
 決める。実際の id は要求ごとに実行時承認（記憶も id ごと）。
@@ -179,7 +179,7 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 | `notifications` | ブラウザ通知 |
 | `debug.raw` | 生thriftデータ取得（chunksは長さのみ、要注） |
 | `debug.logs` | デバッグログ購読（マスク済み、本文・mid含む、要注） |
-| `liff.token` | LIFFトークン要求・`liff.fetch`（manifest宣言内+実行時承認、要注） |
+| `liff.token` | LIFFトークン要求・LIFFページ表示（manifest宣言内+実行時承認、要注） |
 | `ui.customTab` | 独自アイコンタブ追加（httpsアイコンURL） |
 
 危険スコープ（`talk.write`, `square.write`, `note.write`,
@@ -494,19 +494,23 @@ const opened = await lineext.liff.open({
 });
 // opened: {liffId, opened: true}
 
-// LIFF認証付きfetch（liff.token スコープ共用、manifest の
-// liff.apps 宣言必須、実行時承認あり）。host がトークンを発行して認証ヘッダを
-// 注入し、リクエスト自体も host が行う。トークンは拡張に渡らない。
-// 許可先は w.line.me/poll/ajax/* と square-api.line.me
-// （/smw/*, /sm/api/*, /smsm/*）のみで、それ以外は拒否される。
-const res = await lineext.liff.fetch({
-  liffId: "1656508316-k7jNojXm",      // 宣言内（"*"宣言も可）
-  scopes: ["profile"],                // 宣言の部分集合
-  context: { chatMid },               // or { squareChatMid } / { squareMid }
-  url: "https://w.line.me/poll/ajax/...",
-  method: "POST",                     // 省略可
-  headers: { "content-type": "application/json" },  // 省略可
-  body: "{}",                         // 省略可
+// LIFF認証付きAPI呼び出しは、requestTokenで取得したaccessTokenを
+// 拡張側で保持し（context毎・期限内再利用）、network.fetch
+// （networkスコープ+networkHosts宣言）で認証ヘッダを付けて呼ぶ。
+// redirect:"error"でリダイレクト先へトークンを運ばないこと。
+const { accessToken } = await lineext.liff.requestToken({
+  liffId: "1656508316-k7jNojXm",
+  scopes: ["profile"],
+  context: { chatMid },
+});
+const res = await lineext.network.fetch("https://w.line.me/poll/ajax/...", {
+  method: "POST",
+  headers: {
+    "content-type": "application/json",
+    "X-Liff-Token": `Bearer ${accessToken}`,
+  },
+  body: "{}",
+  redirect: "error",
 });
 // res: {status, ok, headers, bodyText}
 ```

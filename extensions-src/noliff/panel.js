@@ -1,8 +1,8 @@
 "use strict";
 // noliff: 投票LIFF / SquareメインLIFF を LIFFページ表示なしで使う。
-// panel は CSP connect-src none 前提。外部通信は lineext.liff.fetch のみ
-// （本体側が LIFF トークンを付けて転送する。トークンは拡張に渡らず、
-// 表示も保存もしない）。
+// panel は CSP connect-src none 前提。外部通信は lineext.network.fetch
+// 経由。LIFFトークンは liff.requestToken で context 毎に取得して
+// メモリ内のみ保持し（表示・保存しない）、期限内は再利用する。
 
 const POLL_LIFF_ID = "1477715170-Pl2JnXpR";
 const SQUARE_LIFF_ID = "1573545970-LlNdaE20";
@@ -12,25 +12,63 @@ const LIFF_SCOPES = ["profile", "openid"];
 
 const $ = (id) => document.getElementById(id);
 
-// ------------------------------------------------------------ liff.fetch --
-// lineext.liff.fetch({liffId, scopes, context, url, method, headers, body})
-// -> NetworkFetchResult 形 {status, ok, headers, bodyText} を想定し、
-// JSON が直接返る形（{json}/{data}/素のオブジェクト/文字列）も受ける。
-// 封筒 {statusCode, statusMessage, result, errorResult} は statusCode!==0
-// をエラーにし、result を返す。生レスポンスも併せて返す（検索の生JSON用）。
-async function liffFetch(liffId, context, url, init) {
-  if (!lineext.liff || typeof lineext.liff.fetch !== "function") {
-    throw new Error("lineext.liff.fetch が利用できません（本体側が未対応です）");
+// ------------------------------------------------------------- LIFF API --
+// context（chatMid / squareChatMid / squareMid）毎に accessToken を
+// 取得・保持し、期限（accessTokenExpiresIn）内は再利用する。
+// 失効・401時は破棄して再取得し、1回だけ再試行する。
+// fetch は lineext.network.fetch 経由（manifest networkHosts 宣言済み）。
+// 認証ヘッダは拡張側で付ける。redirect:"error" で、リダイレクト先
+// （別オリジン）へトークンを運ばない。
+const tokenCache = new Map(); // key -> {accessToken, expiresAt}
+
+function tokenKey(liffId, context) {
+  const c = context || {};
+  return [liffId, c.chatMid || "", c.squareChatMid || "", c.squareMid || ""].join("|");
+}
+
+async function getAccessToken(liffId, context, forceRefresh) {
+  const key = tokenKey(liffId, context);
+  const cached = tokenCache.get(key);
+  if (!forceRefresh && cached && cached.expiresAt > Date.now() + 60_000) {
+    return cached.accessToken;
   }
-  const res = await lineext.liff.fetch({
+  if (!lineext.liff || typeof lineext.liff.requestToken !== "function") {
+    throw new Error("lineext.liff.requestToken が利用できません（本体側が未対応です）");
+  }
+  const res = await lineext.liff.requestToken({
     liffId,
     scopes: LIFF_SCOPES,
     context,
-    url,
-    method: (init && init.method) || "GET",
-    headers: (init && init.headers) || {},
-    body: init && init.body,
   });
+  const expiresInMs = typeof res.accessTokenExpiresIn === "number" && res.accessTokenExpiresIn > 0
+    ? res.accessTokenExpiresIn * 1000
+    : 5 * 60_000;
+  tokenCache.set(key, {
+    accessToken: res.accessToken,
+    expiresAt: Date.now() + expiresInMs,
+  });
+  return res.accessToken;
+}
+
+// authHeaders(accessToken) が認証ヘッダを返す。戻り値は従来通り
+// {raw, data}: 封筒 {statusCode, statusMessage, result, errorResult} は
+// statusCode!==0 をエラーにし result を返す。生レスポンスも併せて返す
+// （検索の生JSON用）。
+async function apiFetch(liffId, context, url, init, authHeaders) {
+  const attempt = async (forceRefresh) => {
+    const accessToken = await getAccessToken(liffId, context, forceRefresh);
+    return lineext.network.fetch(url, {
+      method: (init && init.method) || "GET",
+      headers: { ...((init && init.headers) || {}), ...authHeaders(accessToken) },
+      body: init && init.body,
+      redirect: "error",
+    });
+  };
+  let res = await attempt(false);
+  if (res && res.status === 401) {
+    tokenCache.delete(tokenKey(liffId, context));
+    res = await attempt(true);
+  }
   let raw = res;
   if (res && typeof res === "object" && typeof res.bodyText === "string") {
     try { raw = JSON.parse(res.bodyText); } catch { raw = res.bodyText; }
@@ -169,7 +207,7 @@ function pollContext() {
   return Object.keys(context).length ? context : undefined;
 }
 
-// 投票APIの文脈ヘッダ（X-Liff-Token は本体側 liff.fetch が付ける）。
+// 投票APIの文脈ヘッダ（X-Liff-Token は apiFetch が付ける）。
 function pollHeaders() {
   const headers = {
     "Content-Type": "application/json",
@@ -184,11 +222,11 @@ function pollHeaders() {
 }
 
 function pollFetch(path, init) {
-  return liffFetch(POLL_LIFF_ID, pollContext(), POLL_BASE + path, {
+  return apiFetch(POLL_LIFF_ID, pollContext(), POLL_BASE + path, {
     method: (init && init.method) || "GET",
     headers: pollHeaders(),
     body: init && init.body,
-  });
+  }, (accessToken) => ({ "X-Liff-Token": `Bearer ${accessToken}` }));
 }
 
 function fmtDate(ms) {
@@ -452,10 +490,10 @@ async function runSearch(append) {
   $("search-more").disabled = true;
   setStatus("search-status", append ? "追加取得中..." : "検索中...");
   try {
-    const { raw, data } = await liffFetch(SQUARE_LIFF_ID, undefined, SQUARE_BASE + path, {
+    const { raw, data } = await apiFetch(SQUARE_LIFF_ID, undefined, SQUARE_BASE + path, {
       method: "GET",
-      headers: { "Content-Type": "application/json" },
-    });
+      headers: { "Content-Type": "application/json", "x-lal": "ja_JP" },
+    }, (accessToken) => ({ "x-line-channeltoken": accessToken }));
     const count = renderSearchResult(data, append);
     searchState.ct = ct + count;
     searchState.total += count;

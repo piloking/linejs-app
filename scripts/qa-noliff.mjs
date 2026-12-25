@@ -7,9 +7,12 @@
 // the approval UI, guest-ready, custom tab opens the panel, 投票 /
 // オープンチャット検索 tabs switch, search uses the fixed path
 // /smw/api/v2p/sm/search?query=…&limit=20 (ct= for continuation, no
-// path input). Poll list / search fetch go
-// through lineext.liff.fetch; their outcome depends on the host-side
-// implementation + approval, so only "status settles" is asserted.
+// path input). Poll list / search fetch go through
+// liff.requestToken (context-scoped token cache) + network.fetch;
+// their outcome depends on the real LINE API reachability from the
+// QA page, so only "status settles" is asserted. A second poll list
+// fetch within the token lifetime must not raise another approval
+// dialog (token cache reuse).
 // The beforeOpenUri hook is probed via window.__lineextHost when the
 // host exposes a URI-open entry point; otherwise that section is SKIP.
 import { createServer } from "node:http";
@@ -145,9 +148,8 @@ async function waitPanel(regex, timeoutMs = 8000) {
   throw new Error(`panel did not show ${regex}; visible text: ${text.replace(/\s+/g, " ").slice(0, 240)}`);
 }
 
-// liff.fetch may raise a runtime-approval dialog (label depends on the
-// host implementation); approve it if one appears while waiting for the
-// panel status line to settle.
+// requestToken may raise a runtime-approval dialog; approve it if
+// one appears while waiting for the panel status line to settle.
 async function waitStatusSettled(statusId, busyRe, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   let text = "";
@@ -254,12 +256,29 @@ try {
       return status.slice(0, 160);
     });
 
-    await attempt("投票一覧取得: liff.fetch 経由で status が確定する", async () => {
+    await attempt("投票一覧取得: requestToken+network.fetch 経由で status が確定する", async () => {
       const frame = panelFrame();
       await frame.locator("#tab-poll").click();
       await sleep(200);
       await frame.locator("#poll-list").click();
       const status = await waitStatusSettled("poll-status", /取得中/);
+      return status.slice(0, 160);
+    });
+
+    await attempt("投票一覧再取得: 期限内token再利用で承認ダイアログが出ない", async () => {
+      const frame = panelFrame();
+      await frame.locator("#poll-list").click();
+      const deadline = Date.now() + 20000;
+      let status = "";
+      while (Date.now() < deadline) {
+        const approve = page.locator("button", { hasText: /承認/ }).first();
+        assert(!(await approve.isVisible().catch(() => false)),
+          "approval dialog reappeared; token cache not reused");
+        status = await frame.locator("#poll-status").innerText().catch(() => "");
+        if (status && !/取得中/.test(status)) break;
+        await sleep(250);
+      }
+      assert(status && !/取得中/.test(status), `status did not settle: ${status}`);
       return status.slice(0, 160);
     });
 

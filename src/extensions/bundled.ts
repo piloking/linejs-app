@@ -130,7 +130,7 @@ export const BUNDLED_EXTENSIONS: BundledExtension[] = [
     "panel.css": themePanelCss,
     "panel.js": themePanelJs,
   }),
-  bundled("noliff", "noliff", "投票LIFF・SquareメインLIFFをページ表示なしで使う（URIフックで捕捉、liff.fetchのみ）", {
+  bundled("noliff", "noliff", "投票LIFF・SquareメインLIFFをページ表示なしで使う（URIフックで捕捉）", {
     "manifest.json": noliffManifest,
     "panel.html": noliffPanelHtml,
     "panel.css": noliffPanelCss,

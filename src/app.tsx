@@ -1002,9 +1002,7 @@ export function App({ backend }: { backend: LineBackend }) {
       )}
       {liffReq && (
         <PopupShell
-          title={liffReq.input.purpose === "open" ? "LIFFページの表示"
-            : liffReq.input.purpose === "api" ? "LIFF APIプロキシの利用"
-            : "LIFFトークンの要求"}
+          title={liffReq.input.purpose === "open" ? "LIFFページの表示" : "LIFFトークンの要求"}
           onClose={() => { liffReq.resolve({ approved: false, remember: false }); setLiffReq(null); }}
           footer={(
             <>
@@ -1015,14 +1013,12 @@ export function App({ backend }: { backend: LineBackend }) {
               </button>
               <button type="button" class="btn btn-primary ext-touch-btn button-confirm"
                 onClick={() => { liffReq.resolve({ approved: true, remember: liffRemember }); setLiffReq(null); }}>
-                {liffReq.input.purpose === "open" ? "承認して表示"
-                  : liffReq.input.purpose === "api" ? "承認して利用"
-                  : "承認して渡す"}
+                {liffReq.input.purpose === "open" ? "承認して表示" : "承認して渡す"}
               </button>
             </>
           )}
         >
-          <p>拡張機能「<strong>{liffReq.input.extName}</strong>」が{liffReq.input.purpose === "open" ? "LIFFページの表示" : liffReq.input.purpose === "api" ? "LIFF APIプロキシの利用" : "LIFFトークン"}を要求しています（{liffReq.input.runtimeLabel}）。</p>
+          <p>拡張機能「<strong>{liffReq.input.extName}</strong>」が{liffReq.input.purpose === "open" ? "LIFFページの表示" : "LIFFトークン"}を要求しています（{liffReq.input.runtimeLabel}）。</p>
           <dl class="profile-meta">
             <dt>liffId</dt><dd class="mono">{liffReq.input.liffId}</dd>
             <dt>スコープ</dt>
@@ -1035,14 +1031,6 @@ export function App({ backend }: { backend: LineBackend }) {
                 <dd>
                   本体側オーバーレイで表示します。トークンは拡張機能に渡しません。
                   トークンは保存・ログ記録されません。
-                </dd>
-              </>
-            ) : liffReq.input.purpose === "api" ? (
-              <>
-                <dt>利用方法</dt>
-                <dd>
-                  本体がトークンを付けてLINEのAPI（許可された宛先のみ）へ中継します。
-                  トークンは拡張機能に渡しません。トークンは保存・ログ記録されません。
                 </dd>
               </>
             ) : (

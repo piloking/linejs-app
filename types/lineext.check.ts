@@ -105,14 +105,11 @@ async function check(): Promise<void> {
   void token.context.type;
   const opened = await lineext.liff.open({ liffId: "1656508316-k7jNojXm" });
   void opened.opened;
-  const fetched = await lineext.liff.fetch({
-    liffId: "1656508316-k7jNojXm",
-    scopes: ["profile"],
-    context: { squareChatMid: "m1", squareMid: "s1" },
-    url: "https://w.line.me/poll/ajax/example",
+  const fetched = await lineext.network.fetch("https://w.line.me/poll/ajax/example", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "X-Liff-Token": `Bearer ${token.accessToken}` },
     body: "{}",
+    redirect: "error",
   });
   void fetched.status;
   void fetched.ok;
