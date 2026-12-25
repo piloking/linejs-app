@@ -49,7 +49,7 @@ const ALLOWED_HOST_SUFFIXES = [
   "obs.line-scdn.net",
   "stickershop.line-scdn.net",
   "profile.line-scdn.net",
-  // liff.fetch proxy destinations (poll / square search APIs).
+  // noliff extension network.fetch destinations (poll / square search APIs).
   "w.line.me",
   "square-api.line.me",
   // theme store download (theme extension network.fetch).

@@ -7,6 +7,9 @@
    theme / custom themes override the vars. */
 :root {
   color-scheme: light;
+  /* 全体フォント。拡張着せ替え表示中のみ app.tsx が
+     --font-family を拡張フォント（@font-face）へ差し替える。 */
+  --font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", helvetica, "Hiragino Sans", arial, "MS PGothic", sans-serif;
   --green: #4cc764;
   --green-dark: #2f9248;
   /* Foreground accent, split from --green-dark (a pressed-button
@@ -156,7 +159,7 @@
 html, body, #root { height: 100%; }
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", helvetica, "Hiragino Sans", arial, "MS PGothic", sans-serif;
+  font-family: var(--font-family);
   color: var(--text);
   background: var(--bg);
   font-size: 14px;

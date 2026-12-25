@@ -140,7 +140,7 @@ MessageChannel 経由でそのまま渡せる。スロット一覧と制限は
 | `ui.buttons` | host が描画するボタン（`icon` は https URL） |
 | `ui.customTabs` | サイドバー／下部タブの独自タブ |
 | `scopes` | 使う API スコープ（[EXTENSIONS.md](EXTENSIONS.md) 3 章） |
-| `liff` | `liff.token`（`liff.requestToken` / `liff.open` / `liff.fetch`）使用時の宣言 `{apps: [{liffId, scopes}]}` |
+| `liff` | `liff.token`（`liff.requestToken` / `liff.open`）使用時の宣言 `{apps: [{liffId, scopes}]}` |
 | `networkHosts` | `network` 使用時の許可 host |
 | `options` | 設定項目の宣言（`optionsApi` で読み書き、設定画面にも表示） |
 
@@ -211,17 +211,18 @@ if (await lineext.ui.confirm({ title: "送信しますか？" })) { /* ... */ }
 // LIFF（liff.token。manifest の liff.apps 宣言が前提、実行時承認あり）
 await lineext.liff.open({ liffId: "1656508316-k7jNojXm", scopes: ["profile"] });
 
-// LIFF認証付きfetch（liff.token 共用、liff.apps 宣言必須、実行時承認あり）。
-// host がトークン発行と認証ヘッダ注入を行い、トークンは渡らない。
-// 許可先は w.line.me/poll/ajax/* と square-api.line.me
-// （/smw/*, /sm/api/*, /smsm/*）のみ。
-const res = await lineext.liff.fetch({
+// LIFF認証付きAPI呼び出しは requestToken + network.fetch
+// （networkスコープ+networkHosts宣言）で拡張側が行う。
+const { accessToken } = await lineext.liff.requestToken({
   liffId: "1656508316-k7jNojXm",
   scopes: ["profile"],
-  context: { squareChatMid, squareMid },  // or { chatMid }
-  url: "https://square-api.line.me/smw/...",
+  context: { squareChatMid },
+});
+const res = await lineext.network.fetch("https://square-api.line.me/smw/...", {
   method: "POST",
+  headers: { "x-line-channeltoken": accessToken },
   body: "{}",
+  redirect: "error",  // リダイレクト先へトークンを運ばない
 });  // -> {status, ok, headers, bodyText}
 ```
 

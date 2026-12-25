@@ -10,3 +10,4 @@ button { min-height: 44px; padding: 8px 14px; margin: 4px 4px 4px 0; }
 .theme-slot h2 { margin-top: 10px; }
 .theme-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #e3e6e8; }
 .swatch { width: 28px; height: 28px; border-radius: 8px; border: 1px solid #ccc; flex: none; }
+#font-preview { font-size: 18px; margin: 8px 0; }

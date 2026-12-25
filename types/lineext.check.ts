@@ -95,6 +95,16 @@ async function check(): Promise<void> {
   });
   void merged.slots;
   await lineext.ui.clearThemeImages();
+  const font = await lineext.ui.setThemeFont(
+    new Blob([], { type: "font/woff2" }),
+    { name: "sample.woff2" },
+  );
+  void font.name;
+  void font.format;
+  void font.size;
+  const currentFont = await lineext.ui.getThemeFont();
+  void currentFont?.format;
+  await lineext.ui.clearThemeFont();
   await lineext.ui.clearTheme();
   const res = await lineext.network.fetch("https://example.com/");
   void res.bodyText;
@@ -105,14 +115,11 @@ async function check(): Promise<void> {
   void token.context.type;
   const opened = await lineext.liff.open({ liffId: "1656508316-k7jNojXm" });
   void opened.opened;
-  const fetched = await lineext.liff.fetch({
-    liffId: "1656508316-k7jNojXm",
-    scopes: ["profile"],
-    context: { squareChatMid: "m1", squareMid: "s1" },
-    url: "https://w.line.me/poll/ajax/example",
+  const fetched = await lineext.network.fetch("https://w.line.me/poll/ajax/example", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "X-Liff-Token": `Bearer ${token.accessToken}` },
     body: "{}",
+    redirect: "error",
   });
   void fetched.status;
   void fetched.ok;

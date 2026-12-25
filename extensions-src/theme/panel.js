@@ -294,6 +294,7 @@ storeUrlInput.addEventListener("keydown", (ev) => {
 
 lineext.ready().then(async () => {
   render();
+  await loadFontStatus();
   setZipStatus(await loadThemeZipName());
   const opts = await lineext.optionsApi.getAll();
   // ready前に options.changed で反映済みならそちら（新しい値）を優先する
@@ -422,4 +423,94 @@ document.getElementById("zip-file").addEventListener("change", (ev) => {
 document.getElementById("icon-zip-clear").addEventListener("click", async () => {
   await lineext.ui.clearIcons();
   document.getElementById("icon-zip-status").textContent = "アイコンをデフォルトに戻しました";
+});
+
+// ---- フォント ----
+// 選択したファイルはパネル内でプレビューし、「適用」で
+// setThemeFont へ渡す。現在状態は getThemeFont で表示する
+// （フォント本体は返らないため、再表示時のプレビューは既定のまま）。
+const fontInput = document.getElementById("font");
+const fontApplyButton = document.getElementById("font-apply");
+const fontClearButton = document.getElementById("font-clear");
+const fontStatus = document.getElementById("font-status");
+const fontPreview = document.getElementById("font-preview");
+let selectedFontFile = null;
+let previewFontFace = null;
+
+function setFontStatus(font) {
+  fontStatus.textContent = font
+    ? "適用中: " + (font.name || font.format) +
+      "（" + font.format + "、" + Math.ceil(font.size / 1024) + "KB）"
+    : "未設定";
+}
+
+async function loadFontStatus() {
+  try {
+    setFontStatus(await lineext.ui.getThemeFont());
+  } catch {
+    fontStatus.textContent = "";
+  }
+}
+
+async function previewFont(file) {
+  if (previewFontFace) {
+    document.fonts.delete(previewFontFace);
+    previewFontFace = null;
+  }
+  fontPreview.style.fontFamily = "";
+  if (!file) return;
+  const face = new FontFace(
+    "theme-font-preview",
+    await file.arrayBuffer(),
+  );
+  await face.load();
+  document.fonts.add(face);
+  previewFontFace = face;
+  fontPreview.style.fontFamily = '"theme-font-preview", sans-serif';
+}
+
+fontInput.addEventListener("change", async () => {
+  selectedFontFile = (fontInput.files && fontInput.files[0]) || null;
+  try {
+    await previewFont(selectedFontFile);
+  } catch (e) {
+    selectedFontFile = null;
+    fontInput.value = "";
+    await lineext.ui.toast(
+      "フォントを読み込めませんでした: " + (e && e.message ? e.message : e),
+    );
+  }
+});
+
+fontApplyButton.addEventListener("click", async () => {
+  if (!selectedFontFile) {
+    await lineext.ui.toast("フォントファイルを選んでください");
+    return;
+  }
+  try {
+    const result = await lineext.ui.setThemeFont(selectedFontFile, {
+      name: selectedFontFile.name,
+    });
+    setFontStatus(result);
+    await lineext.ui.toast("フォントを拡張着せ替えに適用しました");
+  } catch (e) {
+    await lineext.ui.toast(
+      "フォントを適用できませんでした: " + (e && e.message ? e.message : e),
+    );
+  }
+});
+
+fontClearButton.addEventListener("click", async () => {
+  try {
+    await lineext.ui.clearThemeFont();
+    selectedFontFile = null;
+    fontInput.value = "";
+    await previewFont(null);
+    setFontStatus(null);
+    await lineext.ui.toast("フォントを解除しました");
+  } catch (e) {
+    await lineext.ui.toast(
+      "フォントを解除できませんでした: " + (e && e.message ? e.message : e),
+    );
+  }
 });

@@ -195,6 +195,19 @@ export const SDK_SOURCE = `
       setThemeCompatIcons: (compatIcons) => call("ui.setThemeCompatIcons", { compatIcons }),
       setThemeImages: (images, options) => call("ui.setThemeImages", { images, mode: options?.mode }),
       clearThemeImages: (options) => call("ui.clearThemeImages", { mode: options?.mode }),
+      // Theme font (ui.themeImages scope, same as theme images: a
+      // binary applied to the same host-held extension theme data).
+      // setThemeFont(blob, {name?}) accepts woff2/woff/ttf/otf up
+      // to 10MB, verified by magic bytes host-side; resolves
+      // {name, format, size}. The font is an independent element:
+      // applyThemeZip / clearThemeImages / clearTheme / clearIcons
+      // keep it; only clearThemeFont (or the settings clear)
+      // removes it. Effective only while the extension theme is
+      // displayed. getThemeFont() resolves {name, format, size}
+      // or null (the font bytes are not returned).
+      setThemeFont: (blob, options) => call("ui.setThemeFont", { blob, name: options?.name, mode: options?.mode }),
+      getThemeFont: () => call("ui.getThemeFont", {}),
+      clearThemeFont: (options) => call("ui.clearThemeFont", { mode: options?.mode }),
       // Nav icon replacement (ui.theme): {friends|chats|squares|addFriend|settings: {off, on?}} data URLs.
       // Part of the extension theme data; effective only while the
       // extension theme is displayed.
@@ -246,17 +259,6 @@ export const SDK_SOURCE = `
       // options: {liffId?, scopes?, context?: {chatMid?, squareChatMid?}}
       // Resolves {liffId, opened: true}.
       open: (options) => call("liff.open", options || {}),
-      // Host-side API proxy (liff.token scope, same declaration +
-      // per-id approval): the host issues the token, attaches it,
-      // and relays to an allowlisted LINE API destination only
-      // (https://w.line.me/poll/ajax/*,
-      // https://square-api.line.me/smw/*, /sm/api/*, /smsm/*).
-      // The token is never returned. Credential headers in
-      // options.headers are stripped by the host.
-      // options: {liffId?, scopes?, context?: {chatMid?,
-      // squareChatMid?, squareMid?}, url, method?, headers?, body?}
-      // Resolves {status, ok, headers, bodyText}.
-      fetch: (options) => call("liff.fetch", options || {}),
     },
   };
 })();
