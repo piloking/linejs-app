@@ -695,6 +695,49 @@ declare namespace LineExt {
       clearThemeImages(
         options?: { mode?: "extension" },
       ): Promise<null>;
+      /**
+       * ui.themeImages (same scope as theme images: a binary
+       * applied to the same host-held extension theme data, so no
+       * new approval is needed). Set the theme font from a font
+       * file Blob: woff2 / woff / ttf / otf only, up to 10MB,
+       * verified by magic bytes (extension and Blob.type are not
+       * trusted). options.name is a display name (defaults to
+       * File.name when the Blob is a File); it is not used as the
+       * CSS font-family. Resolves {name, format, size}.
+       *
+       * The font is an independent element of the extension
+       * theme data: applyThemeZip / clearThemeImages / clearTheme
+       * / clearIcons keep it; only clearThemeFont (or clearing
+       * the extension theme in settings) removes it. It persists
+       * across restarts and survives disable/uninstall. While
+       * the extension theme is displayed the host registers it
+       * with @font-face and points --font-family at it (taking
+       * precedence over a setTheme --font-family); in light
+       * (standard) / dark (black) it has no effect.
+       * options.mode as in applyThemeZip (only "extension" or
+       * omission; "light" / "dark" error).
+       */
+      setThemeFont(
+        blob: Blob,
+        options?: { name?: string; mode?: "extension" },
+      ): Promise<{
+        name: string | null;
+        format: "woff2" | "woff" | "ttf" | "otf";
+        size: number;
+      }>;
+      /**
+       * ui.themeImages. Current theme font metadata, or null
+       * when unset. The font bytes themselves are not returned.
+       */
+      getThemeFont(): Promise<{
+        name: string | null;
+        format: "woff2" | "woff" | "ttf" | "otf";
+        size: number;
+      } | null>;
+      /** ui.themeImages. Remove the theme font only (colors, images and icons are kept). */
+      clearThemeFont(
+        options?: { mode?: "extension" },
+      ): Promise<null>;
       /** ui.theme; replace the nav icons of the extension theme data. Values are data:image/(png|jpeg|gif|webp);base64 URLs (<=512KB each, <=2MB total). `on` is the active-tab image (defaults to `off`). Effective only while the extension theme is displayed (light/dark are never affected). Persisted in the host-held extension theme data; survives disable/uninstall. */
       setIcons(icons: Partial<Record<"friends" | "chats" | "squares" | "addFriend" | "settings", { off: string; on?: string }>>): Promise<null>;
       clearIcons(): Promise<null>;

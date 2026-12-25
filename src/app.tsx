@@ -56,6 +56,12 @@ import {
   type ThemeImageSlot,
 } from "./theme/convert";
 import type { ThemeIconSet, ThemeIconSlot } from "./extensions/types";
+import {
+  DEFAULT_FONT_STACK,
+  THEME_FONT_FAMILY,
+  themeFontCssFormat,
+  type ThemeFont,
+} from "./theme/font";
 import { LIFF_SCOPE_DESCRIPTIONS } from "./extensions/liff";
 import { isExtensionRuntime } from "./state/runtime";
 import { logEvent } from "./debug/log";
@@ -181,6 +187,9 @@ export function App({ backend }: { backend: LineBackend }) {
   const themeImageUrlBySlotRef = useRef(
     new Map<ThemeImageSlot, { blob: Blob; url: string }>(),
   );
+  // 拡張着せ替えフォントの @font-face（拡張表示中のみ存在する）。
+  const themeFontRef = useRef<{ font: ThemeFont; url: string } | null>(null);
+  const themeFontStyleRef = useRef<HTMLStyleElement | null>(null);
   const tabsByExtRef = useRef(new Map<string, Record<string, boolean>>());
   const appliedThemeKeysRef = useRef(new Set<string>());
   const toastSeqRef = useRef(0);
@@ -370,6 +379,39 @@ export function App({ backend }: { backend: LineBackend }) {
       }
       if (mode === "extension" && extensionThemeRef.current) {
         Object.assign(merged, extensionThemeRef.current.cssVariables);
+      }
+      // フォント: 拡張着せ替え表示中のみ @font-face を登録し
+      // --font-family を差し替える（setTheme の --font-family より
+      // フォント要素が優先）。ライト/ダークでは @font-face 自体を
+      // 外すので、既定フォントへ完全に戻る。
+      const themeFont = mode === "extension"
+        ? extensionThemeRef.current?.font
+        : undefined;
+      if (themeFont) {
+        merged["--font-family"] = `"${THEME_FONT_FAMILY}", ${DEFAULT_FONT_STACK}`;
+        if (themeFontRef.current?.font.blob !== themeFont.blob) {
+          if (themeFontRef.current) URL.revokeObjectURL(themeFontRef.current.url);
+          const url = URL.createObjectURL(themeFont.blob);
+          themeFontRef.current = { font: themeFont, url };
+          const style = themeFontStyleRef.current
+            ?? document.createElement("style");
+          style.dataset.lineThemeFont = themeFont.format;
+          style.textContent =
+            `@font-face { font-family: "${THEME_FONT_FAMILY}"; ` +
+            `src: url("${url}") format("${themeFontCssFormat(themeFont.format)}"); ` +
+            `font-display: swap; }`;
+          if (!style.isConnected) document.head.append(style);
+          themeFontStyleRef.current = style;
+        }
+        rootEl.dataset.lineThemeFont = themeFont.format;
+      } else {
+        if (themeFontRef.current) {
+          URL.revokeObjectURL(themeFontRef.current.url);
+          themeFontRef.current = null;
+        }
+        themeFontStyleRef.current?.remove();
+        themeFontStyleRef.current = null;
+        delete rootEl.dataset.lineThemeFont;
       }
       setThemeIcons(mode === "extension"
         ? extensionThemeRef.current?.icons ?? {}
@@ -594,6 +636,11 @@ export function App({ backend }: { backend: LineBackend }) {
         for (const cssVar of slotCssVars(slot)) rootEl.style.removeProperty(cssVar);
       }
       themeImageUrlBySlotRef.current.clear();
+      if (themeFontRef.current) URL.revokeObjectURL(themeFontRef.current.url);
+      themeFontRef.current = null;
+      themeFontStyleRef.current?.remove();
+      themeFontStyleRef.current = null;
+      delete rootEl.dataset.lineThemeFont;
       builtinThemeRef.current = {};
       extensionThemeRef.current = null;
       applyThemeRef.current = null;

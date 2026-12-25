@@ -60,6 +60,11 @@ import {
   validateThemeImagesInput,
   type ThemeImageSlot,
 } from "../theme/convert";
+import {
+  resolveSavedThemeFont,
+  validateThemeFontInput,
+  type ThemeFont,
+} from "../theme/font";
 
 export interface LiffApprovalInput {
   extName: string;
@@ -128,6 +133,12 @@ export interface ExtensionThemeData {
   compatIcons: boolean;
   /** 現在の画像のうち互換候補で埋まっているスロット名。 */
   compatSlots: string[];
+  /**
+   * ui.setThemeFont のフォント。ZIP・色変数・アイコンとは独立した
+   * 要素で、applyThemeZip / clearThemeImages / clearTheme /
+   * clearIcons では消えない（clearThemeFont と設定画面の解除のみ）。
+   */
+  font?: ThemeFont;
   updatedBy?: string;
   updatedAt?: number;
 }
@@ -141,7 +152,7 @@ export function emptyExtensionThemeData(): ExtensionThemeData {
 
 export function extensionThemeDataIsEmpty(data: ExtensionThemeData): boolean {
   // compatIcons=true のみ（ZIP無しで設定だけ保持）も永続化対象。
-  return !data.compatIcons && !data.zip && !data.name
+  return !data.compatIcons && !data.zip && !data.name && !data.font
     && !Object.keys(data.variables).length
     && !Object.keys(data.images).length
     && !Object.keys(data.cssVariables).length
@@ -242,6 +253,12 @@ const METHOD_SCOPES: Record<string, Scope | null> = {
   "ui.setThemeCompatIcons": "ui.themeImages",
   "ui.setThemeImages": "ui.themeImages",
   "ui.clearThemeImages": "ui.themeImages",
+  // フォントも拡張着せ替えデータへのバイナリ適用で、危険度・対象が
+  // テーマ画像と同じため新スコープは作らず ui.themeImages に含める
+  // （既存の承認で使え、再承認も不要）。
+  "ui.setThemeFont": "ui.themeImages",
+  "ui.getThemeFont": "ui.themeImages",
+  "ui.clearThemeFont": "ui.themeImages",
   "ui.setIcons": "ui.theme",
   "ui.clearIcons": "ui.theme",
   "ui.setTabsVisibility": "ui.tabs",
@@ -1060,7 +1077,7 @@ export class ExtensionHost {
       case "ui.clearThemeImages": {
         assertExtensionThemeTarget(p);
         const data = await this.#loadExtensionTheme();
-        // ZIP由来の色＋画像を解除する（setTheme / setIcons 分は残す）。
+        // ZIP由来の色＋画像を解除する（setTheme / setIcons / フォントは残す）。
         // 互換アイコン設定もZIPと一緒に解除する。
         delete data.zip;
         delete data.name;
@@ -1068,6 +1085,37 @@ export class ExtensionHost {
         data.images = {};
         data.compatIcons = false;
         data.compatSlots = [];
+        await this.#saveExtensionTheme(extId);
+        return null;
+      }
+      case "ui.setThemeFont": {
+        assertExtensionThemeTarget(p);
+        const font = await validateThemeFontInput(p.blob, p.name);
+        const data = await this.#loadExtensionTheme();
+        data.font = font;
+        await this.#saveExtensionTheme(extId);
+        return {
+          name: font.name ?? null,
+          format: font.format,
+          size: font.blob.size,
+        };
+      }
+      case "ui.getThemeFont": {
+        assertExtensionThemeTarget(p);
+        const data = await this.#loadExtensionTheme();
+        // 本体（Blob）は返さない。現在状態の表示用メタデータのみ。
+        return data.font
+          ? {
+            name: data.font.name ?? null,
+            format: data.font.format,
+            size: data.font.blob.size,
+          }
+          : null;
+      }
+      case "ui.clearThemeFont": {
+        assertExtensionThemeTarget(p);
+        const data = await this.#loadExtensionTheme();
+        delete data.font;
         await this.#saveExtensionTheme(extId);
         return null;
       }
@@ -1919,6 +1967,7 @@ export class ExtensionHost {
     hasData: boolean;
     compatIcons: boolean;
     compatSlots: string[];
+    font: { name: string | null; format: string; size: number } | null;
   } {
     const data = this.#extensionTheme;
     return {
@@ -1928,6 +1977,13 @@ export class ExtensionHost {
       hasData: !!data && !extensionThemeDataIsEmpty(data),
       compatIcons: data?.compatIcons ?? false,
       compatSlots: [...(data?.compatSlots ?? [])],
+      font: data?.font
+        ? {
+          name: data.font.name ?? null,
+          format: data.font.format,
+          size: data.font.blob.size,
+        }
+        : null,
     };
   }
 
@@ -2022,6 +2078,8 @@ export class ExtensionHost {
       && Object.keys(saved.icons as object).length) {
       try { data.icons = validateThemeIcons(saved.icons); } catch { /* stale */ }
     }
+    const font = await resolveSavedThemeFont(saved.font);
+    if (font) data.font = font;
     if (typeof saved.updatedBy === "string") data.updatedBy = saved.updatedBy;
     if (typeof saved.updatedAt === "number") data.updatedAt = saved.updatedAt;
     return data;
@@ -2217,6 +2275,7 @@ export function serializeExtensionThemeData(
     icons: data.icons,
     compatIcons: data.compatIcons,
     compatSlots: [...data.compatSlots],
+    ...(data.font ? { font: data.font } : {}),
     ...(data.updatedBy ? { updatedBy: data.updatedBy } : {}),
     ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
   };

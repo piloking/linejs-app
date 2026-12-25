@@ -95,6 +95,16 @@ async function check(): Promise<void> {
   });
   void merged.slots;
   await lineext.ui.clearThemeImages();
+  const font = await lineext.ui.setThemeFont(
+    new Blob([], { type: "font/woff2" }),
+    { name: "sample.woff2" },
+  );
+  void font.name;
+  void font.format;
+  void font.size;
+  const currentFont = await lineext.ui.getThemeFont();
+  void currentFont?.format;
+  await lineext.ui.clearThemeFont();
   await lineext.ui.clearTheme();
   const res = await lineext.network.fetch("https://example.com/");
   void res.bodyText;

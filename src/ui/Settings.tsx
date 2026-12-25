@@ -185,7 +185,10 @@ export function Settings({ backend, profile, tab, ui, conn, onUiChange, onConnCh
               </label>
               <div class="muted">
                 {extThemeInfo?.hasData
-                  ? `現在の拡張着せ替え: ${extThemeInfo.name ?? "（名前なし）"}`
+                  ? `現在の拡張着せ替え: ${extThemeInfo.name ?? "（名前なし）"}` +
+                    (extThemeInfo.font
+                      ? `／フォント: ${extThemeInfo.font.name ?? extThemeInfo.font.format}`
+                      : "")
                   : "現在の拡張着せ替え: 未設定（ライト（標準）のまま表示）"}
                 {extThemeInfo?.hasData && extHost && (
                   <button

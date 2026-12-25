@@ -170,7 +170,7 @@ LIFF宣言（`liff.token` スコープ）: manifest に
 | `ui.button` | 独自ボタン追加（manifest宣言） |
 | `ui.panel` | panel 表示 |
 | `ui.toast` / `ui.confirm` | トースト・確認ダイアログ表示 |
-| `ui.themeImages` | 拡張着せ替えデータへのテーマ画像適用（公式テーマZIP／スロット別PNG） |
+| `ui.themeImages` | 拡張着せ替えデータへのテーマ画像・フォント適用（公式テーマZIP／スロット別PNG／フォントファイル） |
 | `ui.theme` | 拡張着せ替えデータへのテーマ適用（CSS変数・ナビアイコン画像。拡張着せ替え表示中のみ有効） |
 | `ui.tabs` | タブ表示/非表示の変更（設定タブは隠せない） |
 | `ui.render` | メッセージ描画への装飾（バッジ・Markdown・表示名上書き） |
@@ -267,6 +267,9 @@ lineext.ui.applyThemeZip(zipBlob, { compatIcons })    // ui.themeImages。公式
 lineext.ui.setThemeCompatIcons(true)                  // ui.themeImages。互換アイコン設定の変更
 lineext.ui.setThemeImages({ "room-bg": pngBlob })     // ui.themeImages。スロット別PNG
 lineext.ui.clearThemeImages()                         // ui.themeImages
+lineext.ui.setThemeFont(fontBlob, { name })           // ui.themeImages。フォントファイル
+lineext.ui.getThemeFont()                             // ui.themeImages。現在状態（本体は返らない）
+lineext.ui.clearThemeFont()                           // ui.themeImages
   // 上記はすべて本体保持の拡張着せ替えデータへの操作。モード指定は
   // なく、ライト（標準）／ダーク（ブラック）は本体
   // 所有で書き換え不可。互換のため { mode: "extension" } と省略のみ
@@ -400,9 +403,25 @@ lineext.hook("beforeOpenUri", async ({ uri, kind, context }) =>
   `setThemeImages(images)` はスロット名→PNG Blob の対応を現在の
   データへマージする（ZIP適用後の部分差し替え可）。戻り値は `{slots}`。
   `clearThemeImages()` はZIP由来の色と画像を解除する（`setTheme` の
-  色変数と `setIcons` のアイコンは別枠で、それぞれ `clearTheme()` /
-  `clearIcons()` で解除する）。データは拡張ごとではなく本体に1件だけ
-  保持され、複数拡張の操作は後勝ち。拡張を無効化・削除しても消えない。
+  色変数・`setIcons` のアイコン・フォントは別枠で、それぞれ
+  `clearTheme()` / `clearIcons()` / `clearThemeFont()` で解除する）。
+  データは拡張ごとではなく本体に1件だけ保持され、複数拡張の操作は
+  後勝ち。拡張を無効化・削除しても消えない。
+  フォント（`setThemeFont` / `getThemeFont` / `clearThemeFont`）も
+  `ui.themeImages` スコープ（拡張着せ替えデータへのバイナリ適用で
+  対象・危険度がテーマ画像と同じため、新スコープは作らない。
+  既存の承認のまま使える）。`setThemeFont(blob, {name})` は
+  woff2 / woff / ttf / otf のみ・10MBまでで、拡張子や `Blob.type`
+  ではなくマジックバイトで判定する（TTCは不可）。`name` は表示名
+  （省略時は `File.name`）で、CSSの `font-family` には使わない。
+  戻り値は `{name, format, size}`、`getThemeFont()` は未設定時
+  `null`（フォント本体は返さない）。フォントは拡張着せ替えデータの
+  独立要素で、`applyThemeZip` / `clearThemeImages` / `clearTheme` /
+  `clearIcons` では消えず、解除は `clearThemeFont()` と設定画面の
+  解除のみ。永続化され、拡張を無効化・削除しても残る。拡張着せ替え
+  表示中のみ host が `@font-face` で登録し `--font-family` を
+  差し替える（`setTheme` の `--font-family` より優先）。
+  ライト/ダーク表示中は無効（`@font-face` 自体を外す）。
   表示は設定の3状態で決まる: `light`=ライト（標準） /
   `dark`=ダーク（ブラック） / `extension`=拡張着せ替え。拡張着せ替え
   表示では未設定の色変数・画像・アイコンはライト（標準）のもので
@@ -523,7 +542,7 @@ const res = await lineext.liff.fetch({
 | 既読ユーザーの表示 | `read-users`（panel） | talk.events, talk.read, square.events, square.read, friends.read, storage, ui.button, ui.panel | グループ・オープンチャット両対応。既読イベントを記録。インストール前の既読は人数（readCount）のみで誰かは分からない |
 | 既読を隠す（返信時に送信・特定ユーザー例外） | `hide-read`（Worker） | talk.hook.read, talk.write, talk.events, talk.read, profile.read, storage | 例外midは設定。自分の送信を検知して flush |
 | 送信取り消し無効化（[取消済]表示） | `unsend-keep`（Worker） | ui.render | 本体DBが取消済み本文を保持し renderMessage に渡す。拡張未稼働中の受信・取消分もDBに残っていれば表示可 |
-| 着せ替え管理 | `theme`（panel） | ui.theme, ui.themeImages, storage, ui.panel, ui.toast, network | 拡張着せ替えデータへの操作: 色プリセット、公式テーマZIP、LINE STORE商品URLからのダウンロード適用、アイコンZIP。ランダム適用・互換アイコン許可設定あり。ライト（標準）／ダーク（ブラック）は変更不可 |
+| 着せ替え管理 | `theme`（panel） | ui.theme, ui.themeImages, storage, ui.panel, ui.toast, network | 拡張着せ替えデータへの操作: 色プリセット、公式テーマZIP、LINE STORE商品URLからのダウンロード適用、アイコンZIP、フォント（選択・プレビュー・適用・解除）。ランダム適用・互換アイコン許可設定あり。ライト（標準）／ダーク（ブラック）は変更不可 |
 | 広告等削除 | 対象外 | - | 本体に広告・おすすめ欄・音声入力ボタンが存在しない（2026-12-20 ユーザー指示） |
 | 表示名変更 | `display-name`（panel） | ui.render, storage, friends.read, ui.button, ui.panel, ui.toast | ローカルのみ |
 | タブ管理 | `tab-manager`（Worker） | ui.tabs | 設定タブは隠せない |

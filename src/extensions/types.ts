@@ -60,7 +60,7 @@ export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
   "ui.toast": "トースト通知を表示する",
   "ui.confirm": "確認ダイアログを表示する",
   "ui.theme": "テーマ（色・アイコン画像）を変更する",
-  "ui.themeImages": "テーマ画像・着せ替えZIPを適用する（背景・吹き出し・アイコン等の画像差し替え）",
+  "ui.themeImages": "テーマ画像・フォント・着せ替えZIPを適用する（背景・吹き出し・アイコン等の画像差し替え、フォント変更）",
   "ui.tabs": "タブの表示/非表示を変更する",
   "ui.render": "メッセージ描画・表示名を装飾する",
   "clipboard.write": "クリップボードへ書き込む",

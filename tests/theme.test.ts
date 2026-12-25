@@ -34,6 +34,10 @@ import {
   unionAlphaBBox,
   validateThemeImagesInput,
 } from "../src/theme/convert";
+import {
+  MAX_THEME_FONT_BYTES,
+  detectThemeFontFormat,
+} from "../src/theme/font";
 
 // 1x1 透明PNG。
 const PNG_1PX = Uint8Array.from(
@@ -1056,5 +1060,150 @@ describe("theme extension API", () => {
     await host.restoreUiState();
     expect(ui.themes.at(-1)?.name).toBe("Legacy");
     expect(ui.themes.at(-1)?.variables["--bubble-own"]).toBe("#123456");
+  });
+});
+
+// ------------------------------------------------------------- theme font --
+
+// マジックバイト＋ヘッダ長だけの疑似フォント（形式判定用）。
+function fakeFontBytes(tag: string, length = 64): Uint8Array {
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < tag.length; i++) bytes[i] = tag.charCodeAt(i);
+  return bytes;
+}
+const woff2Blob = () => new Blob(
+  [fakeFontBytes("wOF2") as BlobPart], { type: "font/woff2" });
+
+describe("theme font format detection", () => {
+  it("detects woff2 / woff / otf / ttf by magic bytes", () => {
+    expect(detectThemeFontFormat(fakeFontBytes("wOF2", 48))).toBe("woff2");
+    expect(detectThemeFontFormat(fakeFontBytes("wOFF", 44))).toBe("woff");
+    expect(detectThemeFontFormat(fakeFontBytes("OTTO", 12))).toBe("otf");
+    expect(detectThemeFontFormat(fakeFontBytes("true", 12))).toBe("ttf");
+    const ttf = new Uint8Array(12);
+    ttf[1] = 0x01;
+    expect(detectThemeFontFormat(ttf)).toBe("ttf");
+  });
+
+  it("rejects other data, TTC, and truncated headers", () => {
+    expect(detectThemeFontFormat(fakeFontBytes("ttcf"))).toBeNull();
+    expect(detectThemeFontFormat(PNG_1PX)).toBeNull();
+    expect(detectThemeFontFormat(fakeFontBytes("wOF2", 47))).toBeNull();
+    expect(detectThemeFontFormat(fakeFontBytes("wOFF", 43))).toBeNull();
+    expect(detectThemeFontFormat(new Uint8Array(4))).toBeNull();
+  });
+});
+
+describe("theme font extension API", () => {
+  it("setThemeFont / getThemeFont / clearThemeFont", async () => {
+    const { host, ui } = await makeHost();
+    await installThemeExt(host);
+    expect(await host.callApi("theme-ext", "ui.getThemeFont", {})).toBeNull();
+    const result = await host.callApi("theme-ext", "ui.setThemeFont", {
+      blob: woff2Blob(), name: "sample.woff2",
+    }) as { name: string; format: string; size: number };
+    expect(result).toEqual({ name: "sample.woff2", format: "woff2", size: 64 });
+    expect(ui.themes.at(-1)?.font?.format).toBe("woff2");
+    expect(host.extensionThemeInfo()).toMatchObject({
+      hasData: true,
+      font: { name: "sample.woff2", format: "woff2", size: 64 },
+    });
+    expect(await host.callApi("theme-ext", "ui.getThemeFont", {}))
+      .toEqual(result);
+    await host.callApi("theme-ext", "ui.clearThemeFont", {});
+    expect(await host.callApi("theme-ext", "ui.getThemeFont", {})).toBeNull();
+    expect(host.extensionThemeInfo().hasData).toBe(false);
+    expect(ui.themes.at(-1)).toBeNull();
+  });
+
+  it("defaults the display name to File.name and sanitizes it", async () => {
+    const { host } = await makeHost();
+    await installThemeExt(host);
+    const file = new File([fakeFontBytes("wOF2") as BlobPart], "my font.woff2");
+    const result = await host.callApi("theme-ext", "ui.setThemeFont", {
+      blob: file,
+    }) as { name: string };
+    expect(result.name).toBe("my font.woff2");
+    const renamed = await host.callApi("theme-ext", "ui.setThemeFont", {
+      blob: woff2Blob(), name: "  a\u0007b  ",
+    }) as { name: string };
+    expect(renamed.name).toBe("ab");
+  });
+
+  it("rejects invalid magic, oversize, empty, and light/dark mode", async () => {
+    const { host } = await makeHost();
+    await installThemeExt(host);
+    await expect(host.callApi("theme-ext", "ui.setThemeFont", {
+      blob: pngBlob(), name: "fake.woff2",
+    })).rejects.toThrow(/woff2/);
+    const oversize = new Uint8Array(MAX_THEME_FONT_BYTES + 1);
+    oversize.set(fakeFontBytes("wOF2", 48));
+    await expect(host.callApi("theme-ext", "ui.setThemeFont", {
+      blob: new Blob([oversize as BlobPart]),
+    })).rejects.toThrow(/too large/);
+    await expect(host.callApi("theme-ext", "ui.setThemeFont", {
+      blob: new Blob([]),
+    })).rejects.toThrow(/empty/);
+    for (const mode of ["light", "dark"]) {
+      await expect(host.callApi("theme-ext", "ui.setThemeFont", {
+        blob: woff2Blob(), mode,
+      })).rejects.toThrow(/read-only/);
+      await expect(host.callApi("theme-ext", "ui.clearThemeFont", { mode }))
+        .rejects.toThrow(/read-only/);
+    }
+    expect(await host.callApi("theme-ext", "ui.getThemeFont", {})).toBeNull();
+  });
+
+  it("requires the ui.themeImages scope", async () => {
+    const { host } = await makeHost();
+    await installThemeExt(host, ["ui.theme"]);
+    await expect(host.callApi("theme-ext", "ui.setThemeFont", {
+      blob: woff2Blob(),
+    })).rejects.toThrow();
+  });
+
+  it("is independent of zip / color / icon clears and persists", async () => {
+    const store = new MemoryExtensionStore();
+    const { host, ui } = await makeHost(store);
+    await installThemeExt(host, ["ui.themeImages", "ui.theme"]);
+    await host.callApi("theme-ext", "ui.setThemeFont", {
+      blob: woff2Blob(), name: "keep.woff2",
+    });
+    // ZIP適用・各clearでは消えない。
+    await host.callApi("theme-ext", "ui.applyThemeZip", { blob: themeZipBlob() });
+    expect(ui.themes.at(-1)?.font?.name).toBe("keep.woff2");
+    await host.callApi("theme-ext", "ui.clearThemeImages", {});
+    await host.callApi("theme-ext", "ui.clearTheme", {});
+    await host.callApi("theme-ext", "ui.clearIcons", {});
+    expect(ui.themes.at(-1)?.font?.name).toBe("keep.woff2");
+    expect(host.extensionThemeInfo().hasData).toBe(true);
+    // 再起動後も復元される（本体保持）。
+    const { host: host2, ui: ui2 } = await makeHost(store);
+    await host2.restoreUiState();
+    expect(ui2.themes.at(-1)?.font?.name).toBe("keep.woff2");
+    expect(await host2.callApi("theme-ext", "ui.getThemeFont", {}))
+      .toMatchObject({ name: "keep.woff2", format: "woff2" });
+    // 設定画面の解除では消える。
+    await host2.clearExtensionTheme();
+    expect(host2.extensionThemeInfo()).toMatchObject({
+      hasData: false, font: null,
+    });
+  });
+
+  it("drops a corrupted saved font but keeps other data", async () => {
+    const store = new MemoryExtensionStore();
+    const { host } = await makeHost(store);
+    await installThemeExt(host);
+    await host.callApi("theme-ext", "ui.applyThemeZip", { blob: themeZipBlob() });
+    const saved = await store.kvGet(HOST_KV_ID, "__extensionTheme") as
+      Record<string, unknown>;
+    await store.kvSet(HOST_KV_ID, "__extensionTheme", {
+      ...saved,
+      font: { blob: pngBlob(), format: "woff2", name: "broken.woff2" },
+    });
+    const { host: host2, ui: ui2 } = await makeHost(store);
+    await host2.restoreUiState();
+    expect(ui2.themes.at(-1)?.font).toBeUndefined();
+    expect(ui2.themes.at(-1)?.name).toBeDefined();
   });
 });
