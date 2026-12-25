@@ -839,7 +839,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   const title = chat?.name
     ?? (chatMid === profile.mid
       ? tt("Keep.info.from.keepmemo", "Keepメモ")
-      : friends.find((f) => f.mid === chatMid)?.displayName ?? chatMid);
+      : memberList?.find((f) => f.mid === chatMid)?.displayName
+        ?? friends.find((f) => f.mid === chatMid)?.displayName ?? chatMid);
   const muted = chat?.muted ?? mutedLocal;
   const toggleMuted = () => {
     const next = !loadLocalMutedChats().has(chatMid);
@@ -861,6 +862,22 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
       isFriend: false,
     };
   }, [members, friends, profile, nameOf, avatarOf]);
+  // Not-yet-created 1:1 room (profile popup -> トーク for a
+  // non-friend): no chat DTO and no friend entry, so the title
+  // would fall back to the raw mid. Resolve the peer name through
+  // the member list (the fetched profile is in the contacts store).
+  useEffect(() => {
+    if (kind !== "talk" || chat || memberList) return;
+    if (!chatMid.startsWith("u") || chatMid === profile.mid) return;
+    if (friends.some((f) => f.mid === chatMid)) return;
+    if (!backend.listChatMembers) return;
+    let cancelled = false;
+    backend.listChatMembers(chatMid)
+      .then((list) => { if (!cancelled) setMemberList(list); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [kind, chat, memberList, chatMid, profile.mid, friends, backend]);
+
   // Reactor names resolve through the member list; load it when the
   // reaction list opens (group reactors may not be friends, e.g.
   // official accounts). Square members arrive via the members prop.
