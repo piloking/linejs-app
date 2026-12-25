@@ -533,6 +533,7 @@ const res = await lineext.liff.fetch({
 | midコピー / midでユーザー検索 | `mid-tools`（panel） | ui.button, ui.panel, clipboard.write, friends.read, ui.toast | 検索は友だち+自分のみ |
 | 生thriftデータ表示 | `raw-thrift`（panel） | ui.button, ui.panel, debug.raw, clipboard.write, ui.toast | 全locationの追加メニューから起動。JSONツリー・検索・コピー・DL、binary hex/base64切替 |
 | LIFFトークン サンプル | `liff-sample`（panel） | ui.panel, ui.customTab, liff.token, ui.toast | カスタムタブ実演込み。liffId指定可（既定1656508316-k7jNojXm、`"*"`宣言でidごと実行時承認）、実ページは本体オーバーレイ表示（lineext.liff.open） |
+| 予約送信（ローカルタイマー） | `scheduled-send`（panel） | talk.read, talk.write, square.read, square.write, storage, ui.button, ui.panel, ui.toast | 宛先（トーク／オープンチャット）・本文・日時を指定して予約。アプリ起動中のみ送信し、閉じている間に過ぎた分は「期限超過」として表示して自動送信しない（今すぐ送信／破棄をユーザーが選ぶ）。送信中状態を送信前に永続化して二重送信を防ぎ、失敗時は理由を残して再送可。トーク／オープンチャットのメニュー「予約送信」から宛先プリセットで開ける |
 
 ## 6. スマホUI
 

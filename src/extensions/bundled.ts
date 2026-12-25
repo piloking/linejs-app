@@ -37,6 +37,10 @@ import noliffManifest from "../../extensions-src/noliff/manifest.json?raw";
 import noliffPanelHtml from "../../extensions-src/noliff/panel.html?raw";
 import noliffPanelCss from "../../extensions-src/noliff/panel.css?raw";
 import noliffPanelJs from "../../extensions-src/noliff/panel.js?raw";
+import scheduledSendManifest from "../../extensions-src/scheduled-send/manifest.json?raw";
+import scheduledSendPanelHtml from "../../extensions-src/scheduled-send/panel.html?raw";
+import scheduledSendPanelCss from "../../extensions-src/scheduled-send/panel.css?raw";
+import scheduledSendPanelJs from "../../extensions-src/scheduled-send/panel.js?raw";
 import rawThriftManifest from "../../extensions-src/raw-thrift/manifest.json?raw";
 import rawThriftPanelHtml from "../../extensions-src/raw-thrift/panel.html?raw";
 import rawThriftPanelCss from "../../extensions-src/raw-thrift/panel.css?raw";
@@ -135,5 +139,11 @@ export const BUNDLED_EXTENSIONS: BundledExtension[] = [
     "panel.html": noliffPanelHtml,
     "panel.css": noliffPanelCss,
     "panel.js": noliffPanelJs,
+  }),
+  bundled("scheduled-send", "予約送信", "指定した日時にトーク／オープンチャットへ送信（アプリ起動中のみ、期限超過は自動送信しない）", {
+    "manifest.json": scheduledSendManifest,
+    "panel.html": scheduledSendPanelHtml,
+    "panel.css": scheduledSendPanelCss,
+    "panel.js": scheduledSendPanelJs,
   }),
 ];

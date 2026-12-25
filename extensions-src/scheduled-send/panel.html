@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><link rel="stylesheet" href="panel.css"></head>
+<body>
+  <h1>予約送信</h1>
+  <p class="muted">アプリを開いている間だけ送信されます。閉じている間に時刻を過ぎた予約は、次に開いたときに「期限超過」と表示され、自動では送られません。</p>
+  <form id="form">
+    <label>宛先
+      <select id="dest"></select>
+    </label>
+    <label>本文
+      <textarea id="text" rows="3" placeholder="送信するメッセージ"></textarea>
+    </label>
+    <label>送信日時
+      <input id="when" type="datetime-local" step="1">
+    </label>
+    <p id="form-error" class="error" hidden></p>
+    <div class="form-actions">
+      <button id="save" type="submit">予約する</button>
+      <button id="cancel-edit" type="button" hidden>編集をやめる</button>
+    </div>
+  </form>
+  <h2>予約一覧</h2>
+  <div id="list"></div>
+  <script src="panel.js"></script>
+</body>
+</html>

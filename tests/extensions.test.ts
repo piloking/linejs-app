@@ -239,7 +239,7 @@ describe("manifest validation", () => {
       const manifest = parseManifest(files);
       expect(manifest.id).toBe(bundled.id);
     }
-    expect(BUNDLED_EXTENSIONS).toHaveLength(13);
+    expect(BUNDLED_EXTENSIONS).toHaveLength(14);
   });
 });
 

@@ -1,0 +1,21 @@
+body { font-family: sans-serif; margin: 0; padding: 14px; font-size: 14px; }
+h1 { font-size: 16px; margin: 0 0 8px; }
+h2 { font-size: 14px; margin: 18px 0 4px; }
+.muted { color: #767b82; margin: 0 0 12px; }
+.error { color: #c0392b; margin: 8px 0 0; }
+form label { display: block; margin-bottom: 10px; }
+form select, form textarea, form input {
+  display: block; width: 100%; box-sizing: border-box; margin-top: 4px;
+  min-height: 44px; padding: 8px; font-size: 16px;
+}
+.form-actions { display: flex; gap: 8px; }
+button { min-height: 44px; padding: 8px 14px; }
+.item { padding: 10px 0; border-bottom: 1px solid #e3e6e8; }
+.item .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.item .dest { font-weight: bold; }
+.item .status { color: #767b82; }
+.item .status.overdue, .item .status.failed { color: #c0392b; font-weight: bold; }
+.item .body { white-space: pre-wrap; word-break: break-word; margin: 4px 0; }
+.item .meta { color: #767b82; }
+.item .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.item .actions button { min-height: 40px; }
