@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        linejs-app
 // @namespace   https://piloking.github.io/linejs-app/
-// @version     0.9.54
+// @version     0.9.55
 // @description LINE Chrome拡張UIのPreact再実装。legy-jpの/snを開くと自動起動します。
 // @match       https://legy-jp.line-apps.com/sn
 // @run-at      document-end
