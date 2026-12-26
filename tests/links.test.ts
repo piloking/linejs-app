@@ -55,7 +55,7 @@ describe("resolveLink", () => {
     expect(resolveLink("line://run/")).toEqual({ kind: "route", path: "#/chats" });
   });
 
-  it("ti/p mid opens chat, LINE ID prefills addFriend, invite never auto-joins", () => {
+  it("ti/p mid opens chat, LINE ID auto-searches in addFriend, invite never auto-joins", () => {
     const mid = `u${"0".repeat(31)}2`;
     expect(resolveLink(`line://ti/p/${mid}`)).toEqual({
       kind: "route",
@@ -66,6 +66,7 @@ describe("resolveLink", () => {
     if (byId.kind === "route") {
       expect(byId.path).toBe("#/addFriend");
       expect(byId.prefillLineId).toBe("some.line.id");
+      expect(byId.notice).toBeUndefined();
     }
     // Invitation tickets open the join confirmation dialog.
     expect(resolveLink("line://ti/g/invite-token")).toEqual({

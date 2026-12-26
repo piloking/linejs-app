@@ -3,6 +3,7 @@ import {
   applyChatSort,
   chatLastMessageAt,
   chatLastMessageText,
+  type AddFriendProvenance,
   type ChatDto,
   type ChatSortMode,
   type LineBackend,
@@ -16,7 +17,7 @@ import type { ExtensionHost } from "../extensions/host";
 import { toLineChat, toLineContact } from "../extensions/normalize";
 import { Avatar, EmptyState, ErrorBox, ListNotice, ProfileModal, RowContextMenu, SearchBox, Spinner, UnreadBadge, searchPlaceholder, type ContextMenuItem, type ProfileModalUser } from "./components";
 import { formatListTime, tt } from "./format";
-import { handleLink, normalizePastedLineLink, PENDING_LINE_ID_KEY } from "./links";
+import { handleLink, normalizePastedLineLink, OPEN_ADD_FRIEND_EVENT, PENDING_LINE_ID_KEY } from "./links";
 import { MyQrCard } from "./MyQr";
 
 interface FriendsProps {
@@ -463,8 +464,14 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
   );
 }
 
-export function AddFriend({ backend }: { backend?: LineBackend }) {
-  // line://ti/p/<LINE ID> hands the ID over via sessionStorage.
+export function AddFriend({ backend, onFriendAdded }: {
+  backend?: LineBackend;
+  /** Friend added from a search result: reload the friend list. */
+  onFriendAdded?: () => void;
+} = {}) {
+  // line://ti/p/<id> hands the identifier over via sessionStorage
+  // (not yet mounted) or OPEN_ADD_FRIEND_EVENT (already mounted);
+  // either way it is auto-searched, never auto-added.
   const [lineId, setLineId] = useState(() => {
     try {
       const pending = sessionStorage.getItem(PENDING_LINE_ID_KEY) ?? "";
@@ -474,20 +481,88 @@ export function AddFriend({ backend }: { backend?: LineBackend }) {
       return "";
     }
   });
-  const [searched, setSearched] = useState("");
   const [paste, setPaste] = useState("");
   const [notice, setNotice] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [result, setResult] = useState<{
+    user: UserDto;
+    provenance: AddFriendProvenance;
+  } | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState("");
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | null>(null);
+  const autoSearchedRef = useRef(false);
+
+  const search = useCallback(async (
+    query: { searchId: string } | { ticket: string },
+  ): Promise<boolean> => {
+    if (!backend?.findUserBySearchIdOrTicket) return false;
+    setSearching(true);
+    setSearchError("");
+    try {
+      const user = await backend.findUserBySearchIdOrTicket(query);
+      setResult({
+        user,
+        provenance: "searchId" in query
+          ? { kind: "searchId", hint: query.searchId }
+          : { kind: "ticket", hint: query.ticket },
+      });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setSearching(false);
+    }
+  }, [backend]);
+
+  const searchFailed = () => setSearchError(
+    backend?.findUserBySearchIdOrTicket
+      ? "ユーザーが見つかりませんでした（LINE ID・ticketを確認してください）"
+      : "このビルドではID・ticket検索は未対応です",
+  );
+
+  // ti/p identifier: LINE ID first, ticket on failure (the
+  // identifier form is not distinguishable from the link alone).
+  const searchTiP = useCallback(async (identifier: string) => {
+    const id = identifier.trim();
+    if (!id) return;
+    if (await search({ searchId: id })) return;
+    if (await search({ ticket: id })) return;
+    searchFailed();
+  }, [search]);
+
+  useEffect(() => {
+    if (autoSearchedRef.current || !lineId.trim()) return;
+    autoSearchedRef.current = true;
+    void searchTiP(lineId);
+    // Mount-only: the pending ti/p identifier.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const identifier = (e as CustomEvent<string>).detail;
+      if (!identifier) return;
+      try { sessionStorage.removeItem(PENDING_LINE_ID_KEY); } catch { /* ignore */ }
+      setLineId(identifier);
+      void searchTiP(identifier);
+    };
+    window.addEventListener(OPEN_ADD_FRIEND_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_ADD_FRIEND_EVENT, onOpen);
+  }, [searchTiP]);
 
   const execute = (raw: string) => {
     const normalized = normalizePastedLineLink(raw);
     if (!normalized) {
-      setNotice("実行できません: line:// または line.me/R/... / line.me/ti/... 形式のリンクを入力してください");
-      return false;
+      // Raw user ticket pasted/scanned without a link wrapper.
+      const ticket = raw.trim();
+      if (!ticket) return false;
+      setNotice("");
+      void search({ ticket }).then((ok) => { if (!ok) searchFailed(); });
+      return true;
     }
     setNotice("");
     handleLink(normalized, setNotice);
@@ -577,38 +652,37 @@ export function AddFriend({ backend }: { backend?: LineBackend }) {
       <div class="list-scroll">
         <form
           class="add-friend-search"
-          onSubmit={(e) => { e.preventDefault(); setSearched(lineId.trim()); }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const id = lineId.trim();
+            if (id) void search({ searchId: id }).then((ok) => { if (!ok) searchFailed(); });
+          }}
         >
           <label class="field">
             <span>LINE IDで検索</span>
             <input value={lineId} placeholder="LINE ID" autoComplete="off" onInput={(e) => setLineId((e.currentTarget as HTMLInputElement).value)} />
           </label>
-          <button type="submit" class="btn btn-primary btn-block" disabled={!lineId.trim()}>
-            {searchPlaceholder()}
+          <button type="submit" class="btn btn-primary btn-block" disabled={!lineId.trim() || searching}>
+            {searching ? "検索中…" : searchPlaceholder()}
           </button>
         </form>
-        {searched && (
-          <div class="notice-box" role="status">
-            「{searched}」の検索は未対応です（ID検索UIの骨格のみ）。バックエンドに友だち追加APIが追加され次第、ここに検索結果と
-            「{tt("buddy.btn.addBuddy", "友だち追加")}」ボタンを表示します。
-          </div>
-        )}
+        {searchError && <div class="notice-box" role="alert">{searchError}</div>}
         <form
           class="add-friend-search"
           onSubmit={(e) => { e.preventDefault(); execute(paste); }}
         >
           <label class="field">
-            <span>リンクを貼り付けて実行</span>
+            <span>リンク・ticketを貼り付けて実行</span>
             <input
               value={paste}
-              placeholder="line://... / line.me/R/... / line.me/ti/..."
+              placeholder="line://... / line.me/ti/... / ticket"
               autoComplete="off"
-              aria-label="リンクを貼り付けて実行"
+              aria-label="リンク・ticketを貼り付けて実行"
               onInput={(e) => setPaste((e.currentTarget as HTMLInputElement).value)}
             />
           </label>
-          <button type="submit" class="btn btn-primary btn-block" disabled={!paste.trim()}>
-            実行
+          <button type="submit" class="btn btn-primary btn-block" disabled={!paste.trim() || searching}>
+            {searching ? "検索中…" : "実行"}
           </button>
         </form>
         {notice && <div class="notice-box" role="status">{notice}</div>}
@@ -643,6 +717,20 @@ export function AddFriend({ backend }: { backend?: LineBackend }) {
           </div>
         </div>
       </div>
+      {result && (
+        <ProfileModal
+          user={result.user}
+          onClose={() => setResult(null)}
+          onAddFriend={async (user) => {
+            if (!backend?.addFriend) {
+              throw new Error("このビルドでは友だち追加は未対応です");
+            }
+            const added = await backend.addFriend(user.mid, result.provenance);
+            setResult({ ...result, user: added });
+            onFriendAdded?.();
+          }}
+        />
+      )}
     </section>
   );
 }

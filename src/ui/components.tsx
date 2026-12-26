@@ -276,6 +276,22 @@ export function setProfileCoverFetcher(
 }
 
 /**
+ * App-registered friend-add handler (backend.addFriend + friend
+ * list reload), so every ProfileModal -- TalkRoom members, notes,
+ * profile popup -- offers 友だち追加 for a non-friend u… user
+ * without each call site wiring a callback (same pattern as the
+ * chat opener above). An explicit onAddFriend prop (search /
+ * ticket provenance) wins over this handler.
+ */
+let profileAddFriendHandler:
+  ((user: ProfileModalUser) => Promise<void>) | null = null;
+export function setProfileAddFriendHandler(
+  handler: ((user: ProfileModalUser) => Promise<void>) | null,
+): void {
+  profileAddFriendHandler = handler;
+}
+
+/**
  * Whether a 1:1 talk can be opened for this profile: only a normal
  * user mid (u…) identifies a Talk peer. Square members carry a
  * Square-only member mid (p…) with no mapping to a user mid in the
@@ -294,13 +310,21 @@ export function profileChatTarget(user: ProfileModalUser): "chat" | "keepMemo" |
    shows the cover image (背景画像) fetched on open; without one it
    falls back to the icon backdrop. Region / birthday are not shown
    (the DTOs do not carry them). */
-export function ProfileModal({ user, onClose, onOpenChat, extHost, onEditProfile }: {
+export function ProfileModal({ user, onClose, onOpenChat, extHost, onEditProfile, onAddFriend }: {
   user: ProfileModalUser;
   onClose: () => void;
   onOpenChat?: (mid: string) => void;
   extHost?: ExtensionHost | null;
   /** Own profile only: opens the profile edit dialog. */
   onEditProfile?: () => void;
+  /**
+   * Add this user as a friend. Shown only for a non-friend,
+   * non-self u… user; falls back to the app-registered handler
+   * (setProfileAddFriendHandler) when omitted. Resolving flips
+   * the modal to 友だちになりました + トーク; rejecting shows
+   * the error in the modal and keeps the button.
+   */
+  onAddFriend?: (user: ProfileModalUser) => Promise<void>;
 }) {
   // Profile opened: TTL-expired contact refreshes in the background
   // (list display never fetches); the modal keeps showing DB data.
@@ -328,6 +352,28 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost, onEditProfile
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+  // Friend add: idle -> adding -> added / error (retryable).
+  const [addState, setAddState] =
+    useState<"idle" | "adding" | "added">("idle");
+  const [addError, setAddError] = useState("");
+  useEffect(() => { setAddState("idle"); setAddError(""); }, [user.mid]);
+  const addFriendHandler = onAddFriend ?? profileAddFriendHandler;
+  const canAddFriend = !!addFriendHandler && !user.isFriend && !user.isSelf
+    && !user.isBot && user.mid.startsWith("u");
+  const runAddFriend = async () => {
+    if (!addFriendHandler || addState === "adding") return;
+    setAddState("adding");
+    setAddError("");
+    try {
+      await addFriendHandler(user);
+      setAddState("added");
+    } catch (e) {
+      setAddState("idle");
+      setAddError(
+        `友だち追加できませんでした: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  };
   return (
     <div class="popup-backdrop modal-wrap" onClick={onClose}>
       <div
@@ -365,6 +411,18 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost, onEditProfile
             )}
           </div>
           <div class="profile-actions action-area">
+            {canAddFriend && addState !== "added" && (
+              <button
+                type="button"
+                class="btn btn-primary profile-action button-action profile-add-friend-button"
+                disabled={addState === "adding"}
+                onClick={() => void runAddFriend()}
+              >
+                {addState === "adding"
+                  ? "追加中…"
+                  : tt("buddy.btn.addBuddy", "友だち追加")}
+              </button>
+            )}
             {profileChatTarget(user) && (
               <button
                 type="button"
@@ -413,6 +471,12 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost, onEditProfile
               </button>
             ))}
           </div>
+          {addState === "added" && (
+            <p class="profile-add-friend-done" role="status">友だちになりました</p>
+          )}
+          {addError && (
+            <p class="profile-add-friend-error" role="alert">{addError}</p>
+          )}
           <div class="profile-bottom bottom-box">
             <dl class="profile-meta">
               <dt>mid</dt>
@@ -420,7 +484,7 @@ export function ProfileModal({ user, onClose, onOpenChat, extHost, onEditProfile
               {!user.isSelf && !user.isBot && !user.mid.startsWith("p") && (
                 <>
                   <dt>{tt("menu.menubar.view.friend", "友だち")}</dt>
-                  <dd>{user.isFriend ? tt("menu.menubar.view.friend", "友だち") : "友だち一覧にいません"}</dd>
+                  <dd>{user.isFriend || addState === "added" ? tt("menu.menubar.view.friend", "友だち") : "友だち一覧にいません"}</dd>
                 </>
               )}
               {user.isBot && (

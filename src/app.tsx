@@ -35,6 +35,7 @@ import {
   ProfileModal,
   Spinner,
   UnreadBadge,
+  setProfileAddFriendHandler,
   setProfileChatOpener,
   setProfileCoverFetcher,
   setProfileRefreshHandler,
@@ -718,6 +719,21 @@ export function App({ backend }: { backend: LineBackend }) {
     try { setFriends(await backend.listFriends()); }
     catch (e) { setFriendsError(errText(e)); setFriends((prev) => prev ?? []); }
   }, [backend]);
+
+  // Profile modal 友だち追加 (every non-friend u… profile, incl.
+  // TalkRoom members / profile popup): add, then reload friends.
+  // Search/ticket provenance rides the AddFriend screen's own
+  // onAddFriend prop instead of this handler.
+  useEffect(() => {
+    setProfileAddFriendHandler(async (user) => {
+      if (!backend.addFriend) {
+        throw new Error("このビルドでは友だち追加は未対応です");
+      }
+      await backend.addFriend(user.mid);
+      await loadFriends();
+    });
+    return () => setProfileAddFriendHandler(null);
+  }, [backend, loadFriends]);
 
   const loadChats = useCallback(async () => {
     setChatsError("");
@@ -1455,7 +1471,7 @@ export function App({ backend }: { backend: LineBackend }) {
               />
             )}
             {route.tab === "addFriend" && (
-              <AddFriend backend={backend} />
+              <AddFriend backend={backend} onFriendAdded={() => void loadFriends()} />
             )}
             {route.tab === "squares" && route.squareView === "cover" &&
             route.squareCoverTicket && profile ? (

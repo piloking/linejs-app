@@ -783,6 +783,17 @@ export interface UserTicketDto {
   maxUseCount?: number;
 }
 
+/**
+ * How a friend-add target was found, carried to addFriend so the
+ * server tracking metadata matches the official flow
+ * (bySearchId / byUserTicket). hint is the LINE ID / ticket the
+ * user searched with; absent provenance = added from a profile
+ * that was already on screen (member list, mid input, ...).
+ */
+export type AddFriendProvenance =
+  | { kind: "searchId"; hint: string }
+  | { kind: "ticket"; hint: string };
+
 export interface LineBackend {
   readonly kind: "linejs" | "mock";
   applySettings(settings: ConnectionSettings): Promise<void>;
@@ -820,6 +831,24 @@ export interface LineBackend {
    * throws PROFILE_POPUP_BOT_UNSUPPORTED when no record is held.
    */
   getProfileByMid?(mid: string): Promise<UserDto>;
+  /**
+   * Resolve a LINE ID (searchId, official accounts include the
+   * leading @) or a user ticket (friend-add QR / link identifier)
+   * to a user (Relation findContactBySearchIdOrTicketV3).
+   * isFriend / isSelf are reconciled against the local state;
+   * resolving never adds the friend. Throws when nothing matches
+   * (unknown id, expired ticket, rate limit -- not distinguished).
+   */
+  findUserBySearchIdOrTicket?(
+    query: { searchId: string } | { ticket: string },
+  ): Promise<UserDto>;
+  /**
+   * Add a u… user as a friend (Relation addFriendByMid), with
+   * tracking metadata from the provenance when given. On success
+   * the contact is persisted as isFriend and the updated DTO is
+   * returned; callers reload the friend list.
+   */
+  addFriend?(mid: string, provenance?: AddFriendProvenance): Promise<UserDto>;
   listChats(): Promise<ChatDto[]>;
   /** Members of a talk chat (incl. self when known). Optional: extension API. */
   listChatMembers?(chatMid: string): Promise<UserDto[]>;

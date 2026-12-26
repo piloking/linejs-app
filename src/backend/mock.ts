@@ -14,6 +14,7 @@ import {
   NOTE_PAGE_SIZE,
   noteHomeId,
   PROFILE_POPUP_NOT_FOUND,
+  type AddFriendProvenance,
   type AlbumDto,
   type AlbumInput,
   type AlbumMediaDto,
@@ -114,6 +115,21 @@ const NON_FRIEND_USER: UserDto = {
   displayName: "非友達ユーザー（モック）",
   statusMessage: "友だち一覧にはいないモックユーザー",
   isFriend: false,
+};
+
+/**
+ * Friend-add seeds (findUserBySearchIdOrTicket): the non-friend
+ * resolves by LINE ID mock_stranger (same userid as the
+ * legy-mock-proxy seed) and by user ticket mock-user-ticket-1;
+ * mock_self resolves to oneself. Adding moves the user into
+ * listFriends for this instance only.
+ */
+const MOCK_SEARCH_IDS: Record<string, string> = {
+  mock_stranger: NON_FRIEND_USER.mid,
+  mock_self: SELF.mid,
+};
+const MOCK_USER_TICKETS: Record<string, string> = {
+  "mock-user-ticket-1": NON_FRIEND_USER.mid,
 };
 
 /** Official account: 1:1 chat peer, not in the friend list. */
@@ -310,6 +326,8 @@ export class MockBackend implements LineBackend {
   private localMedia = new Map<string, Blob>();
   /** Own profile (instance copy; SELF stays the seed template). */
   private profile: ProfileDto = clone(SELF);
+  /** Mids added as friends via addFriend (instance state). */
+  private addedFriendMids = new Set<string>();
   /**
    * Square-wide member registry (role / membershipState), keyed by
    * squareMid. Chat member lists (squareMembers) use the same mids
@@ -987,13 +1005,58 @@ export class MockBackend implements LineBackend {
 
   async listFriends(): Promise<UserDto[]> {
     this.requireReady();
-    return clone(FRIENDS);
+    const added = [...this.addedFriendMids]
+      .map((mid) => this.knownUser(mid))
+      .filter((u): u is UserDto => !!u && !FRIENDS.some((f) => f.mid === u.mid));
+    return clone([...FRIENDS, ...added]);
   }
 
   /** Seed user by u… mid: friend, non-friend, or official account. */
   private knownUser(mid: string): UserDto | undefined {
-    return FRIENDS.find((f) => f.mid === mid)
+    const user = FRIENDS.find((f) => f.mid === mid)
       ?? [NON_FRIEND_USER, OFFICIAL_USER].find((f) => f.mid === mid);
+    if (!user) return undefined;
+    return this.addedFriendMids.has(mid) ? { ...user, isFriend: true } : user;
+  }
+
+  /**
+   * Resolve a LINE ID / user ticket seed (MOCK_SEARCH_IDS /
+   * MOCK_USER_TICKETS). Unknown values throw without
+   * distinguishing unknown id from expired ticket, like the
+   * real backend contract.
+   */
+  async findUserBySearchIdOrTicket(
+    query: { searchId: string } | { ticket: string },
+  ): Promise<UserDto> {
+    this.requireReady();
+    const mid = "searchId" in query
+      ? MOCK_SEARCH_IDS[query.searchId.trim()]
+      : MOCK_USER_TICKETS[query.ticket.trim()];
+    if (!mid) throw new Error("ユーザーが見つかりませんでした (mock)");
+    if (mid === SELF.mid) {
+      return { ...clone(this.profile), isFriend: false, isSelf: true };
+    }
+    const user = this.knownUser(mid);
+    if (!user) throw new Error("ユーザーが見つかりませんでした (mock)");
+    return clone(user);
+  }
+
+  /** Add a known u… user; idempotent, reflected in listFriends. */
+  async addFriend(
+    mid: string,
+    _provenance?: AddFriendProvenance,
+  ): Promise<UserDto> {
+    this.requireReady();
+    if (!mid.startsWith("u")) {
+      throw new Error("友だち追加できるのは通常ユーザーのみです (mock)");
+    }
+    if (mid === SELF.mid) {
+      throw new Error("自分自身は友だち追加できません (mock)");
+    }
+    const user = this.knownUser(mid);
+    if (!user) throw new Error("ユーザーが見つかりませんでした (mock)");
+    this.addedFriendMids.add(mid);
+    return clone({ ...user, isFriend: true });
   }
 
   /**

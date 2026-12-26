@@ -915,6 +915,8 @@ div.list-row .list-row-button { gap: 10px; min-width: 0; }
 .profile-status { margin: 6px 0 0; line-height: 1.55; word-break: break-word; }
 .profile-actions { display: flex; gap: 8px; margin-top: 18px; }
 .profile-action { flex: 1; min-height: 42px; }
+.profile-add-friend-done { margin: 12px 0 0; text-align: center; color: var(--green-dark-text); font-weight: 600; }
+.profile-add-friend-error { margin: 12px 0 0; text-align: center; color: var(--danger); }
 .profile-bottom { margin-top: 16px; border-top: 1px solid var(--border-soft); padding-top: 12px; }
 .profile-meta { display: grid; grid-template-columns: 64px 1fr; gap: 7px 12px; margin: 0; font-size: 13px; }
 .profile-meta dt { color: var(--muted); font-weight: 600; }

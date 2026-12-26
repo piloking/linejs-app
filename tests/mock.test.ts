@@ -719,3 +719,42 @@ describe("MockBackend getProfileByMid (profile popup seeds)", () => {
     expect((await b.getProfileByMid("v-mock-bot")).displayName).toBe("お知らせBot（モック）");
   });
 });
+
+describe("MockBackend friend add (searchId / ticket)", () => {
+  it("resolves mock_stranger by LINE ID and mock-user-ticket-1 by ticket", async () => {
+    const b = make();
+    await loginQr(b);
+    const byId = await b.findUserBySearchIdOrTicket({ searchId: "mock_stranger" });
+    expect(byId.mid).toBe("u-stranger");
+    expect(byId.isFriend).toBe(false);
+    const byTicket = await b.findUserBySearchIdOrTicket({ ticket: "mock-user-ticket-1" });
+    expect(byTicket.mid).toBe("u-stranger");
+    const self = await b.findUserBySearchIdOrTicket({ searchId: "mock_self" });
+    expect(self.isSelf).toBe(true);
+    await expect(b.findUserBySearchIdOrTicket({ searchId: "nobody" }))
+      .rejects.toThrow(/見つかりませんでした/);
+    await expect(b.findUserBySearchIdOrTicket({ ticket: "expired" }))
+      .rejects.toThrow(/見つかりませんでした/);
+  });
+
+  it("addFriend moves the user into listFriends (instance state, idempotent)", async () => {
+    const b = make();
+    await loginQr(b);
+    expect((await b.listFriends()).map((f) => f.mid)).not.toContain("u-stranger");
+    const added = await b.addFriend("u-stranger", { kind: "ticket", hint: "mock-user-ticket-1" });
+    expect(added.isFriend).toBe(true);
+    expect((await b.listFriends()).map((f) => f.mid)).toContain("u-stranger");
+    expect((await b.getProfileByMid("u-stranger")).isFriend).toBe(true);
+    expect((await b.findUserBySearchIdOrTicket({ searchId: "mock_stranger" })).isFriend)
+      .toBe(true);
+    await b.addFriend("u-stranger");
+    expect((await b.listFriends()).filter((f) => f.mid === "u-stranger")).toHaveLength(1);
+    await expect(b.addFriend("u-self")).rejects.toThrow(/自分自身/);
+    await expect(b.addFriend("p-mock-member")).rejects.toThrow(/通常ユーザー/);
+    await expect(b.addFriend("u-unknown")).rejects.toThrow(/見つかりませんでした/);
+    // A fresh instance does not inherit the added friend.
+    const b2 = make();
+    await loginQr(b2);
+    expect((await b2.listFriends()).map((f) => f.mid)).not.toContain("u-stranger");
+  });
+});
