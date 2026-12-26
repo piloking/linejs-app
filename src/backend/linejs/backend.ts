@@ -26,6 +26,7 @@ import {
   updateChatWithMessage,
 } from "../types";
 import type {
+  AddFriendProvenance,
   AlbumDto,
   AlbumInput,
   AlbumMediaDto,
@@ -1608,6 +1609,89 @@ export class LinejsBackend implements LineBackend {
     };
     await db.putContact({ ...user, updatedAt: Date.now() });
     return markSelf(user);
+  }
+
+  /**
+   * Resolve a LINE ID / user ticket to a user (Relation
+   * findContactBySearchIdOrTicketV3, /RE4). The response is a
+   * GetContactV3Response, mapped with contactV3ToUserDto like
+   * getContactsV3. isFriend is reconciled from the contacts store
+   * and the response friendDetail (user/bot detail present =
+   * already a friend); isSelf marks the own mid. The resolved
+   * profile is persisted like getProfileByMid's fetch (isFriend
+   * never downgraded by the resolve). Resolving never adds.
+   */
+  async findUserBySearchIdOrTicket(
+    query: { searchId: string } | { ticket: string },
+  ): Promise<UserDto> {
+    const base = this.#requireReady();
+    const raw = await base.relation.findContactBySearchIdOrTicketV3(query);
+    if (!raw.targetUserMid?.startsWith("u")) {
+      throw new Error("ユーザーが見つかりませんでした");
+    }
+    const db = await this.#ensureDbReady();
+    const existing = await db.getContact(raw.targetUserMid);
+    const isFriend = Boolean(
+      existing?.isFriend || raw.friendDetail?.user || raw.friendDetail?.bot,
+    );
+    const user: UserDto = {
+      ...contactV3ToUserDto(raw, isFriend),
+      displayName: raw.targetProfileDetail?.profileName
+        || existing?.displayName || "",
+      ...(raw.targetUserMid === base.profile?.mid ? { isSelf: true } : {}),
+    };
+    if (!user.isSelf) {
+      const { isSelf: _self, ...record } = user;
+      await db.putContact({ ...record, updatedAt: Date.now() });
+    }
+    return user;
+  }
+
+  /**
+   * Add a u… user as a friend (Relation addFriendByMid).
+   * Provenance maps to the official tracking metadata:
+   * searchId -> type 3 (bySearchId, idSearch reference), ticket
+   * -> type 4 (byUserTicket); without provenance the linejs
+   * default tracking is used. On success the contact is
+   * persisted with isFriend:true (the friend list is DB-backed,
+   * so without this the new friend would not appear until a
+   * full refetch) and the updated DTO returned.
+   */
+  async addFriend(
+    mid: string,
+    provenance?: AddFriendProvenance,
+  ): Promise<UserDto> {
+    const base = this.#requireReady();
+    if (!mid.startsWith("u")) {
+      throw new Error("友だち追加できるのは通常ユーザーのみです");
+    }
+    if (mid === base.profile?.mid) {
+      throw new Error("自分自身は友だち追加できません");
+    }
+    await base.relation.addFriendByMid({
+      mid,
+      ...(provenance?.kind === "searchId"
+        ? {
+            reference: '{"screen":"friendAdd:idSearch","spec":"native"}',
+            trackingMetaType: 3,
+            trackingMetaHint: provenance.hint,
+          }
+        : provenance?.kind === "ticket"
+          ? { trackingMetaType: 4, trackingMetaHint: provenance.hint }
+          : {}),
+    });
+    const db = await this.#ensureDbReady();
+    const existing = await db.getContact(mid);
+    const fetched = existing?.displayName
+      ? undefined
+      : (await this.#fetchContacts([mid]).catch(() => new Map())).get(mid);
+    const user: UserDto = {
+      ...(fetched ?? (existing ? contactRecordToDto(existing) : { mid, displayName: "" })),
+      mid,
+      isFriend: true,
+    };
+    await db.putContact({ ...user, updatedAt: Date.now() });
+    return user;
   }
 
   // -------------------------------------------------------------- friends ---

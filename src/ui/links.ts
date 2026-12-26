@@ -56,6 +56,11 @@ export const OPEN_LIFF_EVENT = "linejs-app:open-liff";
  * join confirmation dialog (group ti/g, open-chat ti/g2). Joining
  * always requires the confirmation screen; never automatic. */
 export const OPEN_INVITE_EVENT = "linejs-app:open-invite";
+/** window CustomEvent the AddFriend screen listens for to auto-search
+ * a ti/p identifier (LINE ID, or ticket on searchId failure) when it
+ * is already mounted; the sessionStorage pending id covers the
+ * not-yet-mounted case. Searching never adds the friend. */
+export const OPEN_ADD_FRIEND_EVENT = "linejs-app:open-add-friend";
 
 const LIFF_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{2,}$/;
 
@@ -318,11 +323,13 @@ function resolveLineUri(url: URL): LinkAction {
         if (MID_RE.test(b)) {
           return { kind: "route", path: `#/chats/${encodeURIComponent(b)}` };
         }
+        // LINE ID or user ticket: AddFriend auto-searches it
+        // (searchId first, ticket on failure) and shows the
+        // profile; adding stays a manual button press.
         return {
           kind: "route",
           path: "#/addFriend",
           prefillLineId: b,
-          notice: "LINE ID検索は未対応です（IDを入力欄に入れました）",
         };
       }
       if ((a === "g" || a === "g2") && b) {
@@ -681,6 +688,15 @@ function executeLink(raw: string, onNotice?: (text: string) => void): void {
     case "route": {
       if (action.prefillLineId) {
         try { sessionStorage.setItem(PENDING_LINE_ID_KEY, action.prefillLineId); } catch { /* ignore */ }
+        // Already-mounted AddFriend (paste / QR / message link
+        // while on the tab) does not remount on the same hash;
+        // the event makes it search now. When not mounted yet,
+        // nobody listens and the pending id drives the mount.
+        window.dispatchEvent(
+          new CustomEvent<string>(OPEN_ADD_FRIEND_EVENT, {
+            detail: action.prefillLineId,
+          }),
+        );
       }
       navigate(action.path);
       if (action.notice) onNotice?.(action.notice);
