@@ -768,6 +768,21 @@ export const PROFILE_POPUP_NOT_FOUND: Record<ProfilePopupKind, string> = {
 export const PROFILE_POPUP_BOT_UNSUPPORTED =
   "profilePopup: このビルドではBotプロフィールの取得が未対応です";
 
+/**
+ * Own user ticket from Talk generateUserTicket (マイQR / 友だち追加リンク用).
+ * `expirationTime` / `maxUseCount` are the raw Ticket fields as returned
+ * by the server. Their units/semantics are UNVERIFIED (no real-server
+ * check): expirationTime may be an epoch-ms absolute time or a relative
+ * duration, and maxUseCount limits / 0-or-negative meaning are unknown.
+ * The UI shows them as-is (formatting expirationTime as a date only when
+ * it is plausible as epoch ms).
+ */
+export interface UserTicketDto {
+  ticketId: string;
+  expirationTime?: number;
+  maxUseCount?: number;
+}
+
 export interface LineBackend {
   readonly kind: "linejs" | "mock";
   applySettings(settings: ConnectionSettings): Promise<void>;
@@ -864,6 +879,16 @@ export interface LineBackend {
   /** Resolve an invitation ticket to its chat (pre-join preview), null when invalid. */
   findChatByTicket?(ticket: string): Promise<ChatDto | null>;
   acceptChatInvitationByTicket?(chatMid: string, ticket: string): Promise<void>;
+  /**
+   * Issue own user ticket (Talk generateUserTicket) for the マイQR /
+   * friend-add link. Issued with fixed expirationTime/maxUseCount
+   * (999999/999999, from the linejs example); the units/semantics of
+   * those values are UNVERIFIED against the real server, so the
+   * returned Ticket fields are surfaced as-is. Explicit user action
+   * only -- never auto-issue (whether reissue invalidates the old
+   * ticket is also unverified).
+   */
+  generateUserTicket?(): Promise<UserTicketDto>;
   markRead(chatMid: string, messageId: string): Promise<void>;
   react(chatMid: string, messageId: string, reaction: ReactionInput): Promise<void>;
   unsend(chatMid: string, messageId: string): Promise<void>;

@@ -47,6 +47,7 @@ import {
   type StickerPackageDto,
   type StorageImportMode,
   type UserDto,
+  type UserTicketDto,
 } from "./types";
 import { buildDecorationMetadata, textDecorations } from "./linejs/dto";
 import { BrowserStorage } from "./linejs/storage";
@@ -1315,6 +1316,18 @@ throw new Error(PROFILE_POPUP_NOT_FOUND.squareBot);
     chat.invitationTicket = `mock-ticket-${chatMid}-${++this.seq}`;
     this.emit({ type: "chat-updated", chatMid });
     return chat.invitationTicket;
+  }
+
+  async generateUserTicket(): Promise<UserTicketDto> {
+    this.requireReady();
+    // Mock own ticket: id changes on every (re)issue. The fixed
+    // 999999/999999 echo mirrors the real adapter's request values;
+    // their units/semantics are unverified (see types.ts UserTicketDto).
+    return {
+      ticketId: `mock-user-ticket-${++this.seq}`,
+      expirationTime: 999999,
+      maxUseCount: 999999,
+    };
   }
 
   async findChatByTicket(ticket: string): Promise<ChatDto | null> {

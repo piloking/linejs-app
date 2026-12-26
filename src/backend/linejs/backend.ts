@@ -59,6 +59,7 @@ import type {
   StickerPackageDto,
   StorageImportMode,
   UserDto,
+  UserTicketDto,
 } from "../types";
 import {
   buildDecorationMetadata,
@@ -2206,6 +2207,40 @@ export class LinejsBackend implements LineBackend {
     }));
     this.#emit({ type: "chat-updated", chatMid });
     return ticketId;
+  }
+
+  async generateUserTicket(): Promise<UserTicketDto> {
+    const base = this.#requireReady();
+    // Fixed expirationTime/maxUseCount = 999999/999999 (the linejs
+    // example values). UNVERIFIED against the real server: the unit of
+    // expirationTime (epoch-ms absolute vs relative duration; 999999 is
+    // ~16 min as ms, ~11.5 days as seconds), maxUseCount limits and
+    // 0/negative semantics, whether reissue invalidates the old ticket,
+    // and whether Ticket.id embeds into https://line.me/ti/p/<id> as-is
+    // (tag suffix / /R/ti/p/ form unconfirmed) are all unknown. The
+    // returned Ticket fields are surfaced as-is for the UI to display.
+    let res;
+    try {
+      res = await base.talk.generateUserTicket({
+        expirationTime: 999999,
+        maxUseCount: 999999,
+      });
+    } catch (e) {
+      const reason = thriftReason(e);
+      if (reason) throw new Error(reason);
+      throw e;
+    }
+    if (!res?.id) throw new Error("自分のQRコード（ticket）の発行に失敗しました");
+    const expirationTime = res.expirationTime != null
+      ? Number(res.expirationTime)
+      : undefined;
+    return {
+      ticketId: res.id,
+      expirationTime: expirationTime != null && Number.isFinite(expirationTime)
+        ? expirationTime
+        : undefined,
+      maxUseCount: typeof res.maxUseCount === "number" ? res.maxUseCount : undefined,
+    };
   }
 
   async findChatByTicket(ticket: string): Promise<ChatDto | null> {

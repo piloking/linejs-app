@@ -5,6 +5,7 @@ import {
   chatLastMessageText,
   type ChatDto,
   type ChatSortMode,
+  type LineBackend,
   type ProfileDto,
   type SquareChatDto,
   type UserDto,
@@ -16,6 +17,7 @@ import { toLineChat, toLineContact } from "../extensions/normalize";
 import { Avatar, EmptyState, ErrorBox, ListNotice, ProfileModal, RowContextMenu, SearchBox, Spinner, UnreadBadge, searchPlaceholder, type ContextMenuItem, type ProfileModalUser } from "./components";
 import { formatListTime, tt } from "./format";
 import { handleLink, normalizePastedLineLink, PENDING_LINE_ID_KEY } from "./links";
+import { MyQrCard } from "./MyQr";
 
 interface FriendsProps {
   profile: ProfileDto;
@@ -461,7 +463,7 @@ export function ChatsList({ chats, error, activeMid, onRetry, onOpenChat, onMark
   );
 }
 
-export function AddFriend() {
+export function AddFriend({ backend }: { backend?: LineBackend }) {
   // line://ti/p/<LINE ID> hands the ID over via sessionStorage.
   const [lineId, setLineId] = useState(() => {
     try {
@@ -611,6 +613,7 @@ export function AddFriend() {
         </form>
         {notice && <div class="notice-box" role="status">{notice}</div>}
         <div class="add-friend-cards">
+          <MyQrCard backend={backend} />
           <div class="add-card">
             <div class="add-card-title">{tt("common.label.code", "QRコードをスキャン")}</div>
             {scanning ? (

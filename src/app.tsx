@@ -1455,7 +1455,7 @@ export function App({ backend }: { backend: LineBackend }) {
               />
             )}
             {route.tab === "addFriend" && (
-              <AddFriend />
+              <AddFriend backend={backend} />
             )}
             {route.tab === "squares" && route.squareView === "cover" &&
             route.squareCoverTicket && profile ? (
