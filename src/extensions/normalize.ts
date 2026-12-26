@@ -27,6 +27,7 @@ const KIND_TO_CONTENT_TYPE: Record<MessageDto["kind"], LINETypes.ContentType> = 
   location: "LOCATION",
   system: "CHATEVENT",
   flex: "FLEX",
+  rich: "RICH",
   note: "POSTNOTIFICATION",
   unknown: "NONE",
 };
@@ -62,6 +63,18 @@ export function toLineMessage(dto: MessageDto): LINETypes.Message {
     contentMetadata.ALT_TEXT = dto.flex.altText;
     if (dto.flex.contents !== undefined) {
       contentMetadata.FLEX_JSON = JSON.stringify(dto.flex.contents);
+    }
+  }
+  if (dto.contact) {
+    contentMetadata.displayName = dto.contact.displayName;
+    if (dto.contact.mid) contentMetadata.mid = dto.contact.mid;
+    if (dto.contact.vCard) contentMetadata.vCard = dto.contact.vCard;
+  }
+  if (dto.rich) {
+    contentMetadata.ALT_TEXT = dto.rich.altText;
+    if (dto.rich.downloadUrl) contentMetadata.DOWNLOAD_URL = dto.rich.downloadUrl;
+    if (dto.rich.markup !== undefined) {
+      contentMetadata.MARKUP_JSON = JSON.stringify(dto.rich.markup);
     }
   }
   if (dto.decorations?.length && dto.text) {

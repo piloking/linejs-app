@@ -91,6 +91,7 @@ const CONTENT_KIND: Record<string, MessageKind> = {
   CONTACT: "contact",
   FILE: "file",
   LOCATION: "location",
+  RICH: "rich",
   FLEX: "flex",
   CHATEVENT: "system",
   POSTNOTIFICATION: "system",
@@ -108,6 +109,7 @@ const CONTENT_KIND_BY_NUMBER: Record<number, MessageKind> = {
   14: "file",
   15: "location",
   16: "system",
+  17: "rich",
   22: "flex",
   18: "system",
 };
@@ -325,7 +327,34 @@ export function messageToDto(raw: LINETypes.Message, options: MessageDtoOptions)
     dto.text = dto.text ?? loc.title ?? loc.address;
   }
   if (kind === "contact") {
-    dto.text = dto.text ?? metadata.displayName;
+    // CONTACT metadata: mid + displayName (LINE contact) or
+    // vCard + displayName (phone-book contact), exclusive. Keep
+    // mid/vCard in the DTO (the tap target / popup body); text
+    // mirrors displayName for summary/quote/search compatibility.
+    dto.contact = {
+      mid: metadata.mid || undefined,
+      displayName: metadata.displayName ?? dto.text ?? "",
+      vCard: metadata.vCard || undefined,
+    };
+    dto.text = dto.text ?? (metadata.displayName || undefined);
+  }
+  if (kind === "rich") {
+    // RICH metadata: DOWNLOAD_URL / MARKUP_JSON / ALT_TEXT /
+    // SPEC_REV. MARKUP_JSON is sender JSON: parse defensively, a
+    // failure leaves markup undefined (UI falls back to ALT_TEXT).
+    let markup: unknown;
+    const markupJson = (metadata as Record<string, unknown>).MARKUP_JSON;
+    try {
+      markup = typeof markupJson === "string" ? JSON.parse(markupJson) : markupJson;
+    } catch {
+      markup = undefined;
+    }
+    dto.rich = {
+      altText: metadata.ALT_TEXT ?? raw.text ?? "",
+      downloadUrl: metadata.DOWNLOAD_URL || undefined,
+      markup,
+    };
+    if (!dto.text && dto.rich.altText) dto.text = dto.rich.altText;
   }
   if (kind === "sticker" && metadata.STKID) {
     dto.sticker = {

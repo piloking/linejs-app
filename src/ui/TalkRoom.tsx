@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { AnnouncementDto, BackendEvent, ChatDto, LineBackend, MediaTransferProgress, MessageDto, ProfileDto, TextDecoration, UserDto } from "../backend/types";
 import type { ConnectionSettings } from "../backend/types";
 import type { UiSettings } from "../state/settings";
-import { Avatar, ErrorBox, LockIcon, PopupShell, ProfileModal, SearchBox, Spinner, type ProfileModalUser } from "./components";
+import { Avatar, copyText, ErrorBox, LockIcon, PopupShell, ProfileModal, SearchBox, Spinner, type ProfileModalUser } from "./components";
 import { errText, formatDateLabel, formatDuration, formatSize, formatTime, sameDay, tt } from "./format";
 import type { ExtensionHost } from "../extensions/host";
 import { renderMarkdown } from "../extensions/markdown";
@@ -19,6 +19,7 @@ import {
 import { hasCrossOriginFetch } from "../state/runtime";
 import { loadLocalMutedChats, toggleLocalMutedChat } from "../state/local-mute";
 import { FlexMessageView } from "./FlexMessage";
+import { RichMessageView, richMessageHeight } from "./RichMessage";
 import { navigate, notePath, notesPath } from "./router";
 import type { NoteScope } from "../backend/types";
 import { handleLink, PENDING_DRAFT_KEY, tokenizeLinks } from "./links";
@@ -310,7 +311,7 @@ interface Props {
 
 const KIND_LABEL = (): Record<string, string> => ({
   image: tt("chat.popup.btn.pasteAsImage", "画像"), video: tt("chat.video.tooltip", "動画"), audio: tt("chat.audio.tooltip", "音声"), file: tt("common.label.file", "ファイル"),
-  location: tt("chat.save.location", "位置情報"), contact: tt("chat.contact.label", "連絡先"), call: tt("setting.tab.voip", "通話"), note: tt("talk.menu.notes", "ノート"), unknown: tt("talk.chatlist.msgsSearchHeader.title", "メッセージ"),
+  location: tt("chat.save.location", "位置情報"), contact: tt("chat.contact.label", "連絡先"), call: tt("setting.tab.voip", "通話"), note: tt("talk.menu.notes", "ノート"), rich: "リッチメッセージ", unknown: tt("talk.chatlist.msgsSearchHeader.title", "メッセージ"),
 });
 
 /**
@@ -357,7 +358,7 @@ export function replyQuotePreview(quoted: MessageDto, senderName: string, isMine
     preview.thumbKind = "sticker";
     preview.thumbUrl = quoted.sticker?.imageUrl;
   }
-  if (!quoted.text) return preview;
+  if (!quoted.text && !(quoted.kind === "rich" && quoted.rich?.altText)) return preview;
   const kindText = (key: string, fallback: string) =>
     tt(isMine ? `${key}.mine` : key, fallback, { 1: senderName });
   switch (quoted.kind) {
@@ -393,6 +394,9 @@ export function replyQuotePreview(quoted: MessageDto, senderName: string, isMine
     case "note":
       preview.text = quoted.text ?? `[${KIND_LABEL().note}]`;
       break;
+    case "rich":
+      preview.text = quoted.rich?.altText || quoted.text || `[${KIND_LABEL().rich}]`;
+      break;
     case "system":
       break; // CHATEVENT: no preview line.
     default:
@@ -402,6 +406,33 @@ export function replyQuotePreview(quoted: MessageDto, senderName: string, isMine
       );
   }
   return preview;
+}
+
+const VCARD_LABEL: Record<string, string> = {
+  FN: "名前", N: "氏名", TEL: "電話", EMAIL: "メール", ORG: "組織",
+  TITLE: "役職", ADR: "住所", URL: "URL", NOTE: "メモ", BDAY: "誕生日",
+};
+
+/** vCard body -> display rows (FN/TEL/...); BEGIN/VERSION/END dropped. */
+export function vCardRows(vCard: string): { label: string; value: string }[] {
+  const lines: string[] = [];
+  for (const line of vCard.split(/\r\n|\r|\n/)) {
+    // Folded continuation lines start with a space/tab.
+    if (/^[ \t]/.test(line) && lines.length) lines[lines.length - 1] += line.slice(1);
+    else if (line.trim()) lines.push(line);
+  }
+  const rows: { label: string; value: string }[] = [];
+  for (const line of lines) {
+    const colon = line.indexOf(":");
+    if (colon < 0) continue;
+    const key = line.slice(0, colon).split(";")[0].trim().toUpperCase();
+    if (key === "BEGIN" || key === "END" || key === "VERSION") continue;
+    const value = line.slice(colon + 1)
+      .replace(/\\n/gi, "\n").replace(/\\,/g, ",").replace(/\\;/g, ";")
+      .replace(/;/g, " ").trim();
+    if (value) rows.push({ label: VCARD_LABEL[key] ?? key, value });
+  }
+  return rows;
 }
 
 /** Quoted-original header + preview (bubble quote and composer band). */
@@ -640,6 +671,8 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
   pendingLineEmojisRef.current = pendingLineEmojis;
   const [cursorPos, setCursorPos] = useState(0);
   const [profileUser, setProfileUser] = useState<ProfileModalUser | null>(null);
+  // vCard-form CONTACT popup target (message holding the vCard).
+  const [vCardFor, setVCardFor] = useState<MessageDto | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   // v0.9.7 admin dialogs (Square profile/admin/invite, group admin).
   const [adminOpen, setAdminOpen] = useState<
@@ -1103,8 +1136,10 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     }
     if (m.kind === "system") return dateH + 36;
     if (m.kind === "note") return dateH + 96 + reactionH + replyH;
+    if (m.kind === "contact") return dateH + 88 + reactionH + replyH;
     if (m.kind === "sticker") return dateH + 150 + reactionH + replyH;
     if (m.kind === "flex") return dateH + 280 + reactionH + replyH;
+    if (m.kind === "rich") return dateH + richMessageHeight(m) + reactionH + replyH;
     if (m.kind === "image" || m.kind === "video") return dateH + 240 + reactionH + replyH;
     if (m.kind === "audio") return dateH + 110 + reactionH + replyH;
     if (m.kind === "file") return dateH + 120 + reactionH + replyH;
@@ -1897,6 +1932,73 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
     if (m.kind === "flex" && m.flex) {
       return <FlexMessageView message={m} onNotice={setNotice} />;
     }
+    if (m.kind === "rich") {
+      return <RichMessageView message={m} onNotice={setNotice} />;
+    }
+    if (m.kind === "contact") {
+      const displayName = m.contact?.displayName || m.text || tt("chat.contact.label", "連絡先");
+      const contactMid = m.contact?.mid;
+      const inner = (
+        <>
+          {contactMid
+            ? <Avatar name={displayName} pictureUrl={avatarOf(contactMid)} size={44} mid={contactMid} />
+            : (
+              <span class="contact-card-icon" aria-hidden="true">
+                <Icon name="friends" size={24} />
+              </span>
+            )}
+          <span class="contact-card-main">
+            <strong class="contact-card-name">{displayName}</strong>
+            <span class="contact-card-label">{tt("chat.contact.label", "連絡先")}</span>
+          </span>
+          <span class="contact-card-arrow" aria-hidden="true">›</span>
+        </>
+      );
+      if (contactMid) {
+        // Fetch first, open only on success (profilePopup contract):
+        // a failed lookup shows a notice and opens nothing. The
+        // fetched user lands in this room's own ProfileModal, so a
+        // friend-add button there (feature B) connects automatically.
+        const openContact = async () => {
+          if (!backend.getProfileByMid) {
+            setNotice("プロフィールを取得できませんでした");
+            return;
+          }
+          try {
+            const user = await backend.getProfileByMid(contactMid);
+            setProfileUser({
+              ...user,
+              isSelf: user.isSelf ?? (contactMid === profile.mid),
+            });
+          } catch {
+            setNotice("プロフィールを取得できませんでした（存在しないmidか、取得できないユーザーです）");
+          }
+        };
+        return (
+          <button
+            type="button"
+            class="contact-card"
+            aria-label={`${displayName}のプロフィール`}
+            onClick={() => void openContact()}
+          >
+            {inner}
+          </button>
+        );
+      }
+      if (m.contact?.vCard) {
+        return (
+          <button
+            type="button"
+            class="contact-card"
+            aria-label={`${displayName}の連絡先`}
+            onClick={() => setVCardFor(m)}
+          >
+            {inner}
+          </button>
+        );
+      }
+      return <span class="contact-card contact-card-static">{inner}</span>;
+    }
     if (m.kind === "sticker" && m.sticker) {
       return (
         <button type="button" class="sticker-view button-view" aria-label="スタンプを拡大表示" onClick={() => setMediaId(m.id)}>
@@ -2495,7 +2597,7 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
                         {m.e2eeState === "decrypted" && <LockIcon title="Letter Sealingで復号済み" />}
                       </span>
                     )}
-                    <div class={`bubble content-inner ${own ? "bubble-own" : "bubble-other"} ${bubbleImg ? "bubble-img" : ""} ${bubbleNotail ? "bubble-notail" : ""} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""} ${m.kind === "flex" && !m.unsent ? "bubble-flex" : ""} ${(row.length > 1 || m.kind === "image" || m.kind === "video") && !m.unsent && m.e2eeState !== "failed" && m.e2eeState !== "no-key" ? "bubble-media" : ""} ${isReply ? "bubble-reply" : ""} ${replyStickerForm ? "bubble-reply-sticker" : ""}`}
+                    <div class={`bubble content-inner ${own ? "bubble-own" : "bubble-other"} ${bubbleImg ? "bubble-img" : ""} ${bubbleNotail ? "bubble-notail" : ""} ${m.kind === "sticker" && !m.unsent ? "bubble-sticker" : ""} ${m.kind === "flex" && !m.unsent ? "bubble-flex" : ""} ${m.kind === "rich" && !m.unsent ? "bubble-rich" : ""} ${(row.length > 1 || m.kind === "image" || m.kind === "video") && !m.unsent && m.e2eeState !== "failed" && m.e2eeState !== "no-key" ? "bubble-media" : ""} ${isReply ? "bubble-reply" : ""} ${replyStickerForm ? "bubble-reply-sticker" : ""}`}
                       data-reply-to={isReply ? m.replyToId : undefined}
                       data-quoted-kind={isReply ? (quoted && !quoted.unsent ? quoted.kind : "missing") : undefined}>
                       {isReply && (quoted && !quoted.unsent ? (
@@ -3032,6 +3134,39 @@ export function TalkRoom({ backend, chatMid, chat, profile, friends, kind = "tal
           onClose={() => setProfileUser(null)}
           extHost={extHost}
         />
+      )}
+
+      {vCardFor?.contact?.vCard && (
+        <PopupShell
+          title={vCardFor.contact.displayName || vCardFor.text || tt("chat.contact.label", "連絡先")}
+          onClose={() => setVCardFor(null)}
+          footer={(
+            <>
+              <button
+                type="button"
+                class="btn btn-outline"
+                onClick={() => {
+                  void copyText(vCardFor.contact!.vCard!).then((ok) =>
+                    setNotice(ok ? "コピーしました" : "コピーできませんでした"));
+                }}
+              >コピー</button>
+              <button type="button" class="btn btn-outline button-cancel" onClick={() => setVCardFor(null)}>{tt("chat.btn.close.tooltip", "閉じる")}</button>
+            </>
+          )}
+        >
+          {vCardRows(vCardFor.contact.vCard).length > 0 ? (
+            <dl class="vcard-rows">
+              {vCardRows(vCardFor.contact.vCard).map((row, i) => (
+                <div key={i} class="vcard-row">
+                  <dt>{row.label}</dt>
+                  <dd>{row.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <pre class="vcard-raw">{vCardFor.contact.vCard}</pre>
+          )}
+        </PopupShell>
       )}
 
       {membersOpen && (

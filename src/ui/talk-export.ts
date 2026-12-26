@@ -48,7 +48,8 @@ export function exportMessageBody(m: MessageDto): string {
     case "audio": return "音声";
     case "file": return "ファイル";
     case "location": return "位置情報";
-    case "contact": return "連絡先";
+    case "contact": return m.contact?.displayName ? `連絡先: ${m.contact.displayName}` : "連絡先";
+    case "rich": return m.rich?.altText || m.text || "リッチメッセージ";
     case "call": return "通話";
     case "note": return m.text || "ノート";
     case "flex": return m.flex?.altText || m.text || "Flex";
