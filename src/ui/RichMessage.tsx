@@ -4,7 +4,7 @@
 //
 // MARKUP_JSON is sender JSON, so every field is validated
 // defensively: a malformed markup, a missing/expired scene, a
-// non-https image or an image load failure all fall back to
+// disallowed image URL or an image load failure all fall back to
 // "[リッチメッセージ] ALT_TEXT" instead of breaking the room.
 // Tap actions follow the Flex policy: web goes through links.ts
 // (handleLink; URI hooks apply, dangerous schemes never open),
@@ -32,9 +32,25 @@ const asNum = (value: unknown): number | undefined => {
 const asStr = (value: unknown): string | undefined =>
   typeof value === "string" && value !== "" ? value : undefined;
 
-/** Sender image URLs are loaded only over https. */
-export function isHttpsUrl(value: unknown): value is string {
-  return typeof value === "string" && /^https:\/\//i.test(value);
+/**
+ * Sender image URLs are loaded only over https, with one local
+ * exception: http://localhost / http://127.0.0.1 (legy-mock-proxy
+ * serves its seed RICH images from http://127.0.0.1). Every other
+ * http URL and every other scheme (javascript:, data:, ...) is
+ * rejected. Hostname comparison is exact after URL parsing, so
+ * localhost.evil.example and localhost@evil.example do not pass.
+ */
+export function isRichImageUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return true;
+  return url.protocol === "http:"
+    && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
 }
 
 export interface RichDraw {
@@ -61,7 +77,7 @@ export interface RichSceneModel {
   canvasHeight: number;
   draws: RichDraw[];
   listeners: RichListener[];
-  /** Scene video preview image (https only); playback unsupported. */
+  /** Scene video preview image (allowed URL only); playback unsupported. */
   videoPreviewUrl?: string;
 }
 
@@ -83,7 +99,7 @@ function imageEntry(images: Obj, name: string | undefined): Obj | undefined {
  * Validate MARKUP_JSON into a renderable initialScene model, or
  * null when the message must fall back to ALT_TEXT (parse failure
  * already left markup undefined in the DTO; this covers structural
- * problems, expiry, and no usable https image).
+ * problems, expiry, and no usable allowed image).
  */
 export function richSceneModel(
   rich: MessageDto["rich"],
@@ -103,7 +119,7 @@ export function richSceneModel(
   if (!scene) return null;
   const images = asObj(markup.images) ?? {};
   // Image base fallback: DOWNLOAD_URL + "/" + canvas width bucket.
-  const baseUrl = isHttpsUrl(rich?.downloadUrl)
+  const baseUrl = isRichImageUrl(rich?.downloadUrl)
     ? `${rich.downloadUrl.replace(/\/+$/, "")}/${Math.round(canvasWidth)}`
     : undefined;
 
@@ -119,7 +135,7 @@ export function richSceneModel(
     if (!draw) continue;
     const name = asStr(draw.image) ?? asStr(draw.name) ?? asStr(draw.imageName);
     const entry = imageEntry(images, name);
-    const url = [draw.imageUrl, entry?.imageUrl, baseUrl].find(isHttpsUrl);
+    const url = [draw.imageUrl, entry?.imageUrl, baseUrl].find(isRichImageUrl);
     if (!url) continue;
     const x = asNum(draw.x) ?? asNum(entry?.x) ?? 0;
     const y = asNum(draw.y) ?? asNum(entry?.y) ?? 0;
@@ -134,7 +150,7 @@ export function richSceneModel(
   const video = asObj(scene.video);
   const videoPreview = video
     ? [video.previewImageUrl, video.previewUrl, video.thumbnailUrl, video.imageUrl,
-       asObj(video.preview)?.imageUrl, asStr(video.preview)].find(isHttpsUrl)
+       asObj(video.preview)?.imageUrl, asStr(video.preview)].find(isRichImageUrl)
     : undefined;
   if (!draws.length && !videoPreview) return null;
 

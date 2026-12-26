@@ -93,6 +93,16 @@ try {
   check("non-friend contact tap opens profile modal",
     (await page.locator(".profile-modal .profile-name").innerText().catch(() => ""))
       .includes("非友達ユーザー"));
+  // CONTACT -> ProfileModal must connect to the friend-add button
+  // (feature B app-registered handler; TalkRoom passes no prop).
+  const addButton = page.locator(".profile-modal .profile-add-friend-button");
+  check("contact profile modal has 友だち追加 button",
+    (await addButton.count()) === 1);
+  await addButton.click();
+  await sleep(600);
+  check("contact profile add flips to 友だちになりました",
+    (await page.locator(".profile-modal").innerText().catch(() => ""))
+      .includes("友だちになりました"));
   await page.keyboard.press("Escape");
   await sleep(400);
 

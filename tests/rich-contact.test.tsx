@@ -14,7 +14,7 @@ import { messageToDto } from "../src/backend/linejs/dto";
 import { MockBackend } from "../src/backend/mock";
 import { toLineMessage } from "../src/extensions/normalize";
 import { DEFAULT_UI } from "../src/state/settings";
-import { RichMessageView, richSceneModel } from "../src/ui/RichMessage";
+import { isRichImageUrl, RichMessageView, richSceneModel } from "../src/ui/RichMessage";
 import { replyQuotePreview, TalkRoom, vCardRows, type IncomingEvent } from "../src/ui/TalkRoom";
 import { exportMessageBody } from "../src/ui/talk-export";
 
@@ -146,6 +146,47 @@ describe("richSceneModel", () => {
     expect(richSceneModel({ altText: "a", markup: undefined })).toBeNull();
     expect(richSceneModel({ altText: "a", markup: { canvas: { width: 1, height: 1 } } }))
       .toBeNull();
+  });
+
+  it("image URLs: https, plus http localhost / 127.0.0.1 only (mock seed)", () => {
+    // Allowed: https anywhere; http only for the local mock hosts.
+    for (const url of [
+      "https://example.com/rich.png",
+      "http://localhost:8917/mock/rich/basic.png",
+      "http://127.0.0.1:8917/mock/rich/basic.png",
+      "http://127.0.0.1/mock/rich",
+    ]) expect(isRichImageUrl(url), url).toBe(true);
+    // Rejected: other http, other schemes, host-spoofing shapes.
+    for (const url of [
+      "http://example.com/rich.png",
+      "http://localhost.evil.example/rich.png",
+      "http://127.0.0.1.evil.example/rich.png",
+      "http://localhost@evil.example/rich.png",
+      "http://192.168.0.1/rich.png",
+      "javascript:window.__richXss=1",
+      "data:image/png;base64,iVBORw0KGgo=",
+      "//example.com/rich.png",
+      "not a url",
+      "",
+      undefined,
+      42,
+    ]) expect(isRichImageUrl(url), String(url)).toBe(false);
+
+    // The mock-seed shape renders: http://127.0.0.1 imageUrl and
+    // DOWNLOAD_URL fallback both pass the gate.
+    const local = structuredClone(MARKUP) as typeof MARKUP;
+    local.images.image1.imageUrl = "http://127.0.0.1:8917/mock/rich/basic.png";
+    expect(richSceneModel({ altText: "a", markup: local })?.draws[0].url)
+      .toBe("http://127.0.0.1:8917/mock/rich/basic.png");
+    const noImage = structuredClone(MARKUP) as typeof MARKUP;
+    delete (noImage.images.image1 as { imageUrl?: string }).imageUrl;
+    expect(richSceneModel({
+      altText: "a", downloadUrl: "http://localhost:8917/mock/rich", markup: noImage,
+    })?.draws[0].url).toBe("http://localhost:8917/mock/rich/1040");
+    // ...while a non-local http DOWNLOAD_URL still falls back.
+    expect(richSceneModel({
+      altText: "a", downloadUrl: "http://example.com/dl", markup: noImage,
+    })).toBeNull();
   });
 
   it("video preview is kept for display-only rendering", () => {
