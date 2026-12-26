@@ -228,6 +228,8 @@ interface SeedMessage {
   decorations?: MessageDto["decorations"];
   flex?: MessageDto["flex"];
   note?: MessageDto["note"];
+  contact?: MessageDto["contact"];
+  rich?: MessageDto["rich"];
   /** Index (within the same seed list) of the quoted original. */
   replyToIndex?: number;
   /** Raw quoted-original id (e.g. an unloaded/missing original). */
@@ -507,6 +509,60 @@ export class MockBackend implements LineBackend {
         }],
       },
       { fromMid: "u-ken", text: "LINE絵文字引用への返信です", minutesAgo: 2, replyToIndex: 29 },
+      // CONTACT (13) / RICH (17) display seeds: friend form,
+      // non-friend form (getProfileByMid resolves u-stranger),
+      // vCard form, rich image map (web/clipboard/sendMessage/
+      // postback quadrants), and a broken-markup rich fallback.
+      {
+        fromMid: "u-ken", kind: "contact", text: "佐藤 葵", minutesAgo: 1.9,
+        contact: { mid: "u-aoi", displayName: "佐藤 葵" },
+      },
+      {
+        fromMid: "u-misaki", kind: "contact", text: NON_FRIEND_USER.displayName, minutesAgo: 1.8,
+        contact: { mid: NON_FRIEND_USER.mid, displayName: NON_FRIEND_USER.displayName },
+      },
+      {
+        fromMid: "u-sho", kind: "contact", text: "電話帳 太郎（モック）", minutesAgo: 1.7,
+        contact: {
+          displayName: "電話帳 太郎（モック）",
+          vCard: "BEGIN:VCARD\nVERSION:3.0\nFN:電話帳 太郎（モック）\nTEL;TYPE=CELL:090-0000-0000\nEMAIL:taro@example.com\nEND:VCARD",
+        },
+      },
+      {
+        fromMid: "u-rin", kind: "rich", text: "モックリッチメッセージ", minutesAgo: 1.6,
+        rich: {
+          altText: "モックリッチメッセージ",
+          downloadUrl: "https://example.com/mock-rich",
+          markup: {
+            canvas: { width: 1040, height: 650, initialScene: "scene1" },
+            images: {
+              image1: { x: 0, y: 0, w: 1040, h: 650, imageUrl: "https://placehold.co/1040x650/png" },
+            },
+            actions: {
+              web1: { type: "web", params: { linkUri: "https://example.com/" } },
+              clip1: { type: "clipboard", params: { clipboardText: "モックコピー" } },
+              send1: { type: "sendMessage", params: { text: "送信されないはず" } },
+              post1: { type: "postback", params: { linkUri: "https://example.com/postback" } },
+            },
+            scenes: {
+              scene1: {
+                draws: [{ image: "image1" }],
+                listeners: [
+                  { type: "touch", action: "web1", params: { value: [0, 0, 520, 325] } },
+                  { type: "touch", action: "clip1", params: { value: [520, 0, 1040, 325] } },
+                  { type: "touch", action: "send1", params: { value: [0, 325, 520, 650] } },
+                  { type: "touch", action: "post1", params: { value: [520, 325, 1040, 650] } },
+                ],
+              },
+            },
+          },
+        },
+      },
+      {
+        // Broken MARKUP_JSON: DTO markup is undefined, ALT_TEXT only.
+        fromMid: "u-daisuke", kind: "rich", text: "壊れたリッチ（モック）", minutesAgo: 1.5,
+        rich: { altText: "壊れたリッチ（モック）" },
+      },
       { fromMid: "u-misaki", text: "この記事 https://example.com/article 見た？", minutesAgo: 1 },
     ]);
     seed("c-group-family", [
@@ -2722,6 +2778,8 @@ throw new Error(PROFILE_POPUP_NOT_FOUND.squareBot);
     if (seed.decorations) message.decorations = clone(seed.decorations);
     if (seed.flex) message.flex = clone(seed.flex);
     if (seed.note) message.note = clone(seed.note);
+    if (seed.contact) message.contact = clone(seed.contact);
+    if (seed.rich) message.rich = clone(seed.rich);
     if (seed.reactions) message.reactions = clone(seed.reactions);
     if (seed.readByCount !== undefined) message.readByCount = seed.readByCount;
     return message;

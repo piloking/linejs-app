@@ -136,7 +136,7 @@ export interface ChatDto {
 
 export type MessageKind =
   | "text" | "sticker" | "image" | "video" | "audio" | "file"
-  | "location" | "contact" | "call" | "system" | "flex" | "note" | "unknown";
+  | "location" | "contact" | "call" | "system" | "flex" | "note" | "rich" | "unknown";
 
 /** One run of message text after MENTION / REPLACE interpretation. */
 export interface TextDecoration {
@@ -191,6 +191,19 @@ export interface MessageDto {
    * homeId is the note home (group chatMid or squareMid).
    */
   note?: { homeId?: string; postId?: string };
+  /**
+   * Shared contact (contentType CONTACT=13). LINE form carries
+   * mid + displayName; phone-book form carries vCard + displayName
+   * (exclusive). text mirrors displayName for summary/search.
+   */
+  contact?: { mid?: string; displayName: string; vCard?: string };
+  /**
+   * Rich message / image map (contentType RICH=17). markup is the
+   * parsed MARKUP_JSON (sender JSON, untrusted; undefined when the
+   * parse failed), downloadUrl the DOWNLOAD_URL image base, and
+   * altText the ALT_TEXT (also mirrored into text).
+   */
+  rich?: { altText: string; downloadUrl?: string; markup?: unknown };
 }
 
 export interface MessagePage {
@@ -249,6 +262,7 @@ export function messageSummaryText(message: MessageDto): string | undefined {
     case "contact": return "[連絡先]";
     case "call": return "[通話]";
     case "note": return "[ノート]";
+    case "rich": return "[リッチメッセージ]";
     default: return undefined;
   }
 }
