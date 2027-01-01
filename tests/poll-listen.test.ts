@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { POLL_LISTEN, runPollLoop } from "../src/backend/linejs/poll-listen";
+import {
+  POLL_LISTEN,
+  runPollLoop,
+  runTalkPollRound,
+} from "../src/backend/linejs/poll-listen";
 
 /** Sleep stub recording delays; resolves immediately. */
 function recordingSleep(delays: number[]) {
@@ -143,5 +147,112 @@ describe("runPollLoop", () => {
     abort.abort();
     await loop; // resolves promptly instead of after 60s
     expect(rounds).toBe(1);
+  });
+});
+
+describe("runTalkPollRound", () => {
+  it("applies a round's operations without waiting for another round", async () => {
+    // Long-poll regression: the first round delivers operations;
+    // a second round would be held until the next event, so the
+    // poll must return (delay 0) after applying round one.
+    let resyncCalls = 0;
+    const applied: number[] = [];
+    const delay = await runTalkPollRound({
+      resync: async () => {
+        resyncCalls++;
+        return [1, 2, 3];
+      },
+      apply: async (op) => {
+        applied.push(op);
+      },
+      isActive: () => true,
+      now: () => 0,
+    });
+    expect(resyncCalls).toBe(1);
+    expect(applied).toEqual([1, 2, 3]);
+    expect(delay).toBe(0);
+  });
+
+  it("continues rounds while a full backlog page returns", async () => {
+    const pages = [
+      Array.from({ length: POLL_LISTEN.talkSyncLimit }, (_, i) => i),
+      Array.from({ length: POLL_LISTEN.talkSyncLimit }, (_, i) => 100 + i),
+      [200],
+    ];
+    let resyncCalls = 0;
+    const applied: number[] = [];
+    const delay = await runTalkPollRound({
+      resync: async () => pages[resyncCalls++],
+      apply: async (op) => {
+        applied.push(op);
+      },
+      isActive: () => true,
+      now: () => 0,
+    });
+    expect(resyncCalls).toBe(3);
+    expect(applied.length).toBe(201);
+    expect(applied[100]).toBe(100);
+    expect(delay).toBe(0);
+  });
+
+  it("re-polls immediately after a held (long-poll) empty round", async () => {
+    let clock = 0;
+    const delay = await runTalkPollRound({
+      resync: async () => {
+        clock += 60000; // server held the round
+        return [];
+      },
+      apply: async () => {},
+      isActive: () => true,
+      now: () => clock,
+    });
+    expect(delay).toBe(0);
+  });
+
+  it("sleeps the interval after an immediately-answered empty round", async () => {
+    let clock = 0;
+    const delay = await runTalkPollRound({
+      resync: async () => {
+        clock += 50;
+        return [];
+      },
+      apply: async () => {},
+      isActive: () => true,
+      now: () => clock,
+    });
+    expect(delay).toBeUndefined();
+  });
+
+  it("one bad operation does not stop the rest", async () => {
+    const applied: number[] = [];
+    await runTalkPollRound({
+      resync: async () => [1, 2, 3],
+      apply: async (op) => {
+        if (op === 2) throw new Error("bad op");
+        applied.push(op);
+      },
+      isActive: () => true,
+      now: () => 0,
+    });
+    expect(applied).toEqual([1, 3]);
+  });
+});
+
+describe("runPollLoop delay override", () => {
+  it("poll returning 0 skips the sleep; undefined sleeps interval", async () => {
+    const delays: number[] = [];
+    const overrides: (number | undefined)[] = [0, undefined, 0];
+    let rounds = 0;
+    await runPollLoop({
+      intervalMs: 3000,
+      hiddenIntervalMs: 15000,
+      signal: new AbortController().signal,
+      isActive: () => rounds < overrides.length,
+      isHidden: () => false,
+      sleep: recordingSleep(delays),
+      poll: async () => overrides[rounds++],
+    });
+    expect(rounds).toBe(3);
+    expect(delays).toEqual([3000]);
   });
 });

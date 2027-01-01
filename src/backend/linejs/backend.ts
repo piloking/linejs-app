@@ -89,7 +89,7 @@ import {
   type ObsTransferControl,
 } from "./fetch";
 import { isUserscriptGmRuntime } from "../../state/runtime";
-import { POLL_LISTEN, runPollLoop } from "./poll-listen";
+import { POLL_LISTEN, runPollLoop, runTalkPollRound } from "./poll-listen";
 import { NoteAdapter } from "./note";
 import { CoverAdapter } from "./cover";
 import { AlbumAdapter, type MoaLike } from "./album";
@@ -4667,17 +4667,16 @@ export class LinejsBackend implements LineBackend {
       hiddenIntervalMs: POLL_LISTEN.talkHiddenIntervalMs,
       signal,
       isActive: () => this.#pollActive(generation),
-      poll: async () => {
-        const operations = await base.poll.resyncTalk();
-        for (const operation of operations) {
-          if (!this.#pollActive(generation)) return;
-          try {
-            await this.#onTalkOperation(operation);
-          } catch {
-            // One bad operation must not kill the loop.
-          }
-        }
-      },
+      // resyncTalk(1): one long-poll round at a time, applied as
+      // soon as it returns. The default multi-round resyncTalk
+      // would hold received operations hostage to the next
+      // round's long poll. See runTalkPollRound.
+      poll: () =>
+        runTalkPollRound({
+          resync: () => base.poll.resyncTalk(1),
+          apply: (operation) => this.#onTalkOperation(operation),
+          isActive: () => this.#pollActive(generation),
+        }),
       onSuccess: () => {
         if (!this.#pollConnected && this.#pollActive(generation)) {
           this.#pollConnected = true;
