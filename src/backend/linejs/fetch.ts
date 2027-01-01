@@ -27,15 +27,9 @@
 //    userscript GM path XHR would be CORS-blocked cross-origin and GM
 //    upload progress is not available (Tampermonkey documents none), so
 //    GM uploads report an indeterminate "uploading" phase instead.
-//  - /PUSH subscriptions against the real server are converted to a
-//    buffered-body request (push-buffer.ts): Chrome's duplex:"half"
-//    streaming upload withholds the response until the request body
-//    closes, so the open-ended subscription body would starve the
-//    event reader while connected. Mock endpoints (rewriteOrigin)
-//    and GM cross-origin keep the original streaming request.
 //  - The final send goes through the app fetch router
-//    (src/fetch-router.ts): same-origin stays native fetch,
-//    cross-origin uses the GM bridge when present.
+//    (src/fetch-router.ts): same-origin stays native fetch (PUSH
+//    streaming intact), cross-origin uses the GM bridge when present.
 //    A user-configured mock endpoint on a local/private host is the one
 //    private-host exception this layer claims.
 //  - Everything else passes through untouched (same-origin bookmarklet RPC,
@@ -44,7 +38,6 @@
 import type { ConnectionSettings, MediaTransferProgress } from "../types";
 import { logEvent } from "../../debug/log";
 import { appFetch, hasGmBridge, isLocalOrPrivateUrl } from "../../fetch-router";
-import { bufferedPushFetch } from "./push-buffer";
 
 export interface ResolvedEndpoint {
   /** Value passed as BaseClient `endpoint` (host or host:port, no scheme). */
@@ -224,32 +217,6 @@ function withDownloadProgress(response: Response, control: ObsTransferControl): 
 export type FetchLike = (request: Request) => Promise<Response>;
 
 /**
- * Whether a /PUSH subscription gets the buffered-body conversion
- * (push-buffer.ts). Real server over https only: a mock endpoint
- * (rewriteOrigin) keeps the streaming request so the polling
- * fallback path is unchanged, and a GM cross-origin request cannot
- * stream a response through GM_xmlhttpRequest anyway (the router
- * rejects it as before). The extension form is cross-origin but
- * native fetch, so it has the same half-duplex starvation and is
- * included.
- */
-function isBufferedPushCandidate(
-  request: Request,
-  url: URL,
-  rewriteOrigin: string | null,
-): boolean {
-  if (request.method !== "POST" || !request.body) return false;
-  if (!url.pathname.startsWith("/PUSH/")) return false;
-  if (url.protocol !== "https:" || rewriteOrigin !== null) return false;
-  if (typeof location === "undefined") return false;
-  if (url.origin === location.origin) return true;
-  if (location.protocol === "chrome-extension:") return true;
-  // Cross-origin page/GM form: leave the router's existing
-  // behaviour (native fetch, or GM rejection) untouched.
-  return false;
-}
-
-/**
  * Builds the fetch function for one settings snapshot. The returned function
  * reads OBS settings from the snapshot, so applySettings creates a new
  * BaseClient (endpoint/device/legy are constructor-time in linejs anyway).
@@ -342,22 +309,6 @@ export function createLineFetch(
         // User-configured mock endpoint (e.g. http://127.0.0.1:PORT):
         // the established private-host exception on the GM path.
         { allowPrivateHost: isLocalOrPrivateUrl(endpoint.rewriteOrigin) },
-      );
-    }
-
-    if (isBufferedPushCandidate(request, url, endpoint.rewriteOrigin)) {
-      return bufferedPushFetch(
-        request,
-        (body, signal) =>
-          appFetch(new Request(request.url, {
-            method: request.method,
-            headers: request.headers,
-            body,
-            signal,
-            credentials: request.credentials,
-            redirect: request.redirect,
-          })),
-        { log: (message) => logEvent("debug", "push", message) },
       );
     }
 
