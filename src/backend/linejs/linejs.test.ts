@@ -91,6 +91,61 @@ describe("fetch rewriting", () => {
     }
   });
 
+  it("converts same-origin /PUSH to a buffered body, leaves mock/cross-origin streaming", async () => {
+    const frame = (type: number, payload: number[]) => {
+      const out = new Uint8Array(3 + payload.length);
+      out[1] = payload.length;
+      out[2] = type;
+      out.set(payload, 3);
+      return out;
+    };
+    const initial = new Uint8Array([
+      ...frame(0, [0, 0, 30]),
+      ...frame(2, [0, 1, 3, 0, 0, 0]),
+      ...frame(2, [0, 2, 8, 0, 0, 0]),
+    ]);
+    const pushRequest = (url: string) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(initial);
+        },
+      });
+      return new Request(url, {
+        method: "POST",
+        body,
+        // @ts-expect-error duplex is required by the fetch spec for streams
+        duplex: "half",
+      });
+    };
+    const seen: Request[] = [];
+    vi.stubGlobal("location", {
+      origin: "https://legy-jp.line-apps.com",
+      protocol: "https:",
+      href: "https://legy-jp.line-apps.com/sn",
+    });
+    vi.stubGlobal("fetch", async (request: Request) => {
+      seen.push(request);
+      return new Response("ok");
+    });
+    try {
+      const real = createLineFetch(DEFAULT_SETTINGS);
+      await real(pushRequest("https://legy-jp.line-apps.com/PUSH/1/subs?m=132"));
+      expect(seen).toHaveLength(1);
+      // Buffered: the whole initial frame set is readable at once.
+      expect(new Uint8Array(await seen[0].arrayBuffer())).toEqual(initial);
+
+      const mock = createLineFetch({ ...DEFAULT_SETTINGS, endpoint: "http://127.0.0.1:8917" });
+      await mock(pushRequest("https://127.0.0.1:8917/PUSH/1/subs?m=132"));
+      expect(seen[1].url).toBe("http://127.0.0.1:8917/PUSH/1/subs?m=132");
+      expect(seen[1].body).toBeInstanceOf(ReadableStream);
+
+      await real(pushRequest("https://legy-backup.line-apps.com/PUSH/1/subs?m=132"));
+      expect(seen[2].body).toBeInstanceOf(ReadableStream);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("blocks OBS when disabled and rewrites to the user proxy otherwise", async () => {
     const disabled = createLineFetch(DEFAULT_SETTINGS);
     await expect(

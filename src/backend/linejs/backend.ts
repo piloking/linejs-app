@@ -397,6 +397,19 @@ export class LinejsBackend implements LineBackend {
         endpoint: settings.legyEndpoint.trim() || undefined,
       },
     });
+    // Push rounds end by design in the browser: the buffered-body
+    // /PUSH conversion (backend/linejs/push-buffer.ts) aborts the
+    // response when linejs writes the next talk sign-on, and the
+    // reconnect loop re-signs-on with the updated cursor. The
+    // vendor defaults (4s base, 120s cap, 30s reset) would add
+    // seconds of latency to every message round. 200ms base keeps
+    // a round snappy; rounds shorter than the 2s reset window grow
+    // the backoff toward the 10s cap, so an instantly-failing
+    // subscription (auth error, server closing at once) does not
+    // hammer /PUSH.
+    base.poll.options.reconnectDelayMs = 200;
+    base.poll.options.reconnectMaxDelayMs = 10000;
+    base.poll.options.reconnectResetMs = 2000;
     if (isUserscriptGmRuntime()) {
       // Userscript GM form: pin the endpoint pool to the configured
       // host. linejs would otherwise rotate legy-jp -> legy-backup on
