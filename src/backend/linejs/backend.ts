@@ -89,6 +89,7 @@ import {
   type ObsTransferControl,
 } from "./fetch";
 import { isUserscriptGmRuntime } from "../../state/runtime";
+import { POLL_LISTEN, runPollLoop } from "./poll-listen";
 import { NoteAdapter } from "./note";
 import { CoverAdapter } from "./cover";
 import { AlbumAdapter, type MoaLike } from "./album";
@@ -218,6 +219,12 @@ export class LinejsBackend implements LineBackend {
   #generation = 0;
   #listening = false;
   #syncEnabled = true;
+  /** Aborts the polling listen loops' sleeps on stop. */
+  #listenAbort: AbortController | null = null;
+  /** Last connection state emitted by the polling loops. */
+  #pollConnected = true;
+  /** fetchMyEvents drains currently running (poll skips if busy). */
+  #squareDrainInFlight = 0;
   /** Talk stream restart delay; doubles on repeated failure (cap 60s). */
   #restartDelayMs = 5000;
   /** `${chatMid}:${messageId}` -> raw message (for OBS/E2EE media download). */
@@ -399,11 +406,9 @@ export class LinejsBackend implements LineBackend {
     });
     if (isUserscriptGmRuntime()) {
       // Userscript GM form: pin the endpoint pool to the configured
-      // host. linejs would otherwise rotate legy-jp -> legy-backup on
-      // connection failure, making RPC cross-origin (fine via GM) but
-      // PUSH cross-origin too, and GM has no streaming request body,
-      // so PUSH would break. Keeping the launch origin trades RPC
-      // fallback continuity for a working PUSH subscription. A
+      // host. Originally so PUSH stayed same-origin (GM has no
+      // streaming request body); listen is polling now, but the pin
+      // is kept so RPC stays on the launch origin as before. A
       // host:port mock endpoint is filtered out by EndpointPool
       // itself, which leaves rotation inert there as before.
       try {
@@ -3055,6 +3060,19 @@ export class LinejsBackend implements LineBackend {
     generation: number,
     emit: boolean,
   ): Promise<void> {
+    this.#squareDrainInFlight++;
+    try {
+      await this.#drainSquareEventsInner(base, generation, emit);
+    } finally {
+      this.#squareDrainInFlight--;
+    }
+  }
+
+  async #drainSquareEventsInner(
+    base: BaseClient,
+    generation: number,
+    emit: boolean,
+  ): Promise<void> {
     let continuationToken: string | undefined;
     for (let page = 0; page < 100; page++) {
       const res = await base.square.fetchMyEvents({
@@ -4550,7 +4568,7 @@ export class LinejsBackend implements LineBackend {
     return this.#syncEnabled;
   }
 
-  /** Popup 停止/再開: actually drops the PUSH subscription and poll. */
+  /** Popup 停止/再開: actually stops the listen loops. */
   setSyncEnabled(enabled: boolean): void {
     if (this.#syncEnabled === enabled) return;
     this.#syncEnabled = enabled;
@@ -4568,12 +4586,25 @@ export class LinejsBackend implements LineBackend {
     this.#listening = true;
     const generation = this.#generation;
     const base = this.#base;
+    this.#pollConnected = true;
     this.#emit({ type: "connection", connected: true });
-    void this.#talkLoop(base, generation);
-    void this.#squareLoop(base, generation);
-    // One-time Square list bootstrap/resume via fetchMyEvents. After
-    // that, Square events arrive over PUSH like Talk; there is no
-    // constant fetchMyEvents poll (see #pushFallbackEnabled).
+    if (this.#pushFallbackEnabled()) {
+      // Local mock endpoint: keep the linejs stream loops, whose
+      // polling fallback is the working event path there.
+      void this.#talkLoop(base, generation);
+      void this.#squareLoop(base, generation);
+    } else {
+      // Real server: PUSH cannot deliver in the browser (fetch
+      // duplex:"half" is half-duplex; a buffered sign-on body is
+      // closed by the server after ~32ms), so poll talk sync and
+      // square fetchMyEvents directly. See poll-listen.ts.
+      const abort = new AbortController();
+      this.#listenAbort = abort;
+      void this.#talkPollLoop(base, generation, abort.signal);
+      void this.#squarePollLoop(base, generation, abort.signal);
+    }
+    // One-time Square list bootstrap/resume via fetchMyEvents; the
+    // square loop then keeps draining differentially.
     void this.#ensureSquareSync().catch(() => {
       // listSquares/listSquareChats surface the error on demand.
     });
@@ -4582,6 +4613,8 @@ export class LinejsBackend implements LineBackend {
   #stopListen(): void {
     if (!this.#listening) return;
     this.#listening = false;
+    this.#listenAbort?.abort();
+    this.#listenAbort = null;
     try {
       this.#base?.poll.stopLegyPusher();
       this.#base?.push.opStream.close();
@@ -4592,16 +4625,113 @@ export class LinejsBackend implements LineBackend {
   }
 
   /**
-   * Whether linejs' polling fallback may run. PUSH is the primary
-   * (and, against the real server, only) event path, matching the
-   * original linejs/APK design: reconnect + sign-on sync fills gaps,
-   * with no constant SYNC4 / fetchMyEvents polling. The fallback is
-   * enabled only for a local mock endpoint, where PUSH cannot work
-   * at all (plain HTTP; Chrome requires HTTP/2 for streaming request
-   * bodies), and even there it polls only while push is down.
+   * Whether the endpoint is a local mock (rewriteOrigin set). There
+   * PUSH cannot work at all (plain HTTP; Chrome requires HTTP/2 for
+   * streaming request bodies) and linejs' stream loops run with
+   * their polling fallback, as before. Against the real server the
+   * app polls itself instead (see #startListen): linejs' fallback
+   * never engages there because PUSH initialize "succeeds" (300ms
+   * race) while no event is ever delivered.
    */
   #pushFallbackEnabled(): boolean {
     return resolveEndpoint(this.#settings).rewriteOrigin !== null;
+  }
+
+  #pollActive(generation: number): boolean {
+    return generation === this.#generation && this.#listening;
+  }
+
+  /**
+   * Polling listen hit an auth rejection: stop both loops and drop
+   * to the logged-out session so the login UI takes over. The
+   * stored token is kept; restore may still refresh it.
+   */
+  #onPollAuthError(generation: number): "stop" {
+    if (this.#pollActive(generation)) {
+      logEvent("info", "listen", "poll auth rejection; stopping listen");
+      this.#stopListen();
+      this.#pollConnected = false;
+      this.#emit({ type: "connection", connected: false });
+      this.#setSession({ status: "logged-out" });
+    }
+    return "stop";
+  }
+
+  async #talkPollLoop(
+    base: BaseClient,
+    generation: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    await runPollLoop({
+      intervalMs: POLL_LISTEN.talkIntervalMs,
+      hiddenIntervalMs: POLL_LISTEN.talkHiddenIntervalMs,
+      signal,
+      isActive: () => this.#pollActive(generation),
+      poll: async () => {
+        const operations = await base.poll.resyncTalk();
+        for (const operation of operations) {
+          if (!this.#pollActive(generation)) return;
+          try {
+            await this.#onTalkOperation(operation);
+          } catch {
+            // One bad operation must not kill the loop.
+          }
+        }
+      },
+      onSuccess: () => {
+        if (!this.#pollConnected && this.#pollActive(generation)) {
+          this.#pollConnected = true;
+          this.#emit({ type: "connection", connected: true });
+        }
+      },
+      onError: (error, failures) => {
+        if (isAuthRejection(error)) return this.#onPollAuthError(generation);
+        logEvent("info", "listen", "talk poll failed", {
+          failures,
+          error: errorMessage(error),
+        });
+        if (
+          failures >= POLL_LISTEN.disconnectAfterFailures &&
+          this.#pollConnected &&
+          this.#pollActive(generation)
+        ) {
+          this.#pollConnected = false;
+          this.#emit({ type: "connection", connected: false });
+        }
+      },
+    });
+  }
+
+  async #squarePollLoop(
+    base: BaseClient,
+    generation: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    await runPollLoop({
+      intervalMs: POLL_LISTEN.squareIntervalMs,
+      hiddenIntervalMs: POLL_LISTEN.squareHiddenIntervalMs,
+      signal,
+      isActive: () => this.#pollActive(generation),
+      poll: async () => {
+        // Bootstrap/resume first (fold-only); differential drains
+        // with emit start once it has completed. A drain already
+        // running (bootstrap or list-triggered) makes this round a
+        // no-op instead of fetching the same page twice.
+        if (!this.#squareDiffDone) {
+          await this.#ensureSquareSync();
+          return;
+        }
+        if (this.#squareDrainInFlight > 0) return;
+        await this.#drainSquareEvents(base, generation, true);
+      },
+      onError: (error, failures) => {
+        if (isAuthRejection(error)) return this.#onPollAuthError(generation);
+        logEvent("info", "listen", "square poll failed", {
+          failures,
+          error: errorMessage(error),
+        });
+      },
+    });
   }
 
   async #talkLoop(base: BaseClient, generation: number): Promise<void> {
